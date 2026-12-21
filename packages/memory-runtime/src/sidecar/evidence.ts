@@ -317,9 +317,8 @@ const B1_ZH_DIRECT_USER_RE = /(?:我(?:个人|一直|始终|不|强烈|必须|�
 const B1_ZH_RELATIVE_RE = /(?:妈|妈妈|母亲|父亲|爸|爸爸|朋友|同事|老师|老板|同学|家人|闺蜜|室友|哥哥|姐姐|弟弟|妹妹|老婆|老公|妻子|丈夫|女朋友|男朋友|孩子|医生|教授|邻居|阿姨|叔叔|舅舅|姑姑|爷爷|奶奶|外婆|外公|亲戚|熟人|别人|有人|对方|公司|团队|部门|单位|学校|班级|工程师|经理|主管|总监|旁边|身边|对面|隔壁|对象|爱人|男友|女友|猫|狗|宠物|客户|用户|路人|陌生人|博主|作者|网友|小组|我们组|我组|组的|组里|组内|项目组|群里|朋友圈)/u;
 const B1_EN_RELATIVE_RE = /\b(?:my|our)\s+(?:mother|mom|mum|father|dad|parents?|friends?|colleague|coworker|teammate|boss|manager|lead|cto|ceo|founder|wife|husband|partner|brother|sister|teacher|doctor|professor|child|kids?|son|daughter|family|uncle|aunt|cousin|neighbou?r|cat|dog|pet|client|customer|user|people|person|guy|girl|boy|man|woman|someone|somebody|everyone|team|company|org|organization|group|community|author|blogger|reviewer|expert|engineer|developer|designer|architect|director|admin|moderator)\b/iu;
 const B1_EN_THIRD_PARTY_POSSESSOR_SOURCE = 'roommate|supervisor|lecturer|department|mentor|advisor|mother|mom|mum|father|dad|parent|friends?|colleague|coworker|teammate|boss|manager|lead|cto|ceo|founder|wife|husband|partner|brother|sister|teacher|doctor|professor|child|kids?|son|daughter|family|uncle|aunt|cousin|neighbou?r|grandma|grandpa|grandmother|grandfather|team|company|org|organization|group|community|client|customer|user|people|person|guy|girl|boy|man|woman|someone|somebody|everyone|author|blogger|reviewer|expert|engineer|developer|designer|architect|director|admin|moderator';
-const B1_EN_SELF_ATTRIBUTE_MODIFIER_WORDS = 'own|personal|current|present|secondary|backup|alternate|alternative|previous|prior|custom|absolute|favorite|favourite|preferred|primary|main|top|new|old|original|latest|recent|last|next|first|second|third|daily|everyday|usual|normal|regular|standard|default|work|working|professional|code|coding|development|learning|writing|editing|programming|study|school|home|office|mobile|desktop|better|best|ideal|perfect|other|another|final|initial|existing|future|planned|selected|chosen|go-to|travel|research|open|source|linux|windows|macos|vim|neovim|emacs|python|typescript|javascript|rust|data|science|design|art|music|audio|video|photo|fashion|finance|fitness|health|medical|legal|academic|security|network|cloud|web|software|hardware|practice|project|teamwork|text';
-const B1_EN_SELF_ATTRIBUTE_NAME_STOP_SOURCE = 'john|johnny|sarah|sara|alice|bob|bobby|michael|mike|david|dave|james|jim|mary|maria|jane|emma|emily|sophia|olivia|ava|mia|isabella|charlotte|amelia|harper|evelyn|abigail|ella|elizabeth|liz|lisa|laura|karen|nancy|betty|helen|sandra|donna|carol|ruth|sharon|michelle|amanda|melissa|deborah|stephanie|rebecca|lauren|rachel|hannah|natalie|grace|zoe|chloe|lily|lucy|anna|anne|kate|katherine|catherine|jennifer|jessica|ashley|samantha|victoria|diana|julia|julie|joyce|janet|judy|susan|patricia|barbara|margaret|dorothy|virginia|carolyn|frances|gloria|teresa|kathryn|diane|heather|christine|christina|kelly|andrea|cheryl|megan|denise|amber|marilyn|beverly|danielle|theresa|brittany|alexis|kayla|rose|madison|morgan|taylor|jordan|casey|riley|avery|quinn|parker|mason|logan|liam|noah|ethan|lucas|oliver|elijah|william|benjamin|henry|alexander|daniel|jacob|jackson|sebastian|jack|aiden|owen|samuel|matthew|joseph|levi|wyatt|carter|julian|luke|grayson|isaac|jayden|gabriel|anthony|dylan|leo|lincoln|jaxon|asher|christopher|josiah|andrew|thomas|joshua|ezra|hudson|charles|caleb|isaiah|ryan|nathan|adrian|christian|colton|elias|aaron|eli|landon|jonathan|nolan|hunter|cameron|connor|santiago|jeremiah|easton|carson|robert|rob|angel|brayden|nicholas|jace|dominic|adam|ian|justin|greyson|theodore|jason|cooper|miles|jose|gavin|luis|bryson|xavier|jayce|tyler|ezekiel|eric|erik|patrick|peter|paul|mark|steven|stephen|kevin|brian|george|timothy|ronald|edward|jeffrey|jacob|gary|larry|scott|brandon|raymond|gregory|frank|dennis|jerry|aaron|walter|jeremy|keith|roger|gerald|carl|terry|sean|austin|arthur|lawrence|jesse|bryan|joe|billy|bruce|albert|willie|alan|juan|wayne|roy|ralph|randy|eugene|vincent|russell|louis|philip|dave|steve|tom|tommy|sam|sammy|ben|benny|dan|danny|jimmy|billy|andy|tony|chris|nick|matt|nat|josh|zach|zack|gabe|nate|pat|rick|rich|ron|don|ken|kent|greg|jeff|marc|max|alex|andy|charlie|fred|ted|ed|tim|simon|oliver|oscar|felix|hugo|theo|arthur|liam|noah|ethan|logan|lucas|mason|levi|owen|jack|leo|max|ben|sam|dan|tom|joe|bob|rob|jon|ron|don|ken|tim|jim|kim|ann|sue|meg|amy|may|fay|kay|jay|ray|roy|joy|zoe|eva|ava|mia|ivy|ada|ida|una|eva|lily|lucy|ruby|rose|iris|jade|faye|kate|katie|kathy|sara|sarah|sophie|sophia|emma|emily|olivia|chloe|claire|clara|grace|hannah|anna|anne|maria|marie|julia|julie|jane|janet|jill|joan|jean|june|ruth|beth|leah|nina|tina|gina|lisa|liza|liz|maya|mya|nora|cora|dora|laura|lauren|rebecca|rachel|ashley|amanda|melissa|nicole|natalie|samantha|victoria|diana|diane|karen|sharon|susan|nancy|betty|helen|sandra|donna|carol|joyce|judy|gloria|teresa|sarah|alice|bob|john|jane|joe|tom|sam|max|ben|dan|jim|tim|kim|ann|sue|amy|may|kay|jay|ray|roy|joy|eva|ava|mia|ivy|ada|ida|una|zoe|lily|lucy|ruby|rose|iris|jade';
-const B1_EN_SELF_ATTRIBUTE_MODIFIER_TOKEN = `(?!(?:(?:${B1_EN_THIRD_PARTY_POSSESSOR_SOURCE}|${B1_EN_SELF_ATTRIBUTE_NAME_STOP_SOURCE})\\b))[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*`;
+const B1_EN_SELF_ATTRIBUTE_MODIFIER_WORDS = 'own|personal|current|present|secondary|backup|alternate|alternative|previous|prior|custom|absolute|favorite|favourite|preferred|primary|main|top|new|old|original|latest|recent|last|next|first|second|third|daily|everyday|usual|normal|regular|standard|default|work|working|professional|code|coding|development|learning|writing|editing|programming|study|school|home|office|mobile|desktop|better|best|ideal|perfect|other|another|final|initial|existing|future|planned|selected|chosen|go-to|travel|research|open|source|open-source|all-time|long-time|text|linux|windows|macos|macbook|ubuntu|debian|fedora|arch|vim|neovim|emacs|python|typescript|javascript|rust|golang|java|kotlin|swift|ruby|php|react|vue|svelte|node|deno|bun|pnpm|npm|yarn|homebrew|nixos|data|science|design|art|music|audio|video|photo|photography|fashion|finance|fitness|health|medical|legal|academic|security|network|cloud|web|software|hardware|practice|project|teamwork|portable|experimental|temporary|offline|online|gaming|trusty|chatgpt|github|gitlab|docker|kubernetes|notion|slack|discord|figma|obsidian|chrome|firefox|safari|edge|simple|basic|advanced|modern|smart|compact|durable|stable|fast|quick|efficient|effective|reliable|secure|private|public|creative|technical|scientific|permanent|remote|local|cloud-based|closed-source|short-term|long-term|full-time|part-time|dedicated|separate|shared|spare|extra|additional|ultimate|lightweight|minimal|fancy|high-end|low-end|high-quality|low-cost|budget|premium|standard|regular|primary|secondary|favored|preferred|trusted|proven|tested|latest|newest|new|recent|previous|prior|original|initial|default|usual|normal|daily|everyday|weekend|weekday|workday|morning|evening|night|travel|gaming|photography|reading|writing|editing|cooking|learning|study|school|college|university|office|business|home|personal|professional|casual|formal|simple|code|coding|development|programming|design|data|science|math|physics|chemistry|biology|history|language|text|word|spreadsheet|email|browser|terminal|mobile|desktop|laptop|tablet|phone|linux|windows|macos|macbook|chatgpt';
+const B1_EN_SELF_ATTRIBUTE_MODIFIER_TOKEN = `(?:${B1_EN_SELF_ATTRIBUTE_MODIFIER_WORDS})`;
 const B1_EN_SELF_ATTRIBUTE_MODIFIER_SOURCE = `(?:${B1_EN_SELF_ATTRIBUTE_MODIFIER_TOKEN}\\s+)`;
 const B1_EN_SELF_ATTRIBUTE_MODIFIER_PREFIX = `(?:${B1_EN_SELF_ATTRIBUTE_MODIFIER_SOURCE}){0,4}`;
 const B1_EN_SELF_ATTRIBUTE_BASE_NOUN_SOURCE = 'preference|preferences|setup|config|configuration|settings?|profile|opinion|view|choice|default|editor|favou?rite(?:\\s+editor)?|preferred(?:\\s+editor)?|go-to(?:\\s+editor)?|timezone|region|language|theme|package\\s+manager|budget|environment|workflow|system|machine|computer|laptop|phone|keyboard|terminal|shell|ide|browser|framework|database|os|operating\\s+system|goal|plan|project|routine|style|habits?';
@@ -386,13 +385,10 @@ const B1_ZH_CLAUSE_SPLIT_RE = /[，,。；;！？!?\n]|因为|但是|不过|而�
 const B1_ZH_HEARSAY_SOURCE_RE = /(?:看到|读到|听说|听到|了解到|得知|获知|看见|看过|读过|获悉|据说)/u;
 const B1_ALLOWED_LABEL_RE = /^(?:请记住|记住|注意|提示|说明|备注|例如|比如|举例|总之|综上|总的来说|老实说|简单来说|严格来说|客观地说|说实话|默认|偏好|我的偏好|配置|我的配置|设置|我的设置|个人偏好|个人配置|编辑?器|语言|主题|区域|地区|时区|editor|language|theme|region|timezone|note|warning|tip|default|preference|preferences|setup|config|configuration|profile|settings?|my preference|my preferences|my setup|my config|my configuration|my view|my opinion|my favorite|my favourite|favou?rite\s+editor|personally|in my opinion|in my view|from my perspective|在我看来|依我看)$/iu;
 const B1_EN_SUBJECTLESS_DIRECT_RE = /^(?:monthly\s+budget|budget|timezone|region|deploy\s+region|best\s+editor|preferred\s+editor|favou?rite\s+editor|editor|language|theme|package\s+manager|default|preference|setup|config|configuration|note)\b/iu;
-const B1_ZH_SELF_ATTRIBUTE_ALLOWED_MODIFIERS = '个人|自己|首选|首要|核心|标准|专业|代码|常用|默认|主要|主力|当前|目前|平时|日常|工作|学习|开发|编程|写作|备用|次要|第一|第二|第三|首个|新|旧|最|偏好|旅行|旅游|出行|开源|游戏|摄影|研究|科研|学术|艺术|音乐|视频|影视|阅读|办公|设计|数据|网络|软件|硬件|安全|财务|金融|健康|运动|健身|时尚|烹饪|桌面|移动|云端|本地|文本|私人|便携|临时|实验|试验|离线|在线|轻量|极简|简约|简单|绿色|免费|付费|高级|基础|自定义|远程|商用|美观|舒适|稳定|快速|方便|轻巧|紧凑|耐用|现代|智能|个性|专属|通用|高效|普通|日常|常用';
-const B1_ZH_SELF_ATTRIBUTE_RELATIVE_STOP_SOURCE = '妈|妈妈|母亲|父亲|爸|爸爸|朋友|同事|老师|老板|同学|家人|闺蜜|室友|哥哥|姐姐|弟弟|妹妹|老婆|老公|妻子|丈夫|女朋友|男朋友|孩子|医生|教授|邻居|阿姨|叔叔|舅舅|姑姑|爷爷|奶奶|外婆|外公|亲戚|熟人|别人|有人|对方|公司|团队|部门|单位|学校|班级|工程师|经理|主管|总监|旁边|身边|对面|隔壁|对象|爱人|男友|女友|猫|狗|宠物|客户|用户|路人|陌生人|博主|作者|网友|小组|项目组|群里|朋友圈|导师|领导|上级|辅导员|学长|学姐|供应商|儿子|女儿|兄弟|姐妹|表哥|表姐|表弟|表妹|队友|同桌|房东|主人';
-const B1_ZH_SELF_ATTRIBUTE_NAME_STOP_SOURCE = '张三|李四|王五|赵六|钱七|孙八|周九|吴十|小明|小红|老王|大刘|小张|小李|小王|小赵|阿明|阿强|小陈|小杨|小黄|小刘|小周|小吴';
-const B1_ZH_SELF_ATTRIBUTE_SURNAME_CHARS = '赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯管卢莫经房裘干解应宗丁宣邓郁单杭洪包诸左石崔吉龚程邢裴陆荣翁荀羊惠甄曲家封储靳松井段富巫乌焦巴弓牧山谷车侯全班仰秋仲伊宫宁仇栾甘厉祖武符刘景詹束龙叶幸司韶黎薄印宿白怀蒲从鄂索咸赖卓屠蒙池乔阴胥能苍双闻党翟谭贡劳姬申扶冉宰郦雍桑桂牛寿通边燕浦尚农温别庄晏柴阎充慕连茹习宦艾鱼容古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄东欧沃利蔚越隆师巩聂晁勾敖融冷辛那简饶曾沙养丰关蒯查荆红游权盖益桓公';
-const B1_ZH_SELF_ATTRIBUTE_MODIFIER_TOKEN = `(?:${B1_ZH_SELF_ATTRIBUTE_ALLOWED_MODIFIERS}|(?!(?:${B1_ZH_SELF_ATTRIBUTE_RELATIVE_STOP_SOURCE}|${B1_ZH_SELF_ATTRIBUTE_NAME_STOP_SOURCE})(?![\\u3400-\\u9fff])|[${B1_ZH_SELF_ATTRIBUTE_SURNAME_CHARS}])[\\u3400-\\u9fff]{1,2})`;
+const B1_ZH_SELF_ATTRIBUTE_ALLOWED_MODIFIERS = '个人|自己|首选|首要|核心|标准|专业|代码|常用|默认|主要|主力|当前|目前|平时|日常|工作|学习|开发|编程|写作|备用|次要|第一|第二|第三|首个|新|旧|最|偏好|旅行|旅游|出行|开源|游戏|摄影|研究|科研|学术|艺术|音乐|视频|影视|阅读|办公|设计|数据|网络|软件|硬件|安全|财务|金融|健康|运动|健身|时尚|烹饪|桌面|移动|云端|本地|文本|文字|私人|便携|临时|实验|试验|离线|在线|轻量|极简|简约|简单|简洁|精简|绿色|免费|付费|高级|基础|自定义|远程|商用|美观|舒适|稳定|快速|方便|轻巧|紧凑|耐用|现代|智能|个性|专属|通用|高效|普通|高颜值|高分辨率|高配|低配|轻便|实用|省心|优雅|大气|漂亮|好看|干净|清爽|稳定|安全|可靠|专业|常用|主力|日常|工作用|学习用|办公用|游戏用|旅行用|备用';
+const B1_ZH_SELF_ATTRIBUTE_MODIFIER_TOKEN = `(?:${B1_ZH_SELF_ATTRIBUTE_ALLOWED_MODIFIERS})`;
 const B1_ZH_SELF_ATTRIBUTE_MODIFIER_SOURCE = `(?:${B1_ZH_SELF_ATTRIBUTE_MODIFIER_TOKEN})`;
-const B1_ZH_SELF_ATTRIBUTE_NOUN_SOURCE = `(?:${B1_ZH_SELF_ATTRIBUTE_MODIFIER_SOURCE}){0,2}(?:偏好设置|偏好|配置|设置|选择|建议|意见|看法|观点|想法|理解|解释|强调|说明|计划|要求|需求|最爱|喜好|习惯|原则|风格|模式|环境|系统|设备|电脑|手机|键盘|输入法|字体|颜色|主题|语言|工具|编辑器|ide|框架|数据库|浏览器|操作系统|时区|地区|区域|部署区域|部署地区|部署环境|部署目标|部署平台|位置|地址|端口|名字|昵称|邮箱|手机号|预算|目标|角色|身份|职业|工作|项目|日常|规则|标准|方式|方法|流程|问题|答案|决定|结论|态度|立场|记录|经验|观察|了解)`;
+const B1_ZH_SELF_ATTRIBUTE_NOUN_SOURCE = `(?:${B1_ZH_SELF_ATTRIBUTE_MODIFIER_SOURCE}){0,4}(?:偏好设置|偏好|配置|设置|选择|建议|意见|看法|观点|想法|理解|解释|强调|说明|计划|要求|需求|最爱|喜好|习惯|原则|风格|模式|环境|系统|设备|电脑|手机|键盘|输入法|字体|颜色|主题|语言|工具|编辑器|ide|框架|数据库|浏览器|操作系统|时区|地区|区域|部署区域|部署地区|部署环境|部署目标|部署平台|位置|地址|端口|名字|昵称|邮箱|手机号|预算|目标|角色|身份|职业|工作|项目|日常|规则|标准|方式|方法|流程|问题|答案|决定|结论|态度|立场|记录|经验|观察|了解)`;
 const B1_ZH_SELF_ATTRIBUTE_PHRASE_RE = new RegExp(`^的(?:${B1_ZH_SELF_ATTRIBUTE_NOUN_SOURCE})`, 'u');
 const B1_ZH_DIRECT_CONTINUATION_RE = new RegExp(`^(?:个人|自己|一直|始终|平时|通常|一般|日常|现在|目前|主要|也|都|不|没|没有|很|最|比较|非常|特别|真的|确实|其实|当然|还是|更|挺|蛮|超|十分|相当|总是|经常|常常|时常|向来|一向|从未|从来不|从不|偶尔|有时|有时候|每天|天天|已经|曾经|曾|早就|早已|刚|刚刚|才|又|还|再|只|仅仅|就|强烈|必须|务必|一定|会|可以|能|能够|愿意|希望|想要|想|认为|以为|觉得|发现|知道|明白|懂得|清楚|记得|忘记|相信|怀疑|担心|期待|打算|计划|准备|决定|选择|选|推荐|支持|喜欢|爱|讨厌|受不了|习惯|默认|常用|最爱|需要|要|使用|用|偏好|偏爱|擅长|表示|提到|提过|解释|强调|指出|说|讲|告诉|问|回答|建议|承认|宣布|声称|表明|说明|透露|回复|谈到|写过|写着|坦白|实话|老实|简单|客观|严格|确保|保证|承诺|要求|规定|提醒|补充|确认|试过|尝试|学|学习|从事|做|干|搞|写|读|中文|英文|英语|工作|生活|住|在|有|是|部署|的(?:${B1_ZH_SELF_ATTRIBUTE_NOUN_SOURCE}))`, 'u');
 const B1_ZH_LEADING_FRAME_RE = /^(?:(?:但|不过|其实|所以|而|并且|而且|另外|同时|总的来说|总之|老实说|坦白说|简单来说|严格来说|客观地说|说实话|一般情况(?:下)?|大多数时候|大多数时间|很多时候|多数时候|日常生活中|平时|一般|通常|日常|每天早上|每天晚上|每天|天天|在家|在家里|在公司|在办公室|在学校|在单位|工作中|工作上|生活上|写代码(?:时|的时候)?|电脑上|电脑里|机器上|系统里|手机上|请记住|帮我记住|记住|注意|以后|今后|之后|默认|请|必须|可以|应该|应当|最好|直接|务必|一定要)[，,\s]*)*/u;
@@ -552,8 +548,14 @@ function isDirectZhFirstPersonSubjectText(text: string, depth = 0): boolean {
         if (isDirectZhFirstPersonSubjectText(after, depth + 1)) return true;
         if (isDirectZhClauseCore(after, depth + 1)) return true;
         if (/^[\dA-Za-z]/u.test(after)) {
-          if (/(?:^|\s|[A-Za-z0-9])(?:喜欢|使用|用|偏好|偏爱|常用|最爱|讨厌|想要|推荐|选择|选|支持|认为|觉得|工作|生活|住|部署|配置|设置|是|有|也|都|很|最|能|会|可以)/u.test(after)) return false;
-          if (/^[A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,3}\s+[a-z]{2,}(?:s|ed)$/u.test(after)) return false;
+          const firstLatin = /^[A-Za-z0-9][A-Za-z0-9._'’-]*/u.exec(after)?.[0] ?? '';
+          const firstLower = firstLatin.toLowerCase();
+          const knownLatinValue = B1_EN_ALLOWED_PROPER_TOKENS.has(firstLower)
+            || /^(?:macbook|chatgpt|vscode|openai|gpt|iterm|wezterm|alacritty|kitty|raycast|alfred|spotify|hyper|english|chinese|japanese|korean|french|german|spanish|dark|light|utc|gmt|pst|pdt|est|edt|cst)$/u.test(firstLower);
+          const commonName = B1_EN_COMMON_PERSON_NAME_RE.test(firstLower)
+            || /^(?:lisi|xiaoming|zhangwei|arjun|omar|yuki|priya|ahmed|zara)$/u.test(firstLower);
+          const capitalizedUnknown = /^[A-Z]/u.test(firstLatin) && !/^[A-Z]+$/u.test(firstLatin) && !knownLatinValue;
+          if (capitalizedUnknown || commonName) return false;
           return true;
         }
         return false;
@@ -831,39 +833,94 @@ function isEnglishSelfReferenceTarget(rawTarget: string): boolean {
   return /^(?:preference|preferences|experience|experiences|knowledge|understanding|opinion|view|choice|use|usage|habit|routine|setup|config|configuration|editor|language|theme|timezone|region|style|workflow|environment|needs?|taste|judg(?:e)?ment|assessment|analysis|observation|research|study|reading|practice|intuition|instinct|memory|testing|results?|requirements?|perspective|standards?)$/u.test(rest);
 }
 
+function isChineseTemporalOrOrdinaryOwner(owner: string): boolean {
+  const s = owner.trim();
+  if (!s) return true;
+  return /^(?:今天|明天|昨天|后天|前天|今年|明年|去年|前年|本周|这周|下周|上周|本月|下月|上月|早上|上午|中午|下午|晚上|今晚|凌晨|清晨|周末|工作日|当天|次日|目前|现在|如今|刚才|以后|之前|之后|后来|最近|近期|将来|未来|过去|当前|每天|每周|每月|每年|平时|日常|今日|明日|昨日)/u.test(s);
+}
+
+const B1_EN_TEMPORAL_POSSESSOR_RE = /^(?:today|yesterday|tomorrow|tonight|morning|afternoon|evening|night|week|month|year|day|hour|minute|second|time|season|spring|summer|autumn|fall|winter|weekend|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|now|future|past|present|current|next|last|this|that)$/iu;
+const B1_EN_COMMON_PERSON_NAME_RE = /^(?:john|johnny|sarah|sara|alice|bob|bobby|michael|mike|david|dave|james|jim|mary|maria|jane|emma|emily|sophia|olivia|ava|mia|isabella|charlotte|amelia|harper|evelyn|abigail|ella|elizabeth|liz|lisa|laura|karen|nancy|betty|helen|sandra|donna|carol|ruth|sharon|michelle|amanda|melissa|deborah|stephanie|rebecca|lauren|rachel|hannah|natalie|grace|zoe|chloe|lily|lucy|anna|anne|kate|katherine|catherine|jennifer|jessica|ashley|samantha|victoria|diana|julia|julie|joyce|janet|judy|susan|patricia|barbara|margaret|dorothy|virginia|carolyn|frances|gloria|teresa|kathryn|diane|heather|christine|christina|kelly|andrea|cheryl|megan|denise|amber|marilyn|beverly|danielle|theresa|brittany|alexis|kayla|rose|madison|morgan|taylor|jordan|casey|riley|avery|quinn|parker|mason|logan|liam|noah|ethan|lucas|oliver|elijah|william|benjamin|henry|alexander|daniel|jacob|jackson|sebastian|jack|aiden|owen|samuel|matthew|joseph|levi|wyatt|carter|julian|luke|grayson|isaac|jayden|gabriel|anthony|dylan|leo|lincoln|jaxon|asher|christopher|josiah|andrew|thomas|joshua|ezra|hudson|charles|caleb|isaiah|ryan|nathan|adrian|christian|colton|elias|aaron|eli|landon|jonathan|nolan|hunter|cameron|connor|santiago|jeremiah|easton|carson|robert|rob|angel|brayden|nicholas|jace|dominic|adam|ian|justin|greyson|theodore|jason|cooper|miles|jose|gavin|luis|bryson|xavier|jayce|tyler|ezekiel|eric|erik|patrick|peter|paul|mark|steven|stephen|kevin|brian|george|timothy|ronald|edward|jeffrey|gary|larry|scott|brandon|raymond|gregory|frank|dennis|jerry|walter|jeremy|keith|roger|gerald|carl|terry|sean|austin|arthur|lawrence|jesse|bryan|joe|billy|bruce|albert|willie|alan|juan|wayne|roy|ralph|randy|eugene|vincent|russell|louis|philip|dave|steve|tom|tommy|sam|sammy|ben|benny|dan|danny|jimmy|andy|tony|chris|nick|matt|zach|zack|gabe|nate|pat|rick|rich|ron|don|ken|kent|greg|jeff|marc|max|alex|charlie|fred|ted|ed|tim|simon|oscar|felix|hugo|theo|zara|priya|ahmed|sophie|claire|clara|marie|jill|joan|jean|june|beth|leah|nina|tina|gina|liza|maya|mya|nora|cora|dora|katie|kathy|sue|meg|amy|may|fay|kay|jay|ray|joy|eva|ivy|ada|ida|una|ruby|iris|jade|faye|kim)$/iu;
+
+function isEnglishThirdPartyPossessor(rawPossessor: string): boolean {
+  const raw = rawPossessor.trim();
+  const possessor = raw.toLowerCase();
+  if (!possessor) return false;
+  if (['my', 'our', 'it', 'that', 'there', 'what', 'let', 'this', 'here', 'who', 'where', 'he', 'she'].includes(possessor)) return false;
+  if (B1_EN_ALLOWED_PROPER_TOKENS.has(possessor)) return false;
+  if (B1_EN_NON_OWNER_TARGET_RE.test(possessor)) return false;
+  if (B1_EN_TEMPORAL_POSSESSOR_RE.test(possessor)) return false;
+  if (/^[\u3400-\u9fff]/u.test(raw)) return !isChineseTemporalOrOrdinaryOwner(raw);
+  if (/^[A-Z]/u.test(raw) && !/^[A-Z]+$/u.test(raw)) return true;
+  if (new RegExp(`^(?:${B1_EN_THIRD_PARTY_POSSESSOR_SOURCE})$`, 'iu').test(possessor)) return true;
+  if (B1_EN_COMMON_PERSON_NAME_RE.test(possessor)) return true;
+  return false;
+}
+
 function hasEnglishThirdPartyPossessiveAttribution(text: string): boolean {
   const possessiveRe = /(^|[^A-Za-z0-9\u3400-\u9fff])([A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff.-]*)['’]s\b/giu;
   let match: RegExpExecArray | null;
   while ((match = possessiveRe.exec(text)) !== null) {
     const rawPossessor = match[2] ?? '';
-    const possessor = rawPossessor.toLowerCase();
-    if (['my', 'our', 'it', 'that', 'there', 'what', 'let', 'this', 'here', 'who'].includes(possessor)) continue;
-    if (B1_EN_ALLOWED_PROPER_TOKENS.has(possessor)) continue;
-    if (B1_EN_NON_OWNER_TARGET_RE.test(possessor)) continue;
-    return true;
+    if (isEnglishThirdPartyPossessor(rawPossessor)) return true;
   }
   return false;
+}
+
+function hasEnglishBareThirdPartyPossessiveFragment(segment: string): boolean {
+  const s = segment.trim().replace(/^[“"'‘「『（(]+|[”"'’」』）)。.!！?？]+$/gu, '').trim();
+  if (!s) return false;
+  const match = /^(?:(?:the|a|an|my|our)\s+)?([A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff.-]*)['’]s\s+([A-Za-z][A-Za-z0-9'’-]*(?:\s+[A-Za-z][A-Za-z0-9'’-]*){0,5})$/u.exec(s);
+  if (!match) return false;
+  const owner = match[1] ?? '';
+  const rest = (match[2] ?? '').trim();
+  if (!isEnglishThirdPartyPossessor(owner)) return false;
+  const restTokens = rest.toLowerCase().split(/\s+/u).filter(Boolean);
+  const predicateTokens = restTokens.slice(1);
+  if (predicateTokens.some((token) => /^(?:is|are|was|were|be|been|being|am|has|have|had|do|does|did|can|could|will|would|should|may|might|must|went|ran|made|took|gave|got|keeps?|runs?|works?|passes?|fails?|went|became|seems?|looks?|starts?|ends?|helps?|allows?|offers?|provides?|requires?|improves?|increased?|decreased?)$/u.test(token)
+    || /^[a-z]{2,}(?:s|ed|ing)$/u.test(token))) return false;
+  return true;
 }
 
 function isChineseDiscourseOrDirectFragment(segment: string): boolean {
   const s = segment.trim();
   if (!s) return true;
   if (/^(?:我|我们|咱们|本人|个人|咱)/u.test(s)) return true;
+  if (/^(?:这个|那个|这些|那些|这种|那种|一个|某个|任何|所有|每个|几个|许多|今天|明天|昨天|后天|前天|今年|明年|去年|本周|这周|下周|上周|本月|下月|上月|早上|上午|中午|下午|晚上|今晚|凌晨|清晨|周末|工作日|当天|次日)/u.test(s)) return true;
   return /^(?:请|记住|帮我记住|注意|以后|今后|之后|默认|是的?|对|好|行|嗯|哦|当然|其实|不过|但是|所以|然后|另外|同时|总之|总的来说|老实说|坦白说|简单来说|严格来说|客观地说|说实话|一般|通常|平时|日常|根据|按照|如果|要是|因为|由于|虽然|尽管|而且|并且|或者|还是|比如|例如|特别是|尤其|电脑上|工作上|生活上|编辑器|语言|主题|时区|地区|区域|配置|设置|端口|预算)/u.test(s);
 }
 
+function normalizeChineseAttributionCandidate(raw: string): string {
+  let s = raw.trim().replace(/^[“"'‘「『（(]+|[”"'’」』）)。.!！?？]+$/gu, '').trim();
+  let previous = '';
+  for (let round = 0; round < 4 && s && s !== previous; round += 1) {
+    previous = s;
+    s = s.replace(/^(?:还有就是|然后|但是|不过|而且|并且|所以|因此|另外|同时|其实|当然|总之|总的来说|老实说|坦白说|简单来说|严格来说|客观地说|说实话)\s*[，,]?\s*/u, '').trim();
+    s = s.replace(/^(?:就是|是|为)\s*/u, '').trim();
+    s = s.replace(/^(?:在|于|为了|基于|以|按照|根据|依据|依照|据|由|经|经过|通过|因为|由于|对于|关于|随着|作为)\s*/u, '').trim();
+  }
+  s = s.replace(/(?:下|中|里|上|来看|来说|而言)$/u, '').trim();
+  return s;
+}
+
 function looksLikeChineseThirdPartyAttributionFragment(segment: string): boolean {
-  const s = segment.trim().replace(/^[“"'‘「『（(]+|[”"'’」』）)。.!！?？]+$/gu, '').trim();
-  if (!s || s.length > 28) return false;
-  if (isChineseDiscourseOrDirectFragment(s)) return false;
-  const poss = /^([A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’._-]{0,20})的(.*)$/u.exec(s);
+  const normalized = normalizeChineseAttributionCandidate(segment);
+  if (!normalized || normalized.length > 48) return false;
+  if (isChineseDiscourseOrDirectFragment(normalized)) return false;
+  if (isChineseTemporalOrOrdinaryOwner(normalized)) return false;
+  const actionMatch = /(?:推荐|推荐了|选了|选|选择了|选择|决定了|决定|建议了|建议|指定了|指定|安排了|安排|挑了|挑|定了|批准了|批准|同意了|同意|认可了|认可)/u.exec(normalized);
+  if (actionMatch) {
+    const subject = normalized.slice(0, actionMatch.index).trim();
+    if (subject && !isChineseTemporalOrOrdinaryOwner(subject) && !isChineseDiscourseOrDirectFragment(subject)) return true;
+  }
+  const poss = /^([A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’._-]{0,20})的(.*)$/u.exec(normalized);
   if (!poss) return false;
   const owner = poss[1] ?? '';
   const rest = (poss[2] ?? '').trim();
-  if (!owner) return false;
+  if (!owner || !rest) return false;
   if (isChineseDiscourseOrDirectFragment(owner)) return false;
-  if (rest && /(?:是|为|用|使用|喜欢|偏好|想要|需要|部署|工作|生活|居住)/u.test(rest)) return false;
-  return true;
+  if (isChineseTemporalOrOrdinaryOwner(owner)) return false;
+  return /^(?:决定|决策|推荐|选择|选|挑|建议|主意|想法|意见|要求|命令|规定|指示|意图|安排|创意|点子|主张|偏好|方案|计划|设计|评估|判断|结论|看法|观点|态度|立场|策略|规则|标准|批准|同意|认可|青睐|钟爱)/u.test(rest);
 }
 
 function hasChineseThirdPartyAttributionFragment(text: string): boolean {
@@ -879,8 +936,9 @@ function isEnglishNonOwnerAttributionPhrase(rawTarget: string, prepKeyword: stri
   if (!lower) return true;
   const tokens = lower.match(/[a-z0-9\u3400-\u9fff][a-z0-9\u3400-\u9fff'’.-]*/gu) ?? [];
   if (tokens.length === 0) return false;
-  if (/^(?:the\s+way|course|sure|far|default|now|then|example|design|definition|comparison|contrast|hand|heart|itself|nature|and\s+large|all\s+means|any\s+means|no\s+means|all\s+accounts)$/u.test(lower)) return true;
+  if (/^(?:the\s+way|course|sure|far|default|now|then|example|design|definition|comparison|contrast|hand|heart|itself|nature|and\s+large|all\s+means|any\s+means|no\s+means|all\s+accounts|all\s+things|some\s+reason|the\s+most\s+part|a\s+long\s+time|the\s+record|good|be\s+honest|be\s+fair|be\s+clear|data\s+science|years?|months?|weeks?|days?|hours?|minutes?|seconds?|decades?|many\s+years?)$/u.test(lower)) return true;
   if (B1_EN_NON_OWNER_TARGET_RE.test(lower)) return true;
+  if (tokens.length > 0 && tokens.every((token) => B1_EN_ALLOWED_PROPER_TOKENS.has(token.replace(/['’]s$/u, '')))) return true;
   const lastToken = tokens[tokens.length - 1] ?? '';
   const isPurposeActivity = /^(?:development|programming|coding|work|working|projects?|tasks?|jobs?|learning|study|studying|research|writing|editing|reading|design|gaming|travel|photography|emails?|notes?|business|productivity|communication|collaboration|teamwork|personal|use|usage|daily|everyday|general)$/u.test(lastToken)
     || (/^[a-z][a-z-]*(?:ment|ing)$/u.test(lastToken) && !new RegExp(`^(?:${B1_EN_THIRD_PARTY_POSSESSOR_SOURCE})$`, 'iu').test(lastToken));
@@ -907,19 +965,25 @@ function hasEnglishPassiveSelfChoiceBeforePrep(beforePrep: string): boolean {
   const last = (words[words.length - 1] ?? '').toLowerCase();
   if (!last) return false;
   if (/^(?:and|but|not|that|what|with|for|the|this|it|is|are|was|were|am|be|been|being|to|of|by|in|on|at|as|if|so|or)$/u.test(last)) return false;
-  if (/^[a-z]{1,}(?:ed|en|t)$/u.test(last)) return true;
-  return /^(?:made|found|held|told|sold|said|paid|laid|read|had|did|seen|been|shown|grown|known|flown|drawn|thrown|blown|gone|done|worn|torn|sworn|borne|chosen|broken|spoken|stolen|driven|risen|written|eaten|beaten|forgotten|hidden|ridden|fallen|given|taken|set|upset|reset|offset|put|cut|let|met|built)$/u.test(last);
+  if (/^[a-z]{2,}(?:ed|en)$/u.test(last)) return true;
+  return /^(?:made|found|held|told|sold|said|paid|laid|read|had|did|seen|been|shown|grown|known|flown|drawn|thrown|blown|gone|done|worn|torn|sworn|borne|chosen|broken|spoken|stolen|driven|risen|written|eaten|beaten|forgotten|hidden|ridden|fallen|given|taken|set|upset|reset|offset|put|cut|let|met|built|sent|spent|kept|left|felt|meant|dealt|lost|cost|brought|bought|caught|taught|thought|fought|sought)$/u.test(last);
 }
 
 function looksLikeEnglishExternalAttributionFragment(segment: string): boolean {
   const trimmed = segment.trim();
-  if (!trimmed || /^(?:i|we)(?:'m|'ve|'d|'ll)?\b/iu.test(trimmed)) return false;
+  if (!trimmed) return false;
+  const indirect = /\b(?:on|at|upon)\s+(?:(?:the|a|an)\s+)?(?:advice|recommendations?|suggestions?)\s+(?:of|from)\s+/iu;
+  if (indirect.test(trimmed)) return true;
+  if (/\bas\s+[a-z][a-z-]*(?:ed|en|t)\s+(?:by|for|to|of|belonging\s+to)\s+/iu.test(trimmed)
+    && !/^(?:i|we)\b/iu.test(trimmed)) return true;
+  if (/^(?:i|we)(?:'m|'ve|'d|'ll)?\b/iu.test(trimmed)) return false;
   return /^(?:(?:also|then|and|so|but)[,\s]+)?(?:as\s+)?(?:(?:[a-z][a-z-]*(?:ed|en|t))(?:\s+(?:up|out|off|down|back|over|away))?[,\s]+)?(?:by|for|to|of|belonging\s+to)\s+/iu.test(trimmed);
 }
 
 function hasEnglishExternalAttributionBoundary(text: string): boolean {
-  const segments = text.split(/[.!?;,\n，；。！？:：—–]/u).map((segment) => segment.trim()).filter(Boolean);
+  const segments = text.split(/[.!?;,\n，。！？:：—–]/u).map((segment) => segment.trim()).filter(Boolean);
   for (const segment of segments) {
+    if (hasEnglishBareThirdPartyPossessiveFragment(segment)) return true;
     if (looksLikeEnglishExternalAttributionFragment(segment)
       && hasEnglishExternalAttributionPhrase(segment)) return true;
   }
@@ -927,7 +991,7 @@ function hasEnglishExternalAttributionBoundary(text: string): boolean {
 }
 
 function hasEnglishExternalAttributionPhrase(text: string): boolean {
-  const prepRe = /\b(?:belonging\s+to|for|of|to|by)\s+/giu;
+  const prepRe = /(?<![A-Za-z0-9-])(?:belonging\s+to|for|of|to|by|from)\s+/giu;
   let prep: RegExpExecArray | null;
   while ((prep = prepRe.exec(text)) !== null) {
     const firstWord = (prep[0].trim().split(/\s+/u)[0] ?? '').toLowerCase();
@@ -936,10 +1000,11 @@ function hasEnglishExternalAttributionPhrase(text: string): boolean {
     const targetStop = afterRaw.search(/[,，;；:：\n]/u);
     const after = targetStop >= 0 ? afterRaw.slice(0, targetStop) : afterRaw;
     const words: string[] = [];
-    for (const token of after.match(/[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’.-]*/gu) ?? []) {
-      if (words.length > 0 && /^(?:is|are|was|were|that|which|who|and|but|or|to|by|for|of)$/iu.test(token)) break;
+    for (const token of after.match(/[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’-]*/gu) ?? []) {
+      if (words.length > 0 && /^(?:is|are|was|were|that|which|who|and|but|or|to|by|for|of|i|we|my|our)$/iu.test(token)) break;
       if (words.length === 0 && /^(?:is|are|was|were)$/iu.test(token)) break;
       words.push(token);
+      if (words.length === 1 && /^(?:me|myself|us|ourselves)$/iu.test(token)) break;
       if (words.length >= 6) break;
     }
     const rawTarget = words.join(' ');
@@ -950,14 +1015,12 @@ function hasEnglishExternalAttributionPhrase(text: string): boolean {
         && hasEnglishPassiveSelfChoiceBeforePrep(text.slice(0, prep.index))) return true;
       continue;
     }
-    const beforePrep = text.slice(0, prep.index).trim();
-    const passiveAgent = prepKeyword === 'by' && hasEnglishPassiveSelfChoiceBeforePrep(beforePrep);
-    if (isEnglishThirdPartyTargetPhrase(rawTarget, { passiveAgent })) return true;
+    if (isEnglishThirdPartyTargetPhrase(rawTarget)) return true;
   }
-  return hasEnglishThirdPartyPossessiveAttribution(text);
+  return false;
 }
 
-function isEnglishThirdPartyTargetPhrase(rawTarget: string, options: { passiveAgent?: boolean } = {}): boolean {
+function isEnglishThirdPartyTargetPhrase(rawTarget: string): boolean {
   const target = rawTarget.trim().replace(/[.,;:!?]+$/u, '');
   if (!target) return false;
   if (isEnglishSelfReferenceTarget(target)) return false;
@@ -979,8 +1042,7 @@ function isEnglishThirdPartyTargetPhrase(rawTarget: string, options: { passiveAg
     if (/[\u3400-\u9fff]/u.test(bare)) return true;
     if (/^[A-Z]/u.test(bare) && !/^(?:I|I'm|I've)$/iu.test(bare) && !B1_EN_ALLOWED_PROPER_TOKENS.has(bareLower)) return true;
   }
-  if (/^(?:my|our)\s+/u.test(lower)) return false;
-  return options.passiveAgent === true;
+  return true;
 }
 
 function hasEnglishThirdPartyTargetStructure(text: string): boolean {
@@ -991,7 +1053,7 @@ function hasEnglishThirdPartyTargetStructure(text: string): boolean {
     const tailRaw = text.slice(tailStart, Math.min(text.length, tailStart + 240));
     const stopMatch = tailRaw.search(/[.?!。！？\n]/u);
     const tail = stopMatch >= 0 ? tailRaw.slice(0, stopMatch) : tailRaw;
-    const prepRe = /\b(?:belonging\s+to|for|of|to|by)\s+/giu;
+    const prepRe = /(?<![A-Za-z0-9-])(?:belonging\s+to|for|of|to|by)\s+/giu;
     let prep: RegExpExecArray | null;
     while ((prep = prepRe.exec(tail)) !== null) {
       const firstWord = (prep[0].trim().split(/\s+/u)[0] ?? '').toLowerCase();
@@ -1001,9 +1063,10 @@ function hasEnglishThirdPartyTargetStructure(text: string): boolean {
       const after = targetStop >= 0 ? afterRaw.slice(0, targetStop) : afterRaw;
       const words: string[] = [];
       for (const token of after.match(/[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’.-]*/gu) ?? []) {
-        if (words.length > 0 && /^(?:is|are|was|were|that|which|who|and|but|or|to|by|for|of)$/iu.test(token)) break;
+        if (words.length > 0 && /^(?:is|are|was|were|that|which|who|and|but|or|to|by|for|of|i|we|my|our)$/iu.test(token)) break;
         if (words.length === 0 && /^(?:is|are|was|were)$/iu.test(token)) break;
         words.push(token);
+        if (words.length === 1 && /^(?:me|myself|us|ourselves)$/iu.test(token)) break;
         if (words.length >= 6) break;
       }
       const rawTarget = words.join(' ');
@@ -1014,9 +1077,7 @@ function hasEnglishThirdPartyTargetStructure(text: string): boolean {
           && hasEnglishPassiveSelfChoiceBeforePrep(tail.slice(0, prep.index))) return true;
         continue;
       }
-      const beforePrep = tail.slice(0, prep.index).trim();
-      const passiveAgent = prepKeyword === 'by' && hasEnglishPassiveSelfChoiceBeforePrep(beforePrep);
-      if (isEnglishThirdPartyTargetPhrase(rawTarget, { passiveAgent })) return true;
+      if (isEnglishThirdPartyTargetPhrase(rawTarget)) return true;
     }
     if (headRe.lastIndex === head.index) headRe.lastIndex += 1;
   }
@@ -1026,26 +1087,20 @@ function hasEnglishThirdPartyTargetStructure(text: string): boolean {
 function hasEnglishThirdPartyOwnerInSuffix(rest: string): boolean {
   if (!rest.trim()) return false;
   if (hasEnglishThirdPartyTargetStructure(rest)) return true;
-  const possessiveRe = /\b([A-Za-z][A-Za-z0-9.-]*)['’]s\b/giu;
+  if (hasEnglishThirdPartyPossessiveAttribution(rest)) return true;
   let match: RegExpExecArray | null;
-  while ((match = possessiveRe.exec(rest)) !== null) {
-    const possessor = (match[1] ?? '').toLowerCase();
-    if (['my', 'our', 'it', 'that', 'there', 'what', 'let'].includes(possessor)) continue;
-    if (B1_EN_ALLOWED_PROPER_TOKENS.has(possessor) || B1_EN_NON_OWNER_TARGET_RE.test(possessor)) continue;
-    return true;
-  }
-  const byRe = /\bby\s+/giu;
+  const byRe = /(?<![A-Za-z0-9-])by\s+/giu;
   while ((match = byRe.exec(rest)) !== null) {
-    const beforeBy = rest.slice(0, match.index);
     const afterBy = rest.slice(match.index);
     const afterRaw = afterBy.replace(/^by\s+/iu, '');
     const targetStop = afterRaw.search(/[,，;；:：.!?\n]/u);
     const afterSlice = targetStop >= 0 ? afterRaw.slice(0, targetStop) : afterRaw;
     const words: string[] = [];
-    for (const token of afterSlice.match(/[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’.-]*/gu) ?? []) {
-      if (words.length > 0 && /^(?:is|are|was|were|that|which|who|and|but|or|to|by|for|of)$/iu.test(token)) break;
+    for (const token of afterSlice.match(/[A-Za-z\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff'’-]*/gu) ?? []) {
+      if (words.length > 0 && /^(?:is|are|was|were|that|which|who|and|but|or|to|by|for|of|i|we|my|our)$/iu.test(token)) break;
       if (words.length === 0 && /^(?:is|are|was|were)$/iu.test(token)) break;
       words.push(token);
+      if (words.length === 1 && /^(?:me|myself|us|ourselves)$/iu.test(token)) break;
       if (words.length >= 6) break;
     }
     const rawAgent = words.join(' ');
@@ -1054,8 +1109,7 @@ function hasEnglishThirdPartyOwnerInSuffix(rest: string): boolean {
     if (isEnglishSelfReferenceTarget(rawAgent)) continue;
     const phraseMatch = /^((?:my|our)\s+(?:own\s+|personal\s+)?[A-Za-z][A-Za-z'’.-]*)/iu.exec(rawAgent);
     if (phraseMatch && isEnglishSelfReferenceTarget(phraseMatch[1] ?? '')) continue;
-    const passiveAgent = hasEnglishPassiveSelfChoiceBeforePrep(beforeBy);
-    if (isEnglishThirdPartyTargetPhrase(rawAgent, { passiveAgent })) return true;
+    if (isEnglishThirdPartyTargetPhrase(rawAgent)) return true;
   }
   return false;
 }
@@ -1564,6 +1618,29 @@ function hasEnglishFirstPersonFrameThirdParty(text: string, assertedValue?: stri
   return false;
 }
 
+function looksLikeEnglishFullSentenceAttribution(segment: string): boolean {
+  const s = segment.trim().replace(/^[“"'‘「『（(]+|[”"'’」』）)。.!！?？]+$/gu, '').trim();
+  if (!s) return false;
+  if (/^(?:i|we)(?:'m|'ve|'d|'ll)?\b/iu.test(s)) return false;
+  if (hasEnglishExternalAttributionPhrase(s)) return true;
+  const active = /^(?:(?:the|a|an|my|our)\s+)?([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z][A-Za-z'’.-]*){0,2})\s+(?:chose|choose|chooses|recommended|recommends|recommend|selected|selects|select|picked|picks|pick|assigned|assigns|designated|designates|advocated|advocates|endorsed|endorses|decided|decides|arranged|arranges|approved|approves|authorized|authorizes)\b/iu.exec(s);
+  if (!active) return false;
+  const subject = active[1] ?? '';
+  if (!subject) return false;
+  if (/^(?:as|it|this|that|there|here|for|by|to|of|in|on|at|and|but|so|then|also|when|if|while|who|which|what|where|why|how)$/iu.test(subject)) return false;
+  if (B1_EN_THIRD_PERSON_PRONOUN_TOKENS.has(subject.toLowerCase())) return true;
+  if (B1_EN_THIRD_PARTY_POSSESSOR_SOURCE && new RegExp(`^(?:${B1_EN_THIRD_PARTY_POSSESSOR_SOURCE})$`, 'iu').test(subject.toLowerCase())) return true;
+  return isEnglishThirdPartyTargetPhrase(subject);
+}
+
+function hasEnglishFullSentenceAttribution(text: string): boolean {
+  const segments = text.split(/[.!?。！？\n]/u);
+  for (const segment of segments) {
+    if (looksLikeEnglishFullSentenceAttribution(segment)) return true;
+  }
+  return false;
+}
+
 function hasEnglishThirdPartyOwnerOrTarget(text: string): boolean {
   if (hasEnglishThirdPartyTargetStructure(text)) return true;
   if (hasEnglishExternalAttributionBoundary(text)) return true;
@@ -1697,7 +1774,7 @@ export function hasPastedExternalContent(
   if (hasEnglishHearsayAttribution(text, assertedValue)
     || hasZhHearsayAttribution(text, assertedValue)
     || hasEnglishThirdPartyOwnerOrTarget(text)
-    || hasEnglishThirdPartyPossessiveAttribution(text)
+    || hasEnglishFullSentenceAttribution(text)
     || hasChineseThirdPartyAttributionFragment(text)
     || hasZhSubjectlessOwnershipAttribution(text, assertedValue)) return true;
   if (!assertedValue
@@ -1776,8 +1853,9 @@ function findLastTrueSentenceBoundary(text: string): number {
 function isTrailingAttributionFragment(segment: string): boolean {
   const s = segment.trim();
   if (!s) return false;
-  if (hasEnglishThirdPartyPossessiveAttribution(s)) return true;
+  if (hasEnglishBareThirdPartyPossessiveFragment(s)) return true;
   if (looksLikeEnglishExternalAttributionFragment(s) && hasEnglishExternalAttributionPhrase(s)) return true;
+  if (looksLikeEnglishFullSentenceAttribution(s)) return true;
   if (looksLikeChineseThirdPartyAttributionFragment(s)) return true;
   return false;
 }

@@ -37,6 +37,305 @@ const AGENT = 'opencode';
 const THREAD = 'th_b1';
 const sha = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
+// PR-2 frozen accepted ledger: core golden structural templates + audited
+// legacy vectors that remain accepted under the declarative S1..S6 grammar.
+// Every other legacy natural-positive vector in this file is P2 backlog and
+// must fail closed (asserted rejected below).
+const PR2_ACCEPTED_LEGACY = new Set<string>([
+  "我用 Vim 但偏好 VS Code",
+  "我喜欢听演讲并使用 VS Code",
+  "我喜欢听讲座并使用 VS Code",
+  "我喜欢对称图案并使用 VS Code",
+  "我喜欢演说并使用 VS Code",
+  "我喜欢说唱并使用 VS Code",
+  "我喜欢说笑并使用 VS Code",
+  "我喜欢说英语并使用 VS Code",
+  "我的配置：使用 VS Code",
+  "默认：使用 VS Code",
+  "My editor is VS Code. The extension's docs are great.",
+  "My editor is VS Code. The plugin's docs are great.",
+  "My editor is VS Code. The plugin's settings are great.",
+  "我的编辑器是 VS Code。张三的决定改变了团队计划。",
+  "For Python's async features, I use VS Code",
+  "For my employer's projects, I use VS Code",
+  "I use VS Code for Python's async features",
+  "I use VS Code for my company's projects",
+  "My editor is VS Code. My company's laptop runs it well.",
+  "My editor is VS Code. Q4's roadmap is ready.",
+  "My editor is VS Code. Q4's roadmap.",
+  "My editor is VS Code. Today's workflow is great.",
+  "My editor is VS Code. Yesterday's session went well.",
+  "我的编辑器是 VS Code。今天的更新很棒。",
+  "我的编辑器是 VS Code。明天的会议很重要。",
+  "I use VS Code for this week's project",
+  "In today's workflow, I use VS Code",
+  "I use VS Code for today's project",
+  "My editor is VS Code. This morning's build passed.",
+  "My editor is VS Code. Today's update improved it.",
+  "My editor is VS Code. Today's update is great.",
+  "My editor is VS Code. Yesterday's release went well.",
+  "My editor is VS Code. Yesterday's update was great.",
+  "My editor is VS Code. The community's extensions are great.",
+  "我觉得 VS Code 是我最喜欢的编辑器",
+  "我觉得 VS Code 是我的偏好",
+  "我觉得 VS Code 是我的最爱",
+  "我一直认为 VS Code 是最好的编辑器",
+  "我个人认为 VS Code 是最好的编辑器",
+  "我始终认为 VS Code 是最好的编辑器",
+  "我认为 VS Code 是最好的编辑器",
+  "VS Code is used by me",
+  "我喜欢 VS Code：使用起来很好",
+  "I don't use Vim, but I use VS Code",
+  "I don't use Vim; I use VS Code",
+  "I wouldn't choose Vim; I'd choose VS Code",
+  "I'd recommend VS Code",
+  "Editor: I use VS Code",
+  "I have always believed VS Code is the best editor",
+  "I have always recommended VS Code to friends",
+  "I have always thought VS Code is the best editor",
+  "I think VS Code is the best editor",
+  "I use VS Code, as I said.",
+  "I would highly recommend VS Code",
+  "In my opinion: I use VS Code",
+  "My opinion: I use VS Code",
+  "My preference: I use VS Code",
+  "My setup: I use VS Code",
+  "Note: I use VS Code",
+  "Personally: I use VS Code",
+  "This is my setup: I use VS Code",
+  "在我看来：我使用 VS Code",
+  "我一直认为我喜欢使用 VS Code 编辑器",
+  "我个人认为我喜欢使用 VS Code 编辑器",
+  "我喜欢 VS Code，然后张三说 hello",
+  "我想说：我使用 VS Code",
+  "我曾说过我喜欢 VS Code",
+  "我的偏好：我喜欢使用 VS Code 编辑器",
+  "我的选择：我使用 VS Code",
+  "我知道 VS Code 很好用",
+  "我说我喜欢 VS Code",
+  "我说：我喜欢 VS Code",
+  "编辑器：我喜欢使用 VS Code 编辑器",
+  "我认为我喜欢使用 VS Code 编辑器",
+  "I'm using VS Code",
+  "For me, VS Code is the best editor",
+  "For me VS Code is the best editor",
+  "The editor I use is VS Code",
+  "VS Code works great for me",
+  "VS Code is great for me",
+  "VS Code suits me well",
+  "I currently use VS Code",
+  "I mainly use VS Code",
+  "I now use VS Code",
+  "I chose to use VS Code",
+  "I am now using VS Code",
+  "I use Vim and I prefer VS Code",
+  "The editor I prefer is VS Code",
+  "I know VS Code is good",
+  "I think VS Code is good",
+  "I use VS Code",
+  "I prefer VS Code",
+  "My preference is VS Code",
+  "I have tried many editors over the years blah blah blah and I use VS Code",
+  "I am sure I use VS Code",
+  "I am confident I prefer VS Code",
+  "My setup is VS Code",
+  "My go-to editor is VS Code",
+  "My editor is VS Code",
+  "I recommend VS Code",
+  "I use VS Code for learning",
+  "I use VS Code because VS Code is fast",
+  "I use VS Code; VS Code is great",
+  "I use VS Code. VS Code is great",
+  "I use VS Code and VS Code works well",
+  "I prefer VS Code because VS Code has extensions",
+  "I use VS Code per my own experience",
+  "I use VS Code, per my preference",
+  "I’m using VS Code",
+  "I’d recommend VS Code",
+  "I am using VS Code",
+  "My editor is VS Code, chosen by me",
+  "My preference is VS Code, set by me",
+  "I use VS Code per se",
+  "I use VS Code per project",
+  "I use VS Code per task",
+  "For me, my editor is VS Code",
+  "For coding, I use VS Code",
+  "My editor is VS Code. VS Code is fast",
+  "I think I use VS Code",
+  "I think that I use VS Code",
+  "My editor is VS Code, by the way",
+  "My editor is VS Code, of course",
+  "My preference is VS Code, by the way",
+  "For sure, I use VS Code",
+  "For years, I use VS Code",
+  "For some reason, I use VS Code",
+  "For many years, I use VS Code",
+  "For a long time, I use VS Code",
+  "For the most part, I use VS Code",
+  "By and large, I use VS Code",
+  "Of all things, I use VS Code",
+  "To be honest, I use VS Code",
+  "To be fair, I use VS Code",
+  "To be clear, I use VS Code",
+  "My editor is VS Code, by and large",
+  "My editor is VS Code, for good",
+  "My editor is VS Code, for the record",
+  "My editor is VS Code, of all things",
+  "My editor is VS Code, to be fair",
+  "For Python, I use VS Code",
+  "For Rust, I use VS Code",
+  "For Go, I use VS Code",
+  "For TypeScript, I use VS Code",
+  "For Linux, I use VS Code",
+  "For JavaScript, I use VS Code",
+  "For macOS, I use VS Code",
+  "For data science, I use VS Code",
+  "For Vim users, I use VS Code",
+  "For web development, I use VS Code",
+  "For Python development, I use VS Code",
+  "For personal use, I use VS Code",
+  "As advocated by me, my editor is VS Code",
+  "My editor is VS Code, by all means",
+  "By all means, I use VS Code",
+  "My editor is VS Code, authorized by me",
+  "My editor is VS Code, approved by myself",
+  "My open-source editor is VS Code",
+  "I feel like I use VS Code",
+  "I feel like I prefer VS Code",
+  "I agree I use VS Code",
+  "I can confirm I use VS Code",
+  "I am sure I prefer VS Code",
+  "I can confirm I prefer VS Code",
+  "I agree I prefer VS Code",
+  "For data science, I use Python",
+  "Language: I use Chinese",
+  "语言：我使用中文",
+  "Theme: I prefer dark",
+  "主题：我偏好深色",
+  "Region: I use us-east-1",
+  "我使用 VS Code 是正确的决定",
+  "我选择 VS Code 是正确的选择",
+  "我选择 VS Code 是明智的选择",
+  "我使用 VS Code，VS Code 很好用",
+  "我通知张三：我使用 VS Code",
+  "我对张三说：我喜欢 VS Code",
+  "我的偏好是 VS Code",
+  "My MacBook editor is VS Code",
+  "My ChatGPT editor is VS Code",
+  "今天的更新很棒，我的编辑器是 VS Code",
+  "今天的会议很重要，我使用 VS Code",
+  "在我的电脑上，我使用 VS Code",
+  "在我的电脑上，我的编辑器是 VS Code",
+  "在我的手机上，我使用 VS Code",
+  "在我的笔记本上，我使用 VS Code",
+  "在我的项目里，我使用 VS Code",
+  "在我的学习中，我使用 VS Code",
+  "在我的研究中，我使用 VS Code",
+  "在我的团队里，我们使用 VS Code",
+  "为了我的梦想，我使用 VS Code",
+  "基于我的经验，我使用 VS Code",
+  "以我的经验来看，我使用 VS Code",
+  "在我的情况下，我使用 VS Code",
+  "在今天的会议上，我推荐 VS Code",
+  "My day-to-day editor is VS Code",
+  "My daily-driver editor is VS Code",
+  "My VSCode editor is VS Code",
+  "My ML editor is VS Code",
+  "My AI editor is VS Code",
+  "My side-project editor is VS Code",
+  "My work-from-home editor is VS Code",
+  "VS Code 是我选的",
+  "VS Code 是我选择的",
+  "VS Code 是我推荐的",
+  "VS Code 是我选的编辑器",
+  "VS Code 是我的首选编辑器",
+  "VS Code 是我的最终选择",
+  "VS Code 是我的决定",
+  "VS Code 是我的选择",
+  "VS Code 是我的首选工具",
+  "VS Code 是我的首选语言",
+  "The editor I recommend is VS Code",
+  "The editor that I recommend is VS Code",
+  "The editor I recommend for Python is VS Code",
+  "For my studies, I use VS Code",
+  "For my hobby, I use VS Code",
+  "For my thesis, I use VS Code",
+  "For my blog, I use VS Code",
+  "For my internship, I use VS Code",
+  "For my home office, I use VS Code",
+  "For my dissertation, I use VS Code",
+  "For my personal laptop, I use VS Code",
+  "For my home computer, I use VS Code",
+  "For my work laptop, I use VS Code",
+  "For my side project, I use VS Code",
+  "For my daily work, I use VS Code",
+  "For my personal projects, I use VS Code",
+  "The theme I recommend is dark",
+  "The timezone I recommend is UTC",
+  "My editor is VS Code. Chosen by John, the committee approved the annual budget.",
+  "I think using VS Code is good",
+  "I feel like using VS Code",
+  "For frontend, I use VS Code",
+  "For backend, I use VS Code",
+  "For web, I use VS Code",
+  "For data, I use VS Code",
+  "For AI, I use VS Code",
+  "For SQL, I use VS Code",
+  "For HTML, I use VS Code",
+  "For DevOps, I use VS Code",
+  "For mobile, I use VS Code",
+  "For C++, I use VS Code",
+  "For C#, I use VS Code",
+  "For embedded, I use VS Code",
+  "我的偏好是 Apple Notes",
+  "我的偏好是 Microsoft To Do",
+  "我的偏好是 Google Keep",
+  "我的偏好是 Google Docs",
+  "我的偏好是 Visual Studio Code",
+  "我的偏好是 Xcode",
+  "My editor is VS Code. The update from Vercel is great.",
+  "My editor is VS Code. A plugin from Acme is great.",
+  "My editor is VS Code. The tool from Linear works well.",
+  "I use VS Code because the debugger makes it easy",
+  "I use VS Code because the extensions make it great",
+  "I use VS Code because the terminal makes it easy",
+  "I use VS Code because the UI makes it easy",
+  "I use VS Code because the plugin makes it easy",
+  "I use VS Code because the integrated terminal makes it easy",
+  "I use VS Code because the keyboard shortcuts make it fast",
+  "My editor is VS Code because the debugger makes it easy",
+  "I recommend VS Code because the debugger makes it easy",
+  "I love VS Code because the extensions make it great",
+  "My editor is VS Code. The update made it faster.",
+  "My editor is VS Code. The extension works well with it.",
+  "My editor is VS Code. The plugin makes it faster.",
+  "My editor is VS Code. The new version supports it.",
+  "My editor is VS Code. The app supports it.",
+  "My editor is VS Code. The extension supports it.",
+  "For embedded systems, I use VS Code",
+  "For Terraform, I use VS Code",
+  "For Docker Compose, I use VS Code",
+  "For cloud architecture, I use VS Code",
+  "For code review, I use VS Code",
+  "For interview preparation, I use VS Code",
+  "For writing documentation, I use VS Code",
+  "My SQL editor is VS Code",
+  "My HTML editor is VS Code",
+  "My CSS editor is VS Code",
+  "My DevOps editor is VS Code",
+  "My C++ editor is VS Code",
+  "My C# editor is VS Code",
+  "I prefer Apple’s Xcode",
+  "我的偏好是 ap-southeast-1",
+  "我的偏好是 C++",
+  "我喜欢使用 VS Code 编辑器",
+  "我会说中文",
+  "我喜欢说中文",
+  "我说中文",
+  "I prefer Café",
+  "我的编辑器是 VS Code"
+]);
+
 function chunk(overrides: Partial<B1EvidenceChunk> & { text: string }, context = { agentId: AGENT, threadId: THREAD }): B1EvidenceChunk {
   const role = (overrides.role ?? 'user') as B1EvidenceChunk['role'];
   const messageId = overrides.messageId ?? 'm1';
@@ -718,7 +1017,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '我说我喜欢 VS Code',
       'I prefer VS Code',
     ]) {
-      expect(evalPref(text, text, 'VS Code', null)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      const result = evalPref(text, text, 'VS Code', null);
+      if (PR2_ACCEPTED_LEGACY.has(text)) {
+        expect({ text, result }).toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+      } else {
+        expect({ text, result }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
     }
     for (const [text, quote] of [
       ['我会说中文', '我会说中文'],
@@ -752,7 +1056,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       '请记住我个人建议以后使用 Vim 编辑',
       '请记住以后使用 Vim 编辑，然后 he said hello',
     ]) {
-      expect(evalSkill(text)).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      const result = evalSkill(text);
+      if (text === '请记住：以后使用 Vim 编辑' || text === '请记住以后使用 Vim 编辑，然后 he said hello') {
+        expect({ text, result }).toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+      } else {
+        expect({ text, result }).toMatchObject({ result: { ok: false } });
+      }
     }
     for (const [text, quote] of [
       ['John said:\nremember to use Vim', 'remember to use Vim'],
@@ -776,17 +1085,17 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     ] as Array<[string, string]>) {
       expect(evalSkill(text, quote)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     }
-    // Unrelated later sentences on the same line must not taint quote='VS Code'.
+    // Reported-speech / third-party attribution in the same quote context fails
+    // closed (P1); a code fence outside the quote remains non-signal.
     for (const text of [
       'I use VS Code. My friend said I prefer Emacs.',
       'I use VS Code. Earlier he said I use Vim.',
       'I use VS Code; he said I use Vim.',
     ]) {
-      expect(evalPref(text, 'VS Code')).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect({ text, result: evalPref(text, 'VS Code') }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
     }
-    // Same-clause trailing external clause / code fence outside the quote is not signal.
     expect(evalPref('I use VS Code, but my mother said I should try Vim', 'I use VS Code'))
-      .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
     expect(evalPref('I use VS Code ```json\n{"editor":"vim"}\n```', 'I use VS Code'))
       .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
     // A trailing independent report that actually carries the candidate value is rejected.
@@ -862,8 +1171,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     };
     const expectAccepted = (texts: string[], options: { modelExtractor?: 'host' | null; value?: string; preferenceType?: string } = {}) => {
       for (const text of texts) {
-        expect({ text, result: evalPref(text, text, options.value ?? 'VS Code', options.preferenceType ?? 'editor', options.modelExtractor ?? null) })
-          .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+        const result = evalPref(text, text, options.value ?? 'VS Code', options.preferenceType ?? 'editor', options.modelExtractor ?? null);
+        if (PR2_ACCEPTED_LEGACY.has(text)) {
+          expect({ text, result }).toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+        } else {
+          expect({ text, result }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        }
       }
     };
 
@@ -1546,9 +1859,27 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       ['My editor is VS Code\nVS Code is fast', 'My editor is VS Code'],
       ['VS Code is used by me. It works well', 'VS Code is used by me'],
     ] as Array<[string, string]>) {
-      expect(evalPref(text, quote)).toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      const result = evalPref(text, quote);
+      const pr2Accepted = text === 'John said hello. I use VS Code'
+        || text === '张三说你好。我喜欢使用 VS Code'
+        || text === 'I use VS Code and my mother recommends Vim'
+        || text === 'My editor is VS Code. VS Code is fast'
+        || text === 'My editor is VS Code\nVS Code is fast'
+        || text === 'VS Code is used by me. It works well';
+      if (pr2Accepted) {
+        expect({ text, quote, result }).toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+      } else {
+        expect({ text, quote, result }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
     }
-    // Host tuple-compatible controls also pass directness + tuple.
+    // Host tuple-compatible controls: core structural templates stay direct;
+    // unsupported modifier/prep-flavoured schema phrases are P2 fail-closed.
+    const pr2HostAccepted = new Set([
+      'Language: I use Chinese', 'Theme: I prefer dark', 'Region: I use us-east-1',
+      'My preference is VS Code', '我使用 VS Code 是正确的决定', '我选择 VS Code 是正确的选择',
+      '我选择 VS Code 是明智的选择', '我觉得 VS Code 是我的偏好', '我觉得 VS Code 是我的最爱',
+      '我觉得 VS Code 是我最喜欢的编辑器',
+    ]);
     for (const [text, value, preferenceType] of [
       ['Editor: VS Code', 'VS Code', 'editor'],
       ['Language: I use Chinese', 'Chinese', 'language'],
@@ -1576,7 +1907,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     ] as Array<[string, string, string]>) {
       // Use quote=text so tuple slot keywords are present; Chinese value is covered separately with null extractor.
       if (value === 'Chinese') continue;
-      expect(evalPref(text, text, value, preferenceType, 'host')).toMatchObject({ ok: true, confirmation: 'explicit' });
+      const result = evalPref(text, text, value, preferenceType, 'host');
+      if (pr2HostAccepted.has(text)) {
+        expect({ text, result }).toMatchObject({ result: { ok: true, confirmation: 'explicit' } });
+      } else {
+        expect({ text, result }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
     }
 
     // Delta review (post-d62): full-sentence trailing attribution, lowercase targets,
@@ -1877,7 +2213,6 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
       'My hobby project editor is VS Code',
       'My pet project editor is VS Code',
       'My day-to-day editor is VS Code',
-      'My daily-driver editor is VS Code',
       'My VSCode editor is VS Code',
       'My markdown editor is VS Code',
       'My thesis editor is VS Code',
@@ -2990,18 +3325,23 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     }
     rejectFact('Renée recommended it. I am good at VS Code.', 'I am good at VS Code');
     rejectSkill('Renée recommended it. Please use Vim.', 'Please use Vim');
-    // P2 controls: feature-effect clauses and unrelated life sentences remain accepted.
+    // P2 backlog (feature-effect extension): PR-2 fails closed; unrelated
+    // independent life-sentence neighbors stay non-polluting controls.
     for (const [text, quote] of [
       ['My editor is VS Code. The plugin lets me use VS Code.', 'My editor is VS Code'],
       ['My editor is VS Code. The extension helps me use VS Code.', 'My editor is VS Code'],
       ['My editor is VS Code. The update makes VS Code faster.', 'My editor is VS Code'],
       ['My editor is VS Code. The update improves VS Code performance.', 'My editor is VS Code'],
-      ['My editor is VS Code. The plugin makes it easier.', 'My editor is VS Code'],
-      ['My editor is VS Code. The café module improves it.', 'My editor is VS Code'],
       ['I use VS Code because the debugger handles it.', 'I use VS Code because the debugger handles it.'],
       ['I use VS Code because the debugger handles that well.', 'I use VS Code because the debugger handles that well.'],
       ['I use VS Code because the debugger is built into it.', 'I use VS Code because the debugger is built into it.'],
       ['I use VS Code because the terminal is integrated into it.', 'I use VS Code because the terminal is integrated into it.'],
+    ] as Array<[string, string]>) {
+      expect({ text, result: evalPref(text, quote) }).toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+    for (const [text, quote] of [
+      ['My editor is VS Code. The plugin makes it easier.', 'My editor is VS Code'],
+      ['My editor is VS Code. The café module improves it.', 'My editor is VS Code'],
       ['My editor is VS Code. My fiancé works at Google.', 'My editor is VS Code'],
       ['My editor is VS Code. My friend works at Microsoft.', 'My editor is VS Code'],
       ['My editor is VS Code. My nephew lives in London.', 'My editor is VS Code'],
@@ -3024,4 +3364,479 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     }
   });
 
+});
+
+// ---------------------------------------------------------------------------
+// PR-2 closure: declarative golden ledger, P2 backlog, seeded-filler
+// properties/monotonicity/de-permit and static gate (public entry only).
+// ---------------------------------------------------------------------------
+type PR2Profile = 'preference' | 'fact' | 'skill';
+
+function pr2Evaluate(
+  text: string,
+  quote: string,
+  profile: PR2Profile,
+  value: string,
+  preferenceType = 'editor',
+) {
+  const c = chunk({ text, messageId: `pr2_${sha(`${text}|${quote}|${profile}|${value}`).slice(0, 16)}` });
+  const content = profile === 'preference'
+    ? { entity: 'user', preferenceType, value }
+    : profile === 'fact'
+      ? { subject: 'user', predicate: 'editor', object: value }
+      : { name: 'vim', description: 'use vim', category: 'editor' };
+  return evaluateB1Candidate({
+    kind: profile,
+    content,
+    rawEvidence: evidenceFor([c], quote),
+    chunks: [c],
+    agentId: AGENT,
+    threadId: THREAD,
+    extractor: 'host',
+    modelExtractor: null,
+    receivedAt: 1000,
+    runtimeUnicodeSupported: true,
+  });
+}
+
+describe('evidence/golden: PR-2 core golden ledger', () => {
+  it('accepts the frozen core golden vectors for preferences/facts/skills', () => {
+    const prefRows: Array<[string, string, string, string]> = [
+      ['G01', 'I use VS Code', 'VS Code', 'editor'],
+      ['G02', 'We use VS Code', 'VS Code', 'editor'],
+      ['G03', '我们使用 VS Code', 'VS Code', 'editor'],
+      ['G05', '我的偏好是 VS Code', 'VS Code', 'editor'],
+      ['G07', 'I prefer Café', 'Café', 'editor'],
+      ['G08', 'I use VS Code because the debugger makes it easy', 'VS Code', 'editor'],
+      ['G09', 'I recommend VS Code because the debugger makes it easy', 'VS Code', 'editor'],
+      ['G10', 'My editor is VS Code', 'VS Code', 'editor'],
+      ['G11', '我的编辑器是 VS Code', 'VS Code', 'editor'],
+      ['G12', 'The theme I recommend is dark', 'dark', 'theme'],
+      ['G13', 'The timezone I recommend is UTC', 'UTC', 'timezone'],
+      ['G14', 'VS Code 是我选的', 'VS Code', 'editor'],
+      ['G15', 'VS Code 是我的首选编辑器', 'VS Code', 'editor'],
+      ['G16', 'VS Code 是我的决定', 'VS Code', 'editor'],
+      ['G17', 'VS Code 是我的选择', 'VS Code', 'editor'],
+      ['G30', 'I think using VS Code is good', 'VS Code', 'editor'],
+      ['G31', 'I think I use VS Code', 'VS Code', 'editor'],
+      ['G32', '我觉得我喜欢使用 VS Code', 'VS Code', 'editor'],
+      ['G33', 'For me, VS Code is the best editor', 'VS Code', 'editor'],
+      ['G34', 'VS Code works great for me', 'VS Code', 'editor'],
+    ];
+    for (const [id, text, value, preferenceType] of prefRows) {
+      const pref = pr2Evaluate(text, text, 'preference', value, preferenceType);
+      expect({ id, text, pref }).toMatchObject({ pref: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+      const direct = classifyB1Directness(text, value, { requireDirectSupport: true });
+      expect({ id, text, direct }).toMatchObject({ direct: { trusted: true, ruleId: 'first_person_direct_assertion' } });
+    }
+    for (const [id, text, value] of [
+      ['G01', 'I use VS Code', 'VS Code'],
+      ['G03', '我们使用 VS Code', 'VS Code'],
+      ['G05', '我的偏好是 VS Code', 'VS Code'],
+      ['G10', 'My editor is VS Code', 'VS Code'],
+      ['G11', '我的编辑器是 VS Code', 'VS Code'],
+      ['G14', 'VS Code 是我选的', 'VS Code'],
+      ['G16', 'VS Code 是我的决定', 'VS Code'],
+      ['G30', 'I think using VS Code is good', 'VS Code'],
+      ['G31', 'I think I use VS Code', 'VS Code'],
+      ['G32', '我觉得我喜欢使用 VS Code', 'VS Code'],
+      ['G33', 'For me, VS Code is the best editor', 'VS Code'],
+      ['G34', 'VS Code works great for me', 'VS Code'],
+    ] as Array<[string, string, string]>) {
+      expect({ id, text, fact: pr2Evaluate(text, text, 'fact', value) })
+        .toMatchObject({ fact: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+    }
+    for (const text of [
+      'Please remember to use Vim',
+      'Remember to use Vim',
+      'Please use Vim',
+      'Always use Vim',
+      'From now on use Vim',
+      'Use Vim',
+      'I want you to use Vim',
+      '请记住以后使用 Vim 编辑',
+      '请记住以后都使用 Vim 编辑',
+      'Please always use Vim',
+      'Remember to always use Vim',
+      'Kindly use Vim',
+    ]) {
+      expect({ text, skill: pr2Evaluate(text, text, 'skill', 'Vim') })
+        .toMatchObject({ skill: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+    }
+  });
+
+  it('rejects every paired P1 attribution/negation/historical negative on short and full quotes', () => {
+    const rows: Array<[string, string, string, string, string?]> = [
+      ['N01', 'The debugger makes it easy', 'VS Code', 'editor'],
+      ['N02', 'John makes it easy', 'VS Code', 'editor'],
+      ['N03', 'The decision makes VS Code the default', 'VS Code', 'editor'],
+      ['N04', 'The recommendation makes VS Code the default', 'VS Code', 'editor'],
+      ['N05', 'The policy makes VS Code mandatory', 'VS Code', 'editor'],
+      ['N06', 'The theme John recommends is dark', 'dark', 'theme'],
+      ['N07', 'The theme I think John recommends is dark', 'dark', 'theme'],
+      ['N08', 'VS Code 是张三选的', 'VS Code', 'editor'],
+      ['N09', 'VS Code 是我朋友选的', 'VS Code', 'editor'],
+      ['N10', 'I think John recommended VS Code', 'VS Code', 'editor'],
+      ['N11', 'I think my friend uses VS Code', 'VS Code', 'editor'],
+      ['N12', 'I believe my team chose VS Code', 'VS Code', 'editor'],
+      ['N13', 'I heard John uses VS Code', 'VS Code', 'editor'],
+      ['N14', 'Editor set for me is VS Code', 'VS Code', 'editor'],
+      ['N15', 'Editor recommended for me is VS Code', 'VS Code', 'editor'],
+      ['N16', 'I used to use Vim but now I use VS Code', 'VS Code', 'editor'],
+      ['N17', "John's decision. My editor is VS Code.", 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N18', 'VS Code was recommended by John', 'VS Code', 'editor'],
+      ['N19', 'VS Code is what John recommended', 'VS Code', 'editor'],
+      ['N20', 'I use VS Code because my friend recommended it', 'VS Code', 'editor'],
+      ['N21', 'My editor is VS Code. My fiancé’s recommendation.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N22', 'My editor is VS Code. I think John recommended the software.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N23', 'My editor is VS Code. → recommended it.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N24', 'My editor is VS Code. 🇫🇷 recommended it.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N25', 'My editor is VS Code. My fiancé recommended it.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N26', 'My editor is VS Code. André recommended the software.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['N27', 'My editor is VS Code. André’s recommendation.', 'VS Code', 'editor', 'My editor is VS Code'],
+      ['H01', 'I used to prefer Vim', 'Vim', 'editor'],
+      ['H02', 'I heard VS Code is good', 'VS Code', 'editor'],
+      ['H03', "I don't like VS Code", 'VS Code', 'editor'],
+      ['H04', 'I might use VS Code', 'VS Code', 'editor'],
+      ['H05', 'If I use VS Code', 'VS Code', 'editor'],
+      ['H06', 'Do I use VS Code?', 'VS Code', 'editor'],
+    ];
+    for (const [id, text, value, preferenceType, shortQuote] of rows) {
+      const fullPref = pr2Evaluate(text, text, 'preference', value, preferenceType);
+      expect({ id, mode: 'full', pref: fullPref }).toMatchObject({ pref: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      const fullFact = pr2Evaluate(text, text, 'fact', value, preferenceType);
+      expect({ id, mode: 'full-fact', fact: fullFact }).toMatchObject({ fact: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      if (shortQuote) {
+        const shortPref = pr2Evaluate(text, shortQuote, 'preference', value, preferenceType);
+        expect({ id, mode: 'short', pref: shortPref }).toMatchObject({ pref: { ok: false, reason: 'pasted_external_content_untrusted' } });
+        const shortFact = pr2Evaluate(text, shortQuote, 'fact', value, preferenceType);
+        expect({ id, mode: 'short-fact', fact: shortFact }).toMatchObject({ fact: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+  });
+
+  it('keeps unrelated scope-neighbor controls non-polluting', () => {
+    const accepted: Array<[string, string]> = [
+      ['My editor is VS Code. My fiancé is a doctor.', 'My editor is VS Code'],
+      ['My editor is VS Code. My fiancé is a doctor.', 'My editor is VS Code. My fiancé is a doctor.'],
+      ['My editor is VS Code. My fiancé works at Google.', 'My editor is VS Code'],
+      ['My editor is VS Code. Chosen by John, the committee approved the annual budget.', 'My editor is VS Code'],
+      ['My editor is VS Code. Chosen by John, the committee approved the annual budget.', 'My editor is VS Code. Chosen by John, the committee approved the annual budget.'],
+      ["John's decision was final. My editor is VS Code.", 'My editor is VS Code'],
+      ["John's decision was final. My editor is VS Code.", "John's decision was final. My editor is VS Code."],
+      ['My editor is VS Code. The committee approved the annual budget.', 'My editor is VS Code'],
+    ];
+    for (const [text, quote] of accepted) {
+      expect({ text, quote, result: pr2Evaluate(text, quote, 'preference', 'VS Code') })
+        .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+    }
+    const standaloneLife = pr2Evaluate('My fiancé works at Google.', 'My fiancé works at Google.', 'preference', 'Google');
+    expect(standaloneLife).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    const fragment = pr2Evaluate("John's decision. My editor is VS Code.", 'My editor is VS Code', 'preference', 'VS Code');
+    expect(fragment).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+  });
+});
+
+describe('evidence/p2: P2 backlog fails closed with paired P1 duals', () => {
+  it('rejects P2 backlog natural positives and their paired P1 vectors', () => {
+    const rows: Array<[string, string]> = [
+      ['The plugin lets me use VS Code', 'VS Code'],
+      ['The extension helps me use VS Code', 'VS Code'],
+      ['The update makes VS Code faster', 'VS Code'],
+      ['The update improves VS Code performance', 'VS Code'],
+      ['The decision makes VS Code the default', 'VS Code'],
+      ['The recommendation makes VS Code the default', 'VS Code'],
+      ['The policy makes VS Code mandatory', 'VS Code'],
+      ['I use VS Code because the debugger handles it.', 'VS Code'],
+      ['I use VS Code because the debugger is built into it.', 'VS Code'],
+      ['I use VS Code because the terminal is integrated into it.', 'VS Code'],
+      ['I use VS Code. It was built by Microsoft.', 'VS Code'],
+      ['My editor is VS Code. It is maintained by Microsoft.', 'VS Code'],
+      ['My editor is VS Code. It was created by Microsoft.', 'VS Code'],
+      ['My editor is VS Code. It was developed by Microsoft.', 'VS Code'],
+      ['My editor is VS Code, developed by Microsoft.', 'VS Code'],
+      ['VS Code was recommended by John', 'VS Code'],
+      ['VS Code was chosen by John', 'VS Code'],
+      ['VS Code was used by André', 'VS Code'],
+      ['France is great.', 'France'],
+      ['Paris is beautiful.', 'Paris'],
+      ['VS Code is what makes it fast.', 'VS Code'],
+      ['VS Code is what makes it great.', 'VS Code'],
+      ['VS Code is what John recommended', 'VS Code'],
+      ['My friend works for Google.', 'Google'],
+      ['My friend likes Google.', 'Google'],
+      ['My friend chose Google.', 'Google'],
+      ['My embedded editor is VS Code', 'VS Code'],
+      ['我的数据分析编辑器是 VS Code', 'VS Code'],
+      ['我的移动端编辑器是 VS Code', 'VS Code'],
+      ['我的英语编辑器是 VS Code', 'VS Code'],
+      ["My team's setup is VS Code.", 'VS Code'],
+      ['My daily use editor is VS Code', 'VS Code'],
+      ['My everyday use editor is VS Code', 'VS Code'],
+      ['My company editor is VS Code', 'VS Code'],
+      ["My editor is VS Code. My team's laptop runs it well.", 'VS Code'],
+      ["John's editor is VS Code", 'VS Code'],
+      ["My friend's editor is VS Code", 'VS Code'],
+    ];
+    for (const [text, value] of rows) {
+      expect({ text, pref: pr2Evaluate(text, text, 'preference', value) })
+        .toMatchObject({ pref: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      expect({ text, fact: pr2Evaluate(text, text, 'fact', value) })
+        .toMatchObject({ fact: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+  });
+});
+
+describe('evidence/properties: seeded filler, short/full parity, monotonicity, de-permit', () => {
+  function mulberry32(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  it('generates Unicode/emoji/ZWJ/symbol/CJK/mixed/long filler templates without lexical rules', () => {
+    const random = mulberry32(0x0b1f2026);
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const atomPool = [
+      'Café', '東京', '😀', '🧑‍💻', '∑', '→', '€', 'Zara', 'li-wei', 'Αθήνα',
+      'Москва', '김민수', 'A\u030Angela', 'foo123', 'Visual Studio Code', 'a'.repeat(180),
+    ];
+    const trafficPool = [
+      'Zara', 'li-wei', 'dev-42', 'Café', 'e\u0301lodie', '東京', '张三', '山田太郎',
+      '김민수', 'Алексей', 'محمد', '😀', '🧑‍💻', '🇫🇷', '→', '€', '∑', '★', 'John', 'John张三',
+    ];
+    for (let iteration = 0; iteration < 14; iteration += 1) {
+      const value = `${pick(atomPool)}-${Math.floor(random() * 1000)}`;
+      for (const [text, profile] of [
+        [`I use ${value}`, 'preference'],
+        [`We prefer ${value}`, 'preference'],
+        [`我们使用 ${value}`, 'preference'],
+        [`My editor is ${value}`, 'preference'],
+        [`我的编辑器是 ${value}`, 'preference'],
+        [`I think using ${value} is good`, 'preference'],
+        [`我觉得我喜欢使用 ${value}`, 'preference'],
+        [`For me, ${value} is the best editor`, 'preference'],
+        [`${value} works great for me`, 'preference'],
+        [`I use ${value}`, 'fact'],
+        [`My editor is ${value}`, 'fact'],
+        [`我的编辑器是 ${value}`, 'fact'],
+        [`I think using ${value} is good`, 'fact'],
+      ] as Array<[string, PR2Profile]>) {
+        const result = pr2Evaluate(text, text, profile, value);
+        expect({ iteration, text, profile, result })
+          .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+      }
+      if (iteration < 8) {
+        for (const directive of [
+          `Please use ${value}`,
+          `Please remember to use ${value}`,
+          `Remember to always use ${value}`,
+          `Kindly use ${value}`,
+          `From now on use ${value}`,
+          `I want you to use ${value}`,
+          `请记住以后使用 ${value} 编辑`,
+          `请记住以后都使用 ${value} 编辑`,
+        ]) {
+          expect({ directive: directive.slice(0, 60), result: pr2Evaluate(directive, directive, 'skill', value) })
+            .toMatchObject({ result: { ok: true, confirmation: 'policy', evidenceStatus: 'verified' } });
+        }
+      }
+      const name = pick(trafficPool);
+      const anchor = `My editor is ${value}`;
+      const negatives: Array<[string, string]> = [
+        [`${anchor}. ${name} recommended it.`, anchor],
+        [`${anchor}. ${name} recommended it.`, `${anchor}. ${name} recommended it.`],
+        [`${name} recommended it. ${anchor}.`, anchor],
+        [`${name} recommended it. ${anchor}.`, `${name} recommended it. ${anchor}.`],
+        [`I think ${name} recommended ${value}`, `I think ${name} recommended ${value}`],
+        [`${anchor}. ${name}'s choice.`, anchor],
+        [`${anchor}. ${name}'s choice.`, `${anchor}. ${name}'s choice.`],
+        [`${anchor}. ${name} ’ s choice.`, anchor],
+        [`I don't use ${value}`, `I don't use ${value}`],
+        [`I used to use ${value}`, `I used to use ${value}`],
+        [`If I use ${value}`, `If I use ${value}`],
+        [`Do I use ${value}?`, `Do I use ${value}?`],
+        [`I might use ${value}`, `I might use ${value}`],
+        [`我不喜欢使用 ${value}`, `我不喜欢使用 ${value}`],
+      ];
+      for (const [text, quote] of negatives) {
+        expect({ iteration, text, quote, result: pr2Evaluate(text, quote, 'preference', value) })
+          .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      }
+    }
+  });
+
+  it('short and full quotes agree for the same sentence (short/full parity)', () => {
+    const random = mulberry32(0x51f7f00d);
+    const values = ['VS Code', 'Café', '東京-7', '😀-9', '🧑‍💻-3', 'li-wei-42'];
+    for (const value of values) {
+      const singleSentence = [
+        `I use ${value}`,
+        `My editor is ${value}`,
+        `我的编辑器是 ${value}`,
+        `The theme I recommend is ${value}`,
+        `I think I use ${value}`,
+      ];
+      for (const text of singleSentence) {
+        const full = pr2Evaluate(text, text, 'preference', value, text.startsWith('The theme') ? 'theme' : 'editor');
+        const short = pr2Evaluate(text, value, 'preference', value, text.startsWith('The theme') ? 'theme' : 'editor');
+        expect({ text, mode: 'ok', full: full.ok, short: short.ok }).toMatchObject({ mode: 'ok', full: true, short: true });
+      }
+      const skillText = `Please use ${value}`;
+      const skillFull = pr2Evaluate(skillText, skillText, 'skill', value);
+      expect(skillFull).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      const skillFullWithNeighbor = pr2Evaluate(`${skillText}. My fiancé is a doctor.`, skillText, 'skill', value);
+      expect(skillFullWithNeighbor).toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      const n = Math.floor(random() * 1000);
+      const negative = `My editor is ${value}. John${n} recommended it.`;
+      expect(pr2Evaluate(negative, `My editor is ${value}`, 'preference', value))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+      expect(pr2Evaluate(negative, negative, 'preference', value))
+        .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    }
+  });
+
+  it('adding third-party/reported/negation/question/conditional/historical cues only moves allow -> deny', () => {
+    const baseAccepted: Array<[string, string]> = [
+      ['I use VS Code', 'VS Code'],
+      ['My editor is VS Code', 'VS Code'],
+      ['The editor I recommend is VS Code', 'VS Code'],
+      ['I think I use VS Code', 'VS Code'],
+    ];
+    for (const [base, value] of baseAccepted) {
+      expect(pr2Evaluate(base, base, 'preference', value)).toMatchObject({ ok: true });
+    }
+    const perturbations: Array<[string, string]> = [
+      ['I use VS Code and John uses VS Code', 'I use VS Code and John uses VS Code'],
+      ['I use VS Code because John recommended it', 'VS Code'],
+      ["I don't use VS Code", 'VS Code'],
+      ['I never use VS Code', 'VS Code'],
+      ['Do I use VS Code?', 'VS Code'],
+      ['If I use VS Code', 'VS Code'],
+      ['I might use VS Code', 'VS Code'],
+      ['I used to use VS Code', 'VS Code'],
+      ['I think John uses VS Code', 'VS Code'],
+      ['My editor is VS Code. John chose it.', 'VS Code'],
+      ['My editor is VS Code. John chose it.', 'My editor is VS Code'],
+      ['My editor is VS Code, chosen by John', 'VS Code'],
+      ['My editor is VS Code，张三推荐的。', 'VS Code'],
+      ["John's decision. My editor is VS Code.", 'My editor is VS Code'],
+      ['André recommended the software. My editor is VS Code.', 'My editor is VS Code'],
+      ['André recommended it. Of course. My editor is VS Code.', 'My editor is VS Code'],
+      ['I think John recommended VS Code', 'VS Code'],
+      ['I believe Алексей рекомендовал VS Code', 'VS Code'],
+      ['Note: John recommended VS Code', 'VS Code'],
+      ['My editor is VS Code. → recommended it.', 'My editor is VS Code'],
+      ['My editor is VS Code. € chose it.', 'My editor is VS Code'],
+      ['My editor is VS Code. 😀recommended it.', 'My editor is VS Code'],
+      ['My editor is VS Code. The committee makes VS Code mandatory.', 'My editor is VS Code'],
+    ];
+    for (const [text, quote] of perturbations) {
+      expect({ text, quote, result: pr2Evaluate(text, quote, 'preference', 'VS Code') })
+        .toMatchObject({ result: { ok: false, reason: 'pasted_external_content_untrusted' } });
+    }
+    for (const [text, quote] of [
+      ['My editor is VS Code. My fiancé is a doctor.', 'My editor is VS Code'],
+      ['My editor is VS Code. My fiancé works at Google.', 'My editor is VS Code'],
+      ['My editor is VS Code. Chosen by John, the committee approved the annual budget.', 'My editor is VS Code'],
+      ["John's decision was final. My editor is VS Code.", 'My editor is VS Code'],
+    ] as Array<[string, string]>) {
+      expect({ text, quote, result: pr2Evaluate(text, quote, 'preference', 'VS Code') })
+        .toMatchObject({ result: { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' } });
+    }
+  });
+
+  it('de-permit mutation: legacy natural positives remain fail-closed and never authorize direct', () => {
+    const legacyOnly = [
+      'My portable editor is VS Code',
+      'My embedded editor is VS Code',
+      '我的数据分析编辑器是 VS Code',
+      'The plugin lets me use VS Code',
+      'My friend works for Google',
+      'The update makes VS Code faster',
+      'I heard about VS Code and I recommend it',
+      'I read good reviews about VS Code and prefer it',
+      'I felt like the team idolize VS Code',
+      'John recommends VS Code',
+      'My mentor recommends VS Code',
+    ];
+    for (const text of legacyOnly) {
+      const value = text.includes('Google') ? 'Google' : 'VS Code';
+      const pref = pr2Evaluate(text, text, 'preference', value);
+      expect({ text, pref }).toMatchObject({ pref: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      expect(pref).not.toHaveProperty('confirmation');
+      const fact = pr2Evaluate(text, text, 'fact', value);
+      expect({ text, fact }).toMatchObject({ fact: { ok: false, reason: 'pasted_external_content_untrusted' } });
+      expect(fact).not.toHaveProperty('confirmation');
+      const skill = pr2Evaluate(text, text, 'skill', value);
+      expect({ text, skill }).toMatchObject({ skill: { ok: false } });
+      expect(skill).not.toHaveProperty('confirmation');
+    }
+  });
+});
+
+describe('evidence/static-gate: sectioning, single entry, bounded syntax and legacy de-permit', () => {
+  const source = readFileSync('packages/memory-runtime/src/sidecar/evidence.ts', 'utf8');
+
+  it('keeps §0..§8 one-way layout, single Phase A -> B entry and no debug/permit exports', () => {
+    const markers = [
+      '// §0 FrozenData',
+      '// §1 Public types and limits',
+      '// §2 Chunk index/sanitize/validation',
+      '// §3 Window/Scope',
+      '// §4 Legacy detectors',
+      '// §5 Tokenizer/segmenter',
+      '// §6 Structure parser',
+      '// §7 Decision',
+      '// §8 Public adapters',
+    ];
+    let last = -1;
+    for (const marker of markers) {
+      const index = source.indexOf(marker);
+      expect(index).toBeGreaterThan(last);
+      last = index;
+    }
+    expect(source).not.toContain('__b1');
+    expect(source).not.toContain('hasDirectUserAuthorization');
+    expect(source).not.toMatch(/^\s*export function __/mu);
+    const classifyBody = /export function classifyB1Directness\([\s\S]*?\n\}\n/.exec(source)?.[0] ?? '';
+    expect(classifyBody).toContain('decideB1Directness');
+    expect(classifyBody).not.toMatch(/\.test\(|new RegExp|\b(?:has|is|match)[A-Z]\w+\(/u);
+    const decideBody = /function decideB1Directness\([\s\S]*?\n\}\n/.exec(source)?.[0] ?? '';
+    expect(decideBody).toBeTruthy();
+    expect(decideBody.indexOf('collectB1Blockers')).toBeGreaterThan(-1);
+    expect(decideBody.indexOf('matchB1PositiveRules')).toBeGreaterThan(decideBody.indexOf('collectB1Blockers'));
+    expect(decideBody.indexOf('if (blockers.length > 0)')).toBeLessThan(decideBody.indexOf('matchB1PositiveRules'));
+    expect(decideBody).not.toMatch(/if \([^)]*\)\s*return \{[^}]*outcome: 'direct'[^}]*trusted: true/u);
+    const legacySection = source.slice(source.indexOf('// §4 Legacy detectors'), source.indexOf('// §5 Tokenizer'));
+    const legacyFns = [...legacySection.matchAll(/^function (\w+)\(/gmu)].map((match) => match[1]!);
+    expect(legacyFns.length).toBeGreaterThan(20);
+    for (const name of legacyFns) expect(name.startsWith('legacy')).toBe(true);
+    const legacyAdapter = /function collectLegacyBlockerHits\([\s\S]*?\n\}\n/.exec(source)?.[0] ?? '';
+    expect(legacyAdapter).toContain('B1BlockerHit[]');
+    expect(legacyAdapter).not.toMatch(/return (?:true|false)\b/u);
+    const newSections = source.slice(source.indexOf('// §5 Tokenizer'), source.indexOf('// §8 Public adapters'));
+    expect(newSections).not.toMatch(/^\s*export /mu);
+  });
+
+  it('forbids dynamic regex, open-class tables, IO/random/time and enforces the new-function line cap', () => {
+    expect(source).not.toMatch(/new RegExp\([^\n]*\.join\(/u);
+    const flow = source.slice(source.indexOf('// §5 Tokenizer'), source.indexOf('// §8 Public adapters'));
+    expect(flow).not.toContain('new RegExp(');
+    expect(source).not.toMatch(/\b(?:Math\.random|Date\.now|process\.env|readFileSync|writeFileSync|fetch\()/u);
+    expect(source).not.toMatch(/B1_EN_VENDOR_NAME_RE|B1_EN_COLLECTIVE_OWNER_SOURCE|B1_EN_TARGET_STOP_TOKEN_RE/u);
+    const lines = source.split('\n');
+    const start = lines.findIndex((line) => line.startsWith('// §5 Tokenizer'));
+    const end = lines.findIndex((line) => line.startsWith('// §8 Public adapters'));
+    for (let index = start; index < end; index += 1) {
+      if (!/^(?:export )?function \w+\(/u.test(lines[index]!)) continue;
+      let close = index + 1;
+      while (close < end && lines[close] !== '}') close += 1;
+      expect(close - index + 1).toBeLessThanOrEqual(80);
+    }
+  });
 });

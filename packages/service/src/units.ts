@@ -35,6 +35,8 @@ export interface UnitSpec {
   autostart: boolean;
   /** 崩溃自拉节流（秒），默认 10 */
   throttleSeconds?: number;
+  /** Windows 任务作用域：当前用户 SID 或 DOMAIN\\User；用于限定 LogonTrigger/Principal（避免非管理员 Access denied）。 */
+  windowsUserId?: string;
 }
 
 const escapeXml = (value: string): string =>
@@ -120,10 +122,37 @@ export function systemdUnit(spec: UnitSpec): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** Windows Task Scheduler 任务 XML（onlogon，无需管理员；InteractiveToken + LeastPrivilege）。 */
+/**
+ * Task Scheduler RestartOnFailure/Interval 必须落在 [PT1M, P31D]（MS-TSCH schema）。
+ * 默认 throttleSeconds=10 仅适用于 launchd/systemd；Windows 最小提升至 1 分钟。
+ */
+export function windowsRestartInterval(throttleSeconds = 10): string {
+  const raw = Number.isFinite(throttleSeconds) ? throttleSeconds : 10;
+  const seconds = Math.min(31 * 24 * 3600, Math.max(60, Math.ceil(raw)));
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return `PT${minutes}M`;
+}
+
+/** schtasks /XML 要求 UTF-16LE + 单个 BOM；声明 encoding="UTF-16" 必须与字节一致。 */
+export function encodeWindowsTaskXml(xml: string): Buffer {
+  if (typeof xml !== 'string' || xml.length === 0) throw new Error('windows task XML must be a non-empty string');
+  const body = xml.startsWith('\uFEFF') ? xml.slice(1) : xml;
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body, 'utf16le')]);
+}
+
+/**
+ * Windows Task Scheduler 任务 XML（onlogon，当前用户作用域；InteractiveToken + LeastPrivilege）。
+ * 必须提供 windowsUserId：未限定用户的 LogonTrigger 会被 Task Scheduler 视为“任意用户登录”，
+ * 非管理员注册会得到 Access denied（#416）。
+ */
 export function windowsTaskXml(spec: UnitSpec): string {
-  const throttle = spec.throttleSeconds ?? 10;
-  const args = [spec.execPath, ...spec.args].map((a) => (a === '' || /[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(' ');
+  const userId = typeof spec.windowsUserId === 'string' ? spec.windowsUserId.trim() : '';
+  if (userId.length === 0) {
+    throw new Error('windowsTaskXml requires windowsUserId (current-user scoped LogonTrigger/Principal)');
+  }
+  const userXml = escapeXml(userId);
+  const windowsArg = (value: string): string => (value === '' || /[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value);
+  const argumentsText = spec.args.map(windowsArg).join(' ');
   const lines: string[] = [];
   lines.push('<?xml version="1.0" encoding="UTF-16"?>');
   lines.push('<!-- ' + auditComment(spec) + ' -->');
@@ -135,11 +164,13 @@ export function windowsTaskXml(spec: UnitSpec): string {
   if (spec.autostart) {
     lines.push('    <LogonTrigger>');
     lines.push('      <Enabled>true</Enabled>');
+    lines.push(`      <UserId>${userXml}</UserId>`);
     lines.push('    </LogonTrigger>');
   }
   lines.push('  </Triggers>');
   lines.push('  <Principals>');
   lines.push('    <Principal id="Author">');
+  lines.push(`      <UserId>${userXml}</UserId>`);
   lines.push('      <LogonType>InteractiveToken</LogonType>');
   lines.push('      <RunLevel>LeastPrivilege</RunLevel>');
   lines.push('    </Principal>');
@@ -151,14 +182,14 @@ export function windowsTaskXml(spec: UnitSpec): string {
   lines.push('    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>');
   lines.push('    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>');
   lines.push('    <RestartOnFailure>');
-  lines.push('      <Interval>PT' + throttle + 'S</Interval>');
+  lines.push(`      <Interval>${windowsRestartInterval(spec.throttleSeconds)}</Interval>`);
   lines.push('      <Count>3</Count>');
   lines.push('    </RestartOnFailure>');
   lines.push('  </Settings>');
   lines.push('  <Actions Context="Author">');
   lines.push('    <Exec>');
   lines.push(`      <Command>${escapeXml(spec.execPath)}</Command>`);
-  lines.push(`      <Arguments>${escapeXml(args.slice(spec.execPath.length + 1))}</Arguments>`);
+  lines.push(`      <Arguments>${escapeXml(argumentsText)}</Arguments>`);
   if (spec.workingDir !== undefined) lines.push(`      <WorkingDirectory>${escapeXml(spec.workingDir)}</WorkingDirectory>`);
   lines.push('    </Exec>');
   lines.push('  </Actions>');

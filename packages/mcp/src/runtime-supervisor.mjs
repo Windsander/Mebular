@@ -519,8 +519,10 @@ export function createRuntimeServiceAdapter({
       if (status.ok !== true) {
         return {
           ok: false,
+          installed: false,
           registered: false,
           running: false,
+          registration: null,
           label: null,
           autostart: null,
           foreign: false,
@@ -530,8 +532,10 @@ export function createRuntimeServiceAdapter({
       }
       return {
         ok: true,
+        installed: status.installed === true,
         registered: status.registered === true,
         running: status.running === true,
+        registration: status.registration ?? null,
         label: status.label ?? null,
         autostart: status.autostart ?? null,
         foreign: status.foreign === true,
@@ -937,8 +941,10 @@ function publicService(service) {
   if (!service) return null;
   return {
     ok: service.ok === true,
+    installed: service.installed === true,
     registered: service.registered === true,
     running: service.running === true,
+    registration: service.registration ?? null,
     label: service.label ?? null,
     autostart: service.autostart ?? null,
     foreign: service.foreign === true,
@@ -950,6 +956,14 @@ function publicService(service) {
     runtime: service.runtime ?? null,
     ...(service.error ? { error: service.error } : {}),
   };
+}
+
+function serviceStateOf(service) {
+  if (!service || typeof service !== 'object') return null;
+  if (service.running === true) return 'running';
+  if (service.registered === true) return 'registered_not_running';
+  if (service.installed === true) return 'installed_not_registered';
+  return 'not_installed';
 }
 
 function baseResult(context, { http = null, checkedAt }) {
@@ -982,6 +996,7 @@ function baseResult(context, { http = null, checkedAt }) {
     provider: null,
     providers: null,
     service: null,
+    serviceState: null,
     activeLock: null,
     daemon: http === null ? null : daemonFromHealth({ ok: false, reason: 'unreachable' }, http),
     bootstrap: { state: 'error', allowDownload: false },
@@ -1245,6 +1260,7 @@ async function inspectRuntime(options = {}) {
   result.currentUsable = currentState.usable === true;
   result.currentSource = currentState.source;
   result.service = publicService(serviceStatus);
+  result.serviceState = serviceStatus.ok === true ? serviceStateOf(serviceStatus) : null;
   result.providers = providersPublic(discovery);
   const activeConflict = activeLockConflict(activeLock, context.home);
   result.activeLock = activeLock === null
@@ -1688,11 +1704,22 @@ export async function runtimeStatus(options = {}) {
   const inspected = await inspectRuntime(options);
   if (!inspected.ok) return inspected;
   const up = inspected.daemon?.status === 'up';
+  const installedNotRegistered = inspected.serviceState === 'installed_not_registered';
+  const reason = up
+    ? null
+    : installedNotRegistered
+      ? 'service_not_registered'
+      : (inspected.daemon?.reason ?? inspected.reason ?? 'unreachable');
   return {
     ...inspected,
     ok: true,
     mode: up ? 'reused' : 'down',
-    reason: up ? null : (inspected.daemon?.reason ?? inspected.reason ?? 'unreachable'),
+    reason,
+    message: up
+      ? inspected.message ?? null
+      : installedNotRegistered
+        ? '检测到已安装的 mebular-serve 服务产物，但系统登录自启未注册；请在 Console 重新安装/修复服务'
+        : inspected.message,
     bootstrap: up ? bootstrapForMode('reused') : inspected.bootstrap,
   };
 }

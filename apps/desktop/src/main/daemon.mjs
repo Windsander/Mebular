@@ -416,10 +416,18 @@ export async function installLegacyAppService({
   }
   try {
     const result = service.installService(descriptor, { home: serviceHome, autostart });
+    if (result?.ok !== true || (result?.autostart !== false && result?.started !== true)) {
+      return {
+        ok: false,
+        reason: result?.startError ?? result?.error ?? 'service_install_failed',
+        registered: result?.registered === true,
+        unitPath: result?.unitPath ?? null,
+      };
+    }
     return {
       ok: true,
       already: false,
-      registered: true,
+      registered: result?.registered !== false,
       unitPath: result?.unitPath ?? null,
     };
   } catch (error) {

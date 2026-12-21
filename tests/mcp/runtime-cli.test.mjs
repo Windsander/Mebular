@@ -283,12 +283,24 @@ describe('mebular runtime CLI：resolve / status / ensure', () => {
     }), 'resolve', '--start', 'child');
     expect(result.status).toBe(0);
     const json = JSON.parse(result.stdout);
-    expect(json).toMatchObject({
-      ok: true,
-      mode: 'service',
-      service: { registered: true },
-    });
-    expect(json.provider).toBe(null);
+    if (process.platform === 'win32') {
+      // Windows 的 registered 以真实 Task Scheduler 任务为准：仅有 manifest/unit 只是
+      // installed-but-not-registered，不得误判为已托管 service（#416）。
+      expect(json).toMatchObject({
+        ok: true,
+        mode: 'child',
+        service: { installed: true, registered: false },
+      });
+      expect(json.serviceState).toBe('installed_not_registered');
+      expect(json.provider).not.toBe(null);
+    } else {
+      expect(json).toMatchObject({
+        ok: true,
+        mode: 'service',
+        service: { registered: true },
+      });
+      expect(json.provider).toBe(null);
+    }
   });
 
   it('supervise 命令已接线：未注册 service 时输出 JSON 并 exit 2（不 spawn）', async () => {

@@ -1019,7 +1019,13 @@ try {
     const svcInstall = await fetch(`${h1Base}/admin/api/service/install`, { method: 'POST', headers: h1Headers, body: '{}' });
     const svcInstallJson = await svcInstall.json().catch(() => null);
     const unitPath = svcInstallJson?.result?.unitPath;
-    const unit = unitPath ? await readFile(unitPath, 'utf-8').catch(() => '') : '';
+    const unitBytes = unitPath ? await readFile(unitPath).catch(() => null) : null;
+    // Windows schtasks /XML 使用 UTF-16LE + BOM；按平台解码，不能直接按 UTF-8 读。
+    const unit = unitBytes === null
+      ? ''
+      : process.platform === 'win32'
+        ? (unitBytes[0] === 0xff && unitBytes[1] === 0xfe ? unitBytes.subarray(2) : unitBytes).toString('utf16le')
+        : unitBytes.toString('utf-8');
     const unitBase = h1Home.split(/[\\/]/).filter(Boolean).pop();
     const unitOk = process.platform === 'win32'
       ? (unit.includes('WorkingDirectory') && unit.includes(unitBase))

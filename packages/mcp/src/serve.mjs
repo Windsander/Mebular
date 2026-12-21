@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { TOOL_ALL_SCOPES } from './tools.mjs';
 import { attachFleetEvents, resolveFleetNamespace } from './fleet-events.mjs';
-import { READ_ROUTES, buildHandoffPlan } from './admin.mjs';
+import { READ_ROUTES, buildHandoffPlan, invalidateServiceStatusCache } from './admin.mjs';
 import { configPath } from './config.mjs';
 import { createServiceFacade } from './service-facade.mjs';
 import { createDetailMaintenance } from './detail-maintenance.mjs';
@@ -4683,9 +4683,11 @@ export async function startHttpServer({
           const result = action === 'install'
             ? installServiceForHome({ home, serviceHome, ...(run ? { run } : {}) })
             : uninstallServiceForHome({ home, serviceHome, ...(run ? { run } : {}) });
+          invalidateServiceStatusCache();
           const status = serviceStatusForHome({ home, serviceHome, ...(run ? { run } : {}) });
           return sendJson(res, 200, { ok: true, action, dryRun, commands, result, status });
         } catch (error) {
+          invalidateServiceStatusCache();
           return sendJson(res, 500, { ok: false, action: svcAction[1], error: 'service_action_failed', message: String(error?.message ?? error) });
         }
       }
@@ -4694,6 +4696,7 @@ export async function startHttpServer({
         const result = action === 'install'
           ? await installRuntimeService({ root, home, serviceHome, http: { port }, env: process.env, fallbackProvider, ...(run ? { run } : {}) })
           : await uninstallRuntimeService({ root, home, serviceHome, env: process.env, ...(run ? { run } : {}) });
+        invalidateServiceStatusCache();
         const status = await runtimeServiceStatus({
           root,
           home,
@@ -4718,6 +4721,7 @@ export async function startHttpServer({
         }
         return sendJson(res, 200, { ok: true, action, dryRun, commands, result, status });
       } catch (error) {
+        invalidateServiceStatusCache();
         return sendJson(res, 500, { ok: false, action: svcAction[1], error: 'service_action_failed', message: String(error?.message ?? error) });
       }
     }

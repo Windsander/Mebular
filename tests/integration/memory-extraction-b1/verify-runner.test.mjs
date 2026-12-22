@@ -70,7 +70,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     expect(manifest.schema).toBe(1);
     expect(manifest.kind).toBe('memory-extraction-b1-development-manifest');
-    expect(manifest.stage).toBe('PR-1');
+    expect(manifest.stage).toBe('PR-3');
     expect(manifest.exitCode).toBe(0);
     expect(manifest.designContract.sha256).toBe('5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53');
     expect(manifest.commit).toMatch(/^[0-9a-f]{40}$/u);
@@ -90,13 +90,13 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.consistent).toBe(true);
     expect(manifest.sourceBuild.fileScope).toContain('all dist/sidecar files');
-    expect(manifest.sourceBuild.expectedFiles).toBe(79);
-    expect(manifest.sourceBuild.expectedJsFiles).toBe(79);
-    expect(manifest.sourceBuild.expectedAllFiles).toBe(316);
+    expect(manifest.sourceBuild.expectedFiles).toBe(80);
+    expect(manifest.sourceBuild.expectedJsFiles).toBe(80);
+    expect(manifest.sourceBuild.expectedAllFiles).toBe(320);
     expect(manifest.sourceBuild.filesetsEqual).toBe(true);
-    expect(manifest.sourceBuild.comparedFiles).toBe(79);
-    expect(manifest.sourceBuild.comparedAllFiles).toBe(316);
-    expect(manifest.sourceBuild.distFiles).toHaveLength(316);
+    expect(manifest.sourceBuild.comparedFiles).toBe(80);
+    expect(manifest.sourceBuild.comparedAllFiles).toBe(320);
+    expect(manifest.sourceBuild.distFiles).toHaveLength(320);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
@@ -130,10 +130,17 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.gzipOsByte === 255
     ))).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'plugin-release-gate-false')).toBe(true);
-    expect(manifest.stages).toEqual(['PR-1', 'PR-2']);
+    expect(manifest.stages).toEqual(['PR-1', 'PR-2', 'PR-3']);
     expect(manifest.pr2?.gateDormantByDefault).toBe(true);
+    expect(manifest.pr3?.gateDormantByDefault).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);
+    expect(manifest.checks.some((check) => (
+      check.name === 'pr3-durable-ledgers'
+      && check.batchLedgerTtlMs === 72 * 60 * 60 * 1000
+      && check.receiptRetentionMs >= 72 * 60 * 60 * 1000
+      && check.pinZombieGraceMs === 24 * 60 * 60 * 1000
+    ))).toBe(true);
 
     expect(manifest.negativeControl).toMatchObject({
       expectedExit: 'nonzero',

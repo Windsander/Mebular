@@ -22,6 +22,7 @@ import {
 } from './domains.js';
 import {
   IngestService,
+  type IngestBatchQueryOptions,
   type IngestExtractionResult,
   type IngestExtractionView,
   type IngestHttpResult,
@@ -730,6 +731,45 @@ export class SettlementRuntime {
   async completeExtraction(id: string, candidates: unknown): Promise<IngestExtractionResult> {
     await this.reloadPolicy().catch(() => []);
     return this.ingest.completeExtraction(id, candidates);
+  }
+
+  getBatch(batchId: string, options: IngestBatchQueryOptions = {}) {
+    return this.ingest.getBatch(batchId, options);
+  }
+
+  proxyReceiptsQuery(body: unknown) {
+    return this.ingest.proxyReceiptsQuery(body);
+  }
+
+  proxyReceiptsPin(body: unknown) {
+    return this.ingest.proxyReceiptsPin(body);
+  }
+
+  proxyDeletionsQuery(body: unknown) {
+    if (!this.client) {
+      throw new SidecarSettlementError('capability_unavailable', 'capability 不可用', { status: 503, retryable: true });
+    }
+    if (!isObject(body)) {
+      throw new SidecarSettlementError('invalid_request', '请求体必须是 JSON 对象', { status: 400 });
+    }
+    return this.client.deletionsQuery(body).then((response) => ({
+      status: 200,
+      data: response.data,
+      warnings: Array.isArray(response.warnings) ? [...response.warnings] : [],
+      degraded: response.degraded === true,
+    })).catch((error) => {
+      if (error instanceof SidecarSettlementError) throw error;
+      const status = typeof error?.status === 'number' && error.status >= 400 && error.status < 600 ? error.status : 503;
+      throw new SidecarSettlementError(
+        typeof error?.code === 'string' && error.code.length > 0 ? error.code : 'capability_unavailable',
+        typeof error?.message === 'string' ? error.message : 'capability 代理不可用',
+        { status, retryable: error?.retryable === true || status === 503, details: error?.details },
+      );
+    });
+  }
+
+  batchLedgerStatus() {
+    return this.ingest.batchLedgerStatus();
   }
 
   async handleRecall(

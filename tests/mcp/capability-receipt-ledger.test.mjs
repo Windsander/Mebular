@@ -1,0 +1,554 @@
+// B1 PR-3b CapabilityReceiptLedger: seen/committed ordering, query window
+// sentinel/compaction inclusive boundary, pins/leases/zombie reclaim, torn/
+// corrupt/unreadable fail-closed, cross-process and real capability HTTP.
+
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { IdentityManager, Mebular, MemoryService } from '@mebular/core';
+import {
+  CAPABILITY_RECEIPT_LEDGER_FILE,
+  CAPABILITY_RECEIPT_LEDGER_RETENTION_MS,
+  CAPABILITY_RECEIPT_PIN_DEFAULT_TTL_MS,
+  CAPABILITY_RECEIPT_PIN_MAX_TTL_MS,
+  CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS,
+  CapabilityReceiptLedger,
+} from '../../packages/mcp/src/capability-receipt-ledger.mjs';
+import {
+  canonicalJsonStrict,
+  ledgerSha256Hex,
+} from '../../packages/mcp/src/ledger-jsonl.mjs';
+import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
+import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..', '..');
+const T0 = 1_700_000_000_000;
+const dirs = [];
+const cleanups = [];
+
+function tempDir(prefix = 'b1-receipt-ledger-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+function sha(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex');
+}
+
+function newLedger(dir, { now = () => T0, retentionMs } = {}) {
+  return new CapabilityReceiptLedger({
+    dataDir: dir,
+    now,
+    ...(retentionMs !== undefined ? { retentionMs } : {}),
+  });
+}
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()().catch(() => undefined);
+  }
+  for (const dir of dirs.splice(0)) {
+    try { chmodSync(dir, 0o700); } catch { /* ignore */ }
+    try { chmodSync(join(dir, CAPABILITY_RECEIPT_LEDGER_FILE), 0o600); } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('CapabilityReceiptLedger', () => {
+  it('records seen before committed with stable createdAt, 0600/0700 modes and no-body fields', async () => {
+    const dir = tempDir();
+    let clock = T0;
+    const ledger = newLedger(dir, { now: () => clock });
+    const init = await ledger.init();
+    expect(init.ok).toBe(true);
+    const file = join(dir, CAPABILITY_RECEIPT_LEDGER_FILE);
+    expect(existsSync(file)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+    const seen = await ledger.recordSeen({
+      requestId: 'req_1', clientItemIds: ['ci_1'], batchIds: ['b_1'], actor: 'agent:opencode',
+      route: 'write', bodyHash: sha('body'), capabilityMode: 'b1',
+    });
+    expect(seen.appended).toBe(true);
+    expect(seen.status).toBe('seen');
+    clock = T0 + 100;
+    const seenRetry = await ledger.recordSeen({ requestId: 'req_1', clientItemIds: ['ci_1'], actor: 'agent:opencode', route: 'write', bodyHash: sha('body'), capabilityMode: 'b1' });
+    expect(seenRetry.appended).toBe(false);
+    const seenQuery = await ledger.query({ requestIds: ['req_1'] });
+    expect(seenQuery.status).toBe('seen');
+    clock = T0 + 200;
+    const committed = await ledger.recordCommitted({ requestId: 'req_1', capabilityResultDigest: 'd'.repeat(64) });
+    expect(committed.appended).toBe(true);
+    expect(committed.status).toBe('committed');
+    const committedDuplicate = await ledger.recordCommitted({ requestId: 'req_1' });
+    expect(committedDuplicate.appended).toBe(false);
+    const query = await ledger.query({ requestIds: ['req_1'] });
+    expect(query.status).toBe('committed');
+    expect(query.items).toHaveLength(1);
+    expect(query.items[0]).toMatchObject({ requestId: 'req_1', status: 'committed', createdAt: T0, clientItemIds: ['ci_1'] });
+    // Retained createdAt is the stable origin even after retries.
+    const fileText = readFileSync(file, 'utf8');
+    expect(fileText).not.toContain('body text');
+    const lines = fileText.trim().split('\n').map((line) => JSON.parse(line));
+    expect(lines[0].recordType).toBe('meta');
+    expect(lines[0].ledgerCreatedAt).toBe(T0);
+    expect(lines[0]).toMatchObject({ hasCompaction: false, compactedBeforeCreatedAt: null, compactedBeforeSeq: 0 });
+  });
+
+  it('returns none only for full safe coverage and validates hasCompaction sentinel', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir);
+    await ledger.init();
+    const none = await ledger.query({ requestIds: ['missing'] });
+    expect(none.status).toBe('none');
+    expect(none.queryWindow).toMatchObject({
+      requestedSince: null,
+      effectiveSince: T0,
+      ledgerCreatedAt: T0,
+      retentionWatermark: T0,
+      hasCompaction: false,
+      compactedBeforeCreatedAt: null,
+      compactedBeforeSeq: 0,
+    });
+    const explicit = await ledger.query({ requestIds: ['missing'], since: T0 + 10 }, { now: T0 + 20 });
+    expect(explicit.status).toBe('none');
+    expect(explicit.queryWindow.requestedSince).toBe(T0 + 10);
+    await expect(ledger.query({ since: -1 })).rejects.toMatchObject({ status: 422, code: 'invalid_since' });
+    await expect(ledger.query({ since: T0 + 1 })).rejects.toMatchObject({ status: 422, code: 'invalid_since' });
+
+    // Retention exhaustion (no compaction) must return unknown, never none.
+    const lateNow = T0 + CAPABILITY_RECEIPT_LEDGER_RETENTION_MS + 1000;
+    const exhausted = await ledger.query({ requestIds: ['missing'], since: T0 + 1 }, { now: lateNow });
+    expect(exhausted.status).toBe('unknown');
+  });
+
+  it('enforces inclusive compaction boundary T with T-1/T/T+1, same-T multi receipts and seq separation', async () => {
+    const dir = tempDir();
+    let clock = T0;
+    const ledger = newLedger(dir, { now: () => clock, retentionMs: 1000 });
+    await ledger.init(); // ledgerCreatedAt = T0
+    const T = T0 + 100;
+    clock = T;
+    await ledger.recordSeen({ requestId: 'req_a', clientItemIds: ['ci_a'], batchIds: ['b_a'], actor: 'agent:x', route: 'write', bodyHash: sha('a'), capabilityMode: 'b1' });
+    await ledger.recordCommitted({ requestId: 'req_a' });
+    await ledger.recordSeen({ requestId: 'req_b', clientItemIds: ['ci_b'], batchIds: ['b_b'], actor: 'agent:x', route: 'write', bodyHash: sha('b'), capabilityMode: 'b1' });
+    await ledger.recordCommitted({ requestId: 'req_b' });
+    clock = T + 2;
+    await ledger.recordSeen({ requestId: 'req_c', clientItemIds: ['ci_c'], batchIds: ['b_c'], actor: 'agent:x', route: 'write', bodyHash: sha('c'), capabilityMode: 'b1' });
+    await ledger.recordCommitted({ requestId: 'req_c' });
+    const preCompact = ledger.ledger.records.filter((record) => record.recordType === 'receipt');
+    const maxSeqOfAB = Math.max(...preCompact.filter((record) => ['req_a', 'req_b'].includes(record.requestId)).map((record) => record.seq));
+
+    // now = T + retentionMs + 1 => watermark = T + 1; deletes createdAt < T+1 (req_a/req_b at T), retains req_c at T+2.
+    clock = T + 1001;
+    const compacted = await ledger.compact({ now: clock });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.removedReceipts).toBe(2);
+    expect(ledger.status()).toMatchObject({
+      hasCompaction: true,
+      compactedBeforeCreatedAt: T,
+      compactedBeforeSeq: maxSeqOfAB,
+    });
+    const meta = ledger.ledger.meta;
+    expect(meta.hasCompaction).toBe(true);
+    expect(meta.compactedBeforeCreatedAt).toBe(T);
+    expect(meta.compactedBeforeSeq).toBe(maxSeqOfAB);
+    expect(typeof meta.compactedBeforeCreatedAt).toBe('number');
+    expect(typeof meta.compactedBeforeSeq).toBe('number');
+    const q = (since, extra = {}) => ledger.query({ ...extra, since }, { now: clock, autoReclaim: false });
+    const qTMinus = await q(T - 1);
+    expect(qTMinus.status).toBe('unknown');
+    const qT = await q(T);
+    expect(qT.status).toBe('unknown');
+    const qTplusCompactedKeys = await q(T + 1, { requestIds: ['req_a', 'req_b'] });
+    expect(qTplusCompactedKeys.status).toBe('none');
+    const qTplusRetained = await q(T + 1, { requestIds: ['req_c'] });
+    expect(qTplusRetained.status).toBe('committed');
+    const qTplusClean = await q(T + 3, { requestIds: ['missing'] });
+    expect(qTplusClean.status).toBe('none');
+    const qTplusCleanDefaultSince = await ledger.query({ requestIds: ['missing'] }, { now: clock, autoReclaim: false });
+    expect(qTplusCleanDefaultSince.status).toBe('unknown');
+    expect(await q(T, { clientItemIds: ['ci_b'] })).toMatchObject({ status: 'unknown' });
+    expect(await q(T, { batchIds: ['b_a'] })).toMatchObject({ status: 'unknown' });
+    expect(await q(T + 1, { clientItemIds: ['ci_b'] })).toMatchObject({ status: 'none' });
+
+    // Sentinel inconsistency written with a valid checksum is rejected as unavailable.
+    const badDir = tempDir();
+    const seeded = newLedger(badDir);
+    await seeded.init();
+    await seeded.recordSeen({ requestId: 'req_z', actor: 'agent:x', route: 'write', bodyHash: sha('z'), capabilityMode: 'legacy' });
+    const file = join(badDir, CAPABILITY_RECEIPT_LEDGER_FILE);
+    const lines = readFileSync(file, 'utf8').trim().split('\n');
+    const metaRecord = JSON.parse(lines[0]);
+    delete metaRecord.checksum;
+    metaRecord.hasCompaction = true;
+    metaRecord.compactedBeforeCreatedAt = null;
+    metaRecord.compactedBeforeSeq = 0;
+    const rebuiltMeta = { ...metaRecord, checksum: ledgerSha256Hex(canonicalJsonStrict(metaRecord)) };
+    // Rechain the following event to the tampered meta so only the sentinel is invalid.
+    const nextRecord = JSON.parse(lines[1]);
+    delete nextRecord.checksum;
+    nextRecord.prevHash = rebuiltMeta.checksum;
+    const rebuiltNext = { ...nextRecord, checksum: ledgerSha256Hex(canonicalJsonStrict(nextRecord)) };
+    writeFileSync(file, `${canonicalJsonStrict(rebuiltMeta)}\n${canonicalJsonStrict(rebuiltNext)}\n`);
+    const broken = newLedger(badDir);
+    const badInit = await broken.init();
+    expect(badInit.ok).toBe(false);
+    const badQuery = await broken.query({ requestIds: ['req_z'] });
+    expect(badQuery.status).toBe('unavailable');
+    expect(badQuery.status).not.toBe('none');
+  });
+
+  it('supports pin acquire/renew/release/query, active pin blocks compaction >72h, expired unknown and zombie reclaim', async () => {
+    const dir = tempDir();
+    let clock = T0;
+    const ledger = newLedger(dir, { now: () => clock, retentionMs: 1000 });
+    await ledger.init();
+    clock = T0 + 100;
+    await ledger.recordSeen({ requestId: 'req_pin', clientItemIds: ['ci_pin'], batchIds: ['b_pin'], actor: 'agent:x', route: 'write', bodyHash: sha('pin'), capabilityMode: 'b1' });
+    await ledger.recordCommitted({ requestId: 'req_pin' });
+
+    const acquired = await ledger.pin({
+      action: 'acquire', owner: 'sidecar', holderId: 'sidecar-1', requestIds: ['req_pin'], batchIds: ['b_pin'],
+      leaseTtlMs: 300_000,
+    }, { now: clock });
+    expect(acquired.status).toBe('active');
+    expect(acquired.leaseTtlMs).toBe(300_000);
+    expect(acquired.leaseExpiresAt).toBe(clock + 300_000);
+    expect(acquired.renewalSeq).toBe(1);
+    const defaultTtl = await ledger.pin({ action: 'acquire', owner: 'plugin', holderId: 'plugin-1', requestIds: ['req_other'] }, { now: clock });
+    expect(defaultTtl.leaseTtlMs).toBe(CAPABILITY_RECEIPT_PIN_DEFAULT_TTL_MS);
+    const clamped = await ledger.pin({
+      action: 'acquire', owner: 'other', holderId: 'other-1', requestIds: ['req_clamp'], leaseTtlMs: CAPABILITY_RECEIPT_PIN_MAX_TTL_MS * 3,
+    }, { now: clock });
+    expect(clamped.leaseTtlMs).toBe(CAPABILITY_RECEIPT_PIN_MAX_TTL_MS);
+    // Multi-owner pins coexist.
+    const second = await ledger.pin({ action: 'acquire', owner: 'plugin', holderId: 'plugin-2', requestIds: ['req_pin'] }, { now: clock });
+    expect(second.pinId).not.toBe(acquired.pinId);
+
+    clock += 60_000;
+    const renewed = await ledger.pin({ action: 'renew', pinId: acquired.pinId, holderId: 'sidecar-1', leaseTtlMs: 300_000 }, { now: clock });
+    expect(renewed.renewalSeq).toBe(2);
+    expect(renewed.leaseExpiresAt).toBe(clock + 300_000);
+    await expect(ledger.pin({ action: 'renew', pinId: acquired.pinId, holderId: 'wrong-holder' }, { now: clock }))
+      .rejects.toMatchObject({ status: 403, code: 'forbidden_scope' });
+    const queryPins = await ledger.pin({ action: 'query', requestIds: ['req_pin'] }, { now: clock });
+    expect(queryPins.pins.length).toBe(2);
+    await ledger.pin({ action: 'release', pinId: acquired.pinId, holderId: 'sidecar-1' }, { now: clock });
+    const releasedAgain = await ledger.pin({ action: 'release', pinId: acquired.pinId, holderId: 'sidecar-1' }, { now: clock });
+    expect(releasedAgain.status).toBe('released');
+    await ledger.pin({ action: 'release', pinId: second.pinId, holderId: 'plugin-2' }, { now: clock });
+    await ledger.pin({ action: 'release', pinId: defaultTtl.pinId, holderId: 'plugin-1' }, { now: clock });
+    await ledger.pin({ action: 'release', pinId: clamped.pinId, holderId: 'other-1' }, { now: clock });
+
+    // Active pin blocks receipt compaction far beyond the retention window.
+    clock = T0 + 80 * 60 * 60 * 1000;
+    const longPin = await ledger.pin({
+      action: 'acquire', owner: 'sidecar', holderId: 'sidecar-long', requestIds: ['req_pin'], leaseTtlMs: CAPABILITY_RECEIPT_PIN_MAX_TTL_MS,
+    }, { now: clock });
+    expect(longPin.status).toBe('active');
+    const compacted = await ledger.compact({ now: clock });
+    expect(compacted.compacted).toBe(false);
+    expect(ledger.status().hasCompaction).toBe(false);
+    const stillThere = await ledger.query({ requestIds: ['req_pin'] }, { now: clock, autoReclaim: false });
+    expect(stillThere.status).toBe('committed');
+    await ledger.pin({ action: 'release', pinId: longPin.pinId, holderId: 'sidecar-long' }, { now: clock });
+
+    // Expired unreclaimed pin blocks none with unknown until zombie reclaim.
+    const expDir = tempDir();
+    let expClock = T0;
+    const expLedger = newLedger(expDir, { now: () => expClock, retentionMs: 1000 });
+    await expLedger.init();
+    const pin = await expLedger.pin({ action: 'acquire', owner: 'sidecar', holderId: 'holder-x', requestIds: ['req_exp'], leaseTtlMs: 300_000 }, { now: expClock });
+    expClock = pin.leaseExpiresAt + 1;
+    const expiredQuery = await expLedger.query({ requestIds: ['req_exp'], since: expClock }, { now: expClock });
+    expect(expiredQuery.status).toBe('unknown');
+    expect(expiredQuery.pins[0].status).toBe('expired');
+    // Before zombie grace + capability refs present: no reclaim.
+    expClock = pin.leaseExpiresAt + 1000;
+    const sweepBlocked = await expLedger.sweepPins({ now: expClock, capabilityRefPredicate: () => true });
+    expect(sweepBlocked.reclaimed).toHaveLength(0);
+    expClock = pin.leaseExpiresAt + CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS + 1;
+    const reclaimed = await expLedger.sweepPins({ now: expClock });
+    expect(reclaimed.reclaimed).toEqual([pin.pinId]);
+    const afterReclaim = await expLedger.query({ requestIds: ['req_exp'], since: expClock }, { now: expClock });
+    expect(afterReclaim.status).toBe('none');
+    const pinView = await expLedger.pin({ action: 'query', pinId: pin.pinId }, { now: expClock });
+    expect(pinView.pins[0].status).toBe('reclaimed');
+    expect(expLedger.status().pinReclaimedExpired).toBe(1);
+  });
+
+  it('quarantines a torn tail and fails closed on corrupt/unreadable files', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir);
+    await ledger.init();
+    await ledger.recordSeen({ requestId: 'req_torn', actor: 'agent:x', route: 'write', bodyHash: sha('x'), capabilityMode: 'b1' });
+    await ledger.recordCommitted({ requestId: 'req_torn' });
+    const file = join(dir, CAPABILITY_RECEIPT_LEDGER_FILE);
+    writeFileSync(file, '{"recordType":"receipt","ledgerVersion":1,"seq":99', { flag: 'a' });
+    const reopened = newLedger(dir);
+    const init = await reopened.init();
+    expect(init.ok).toBe(true);
+    expect(init.quarantinedTorn).not.toBeNull();
+    expect((await reopened.query({ requestIds: ['req_torn'] })).status).toBe('committed');
+    expect(readdirSync(dir).some((name) => name.includes('.torn-'))).toBe(true);
+
+    const corruptDir = tempDir();
+    const good = newLedger(corruptDir);
+    await good.init();
+    await good.recordSeen({ requestId: 'req_c', actor: 'agent:x', route: 'write', bodyHash: sha('c'), capabilityMode: 'legacy' });
+    await good.recordCommitted({ requestId: 'req_c' });
+    const corruptFile = join(corruptDir, CAPABILITY_RECEIPT_LEDGER_FILE);
+    const lines = readFileSync(corruptFile, 'utf8').trim().split('\n');
+    lines[0] = lines[0].replace('"hasCompaction":false', '"hasCompaction":true');
+    writeFileSync(corruptFile, `${lines.join('\n')}\n`);
+    const broken = newLedger(corruptDir);
+    expect((await broken.init()).ok).toBe(false);
+    const brokenQuery = await broken.query({ requestIds: ['req_c'] });
+    expect(brokenQuery.status).toBe('unavailable');
+    await expect(broken.recordSeen({ requestId: 'req_d', actor: 'agent:x', route: 'write', bodyHash: sha('d'), capabilityMode: 'legacy' }))
+      .rejects.toMatchObject({ code: 'receipt_ledger_unavailable' });
+
+    if (process.platform !== 'win32') {
+      const unreadableDir = tempDir();
+      const seeded = newLedger(unreadableDir);
+      await seeded.init();
+      await seeded.recordSeen({ requestId: 'req_u', actor: 'agent:x', route: 'write', bodyHash: sha('u'), capabilityMode: 'legacy' });
+      chmodSync(join(unreadableDir, CAPABILITY_RECEIPT_LEDGER_FILE), 0o000);
+      const unreadable = newLedger(unreadableDir);
+      expect((await unreadable.init()).ok).toBe(false);
+      expect((await unreadable.query({ requestIds: ['req_u'] })).status).toBe('unavailable');
+      chmodSync(join(unreadableDir, CAPABILITY_RECEIPT_LEDGER_FILE), 0o600);
+    }
+  });
+
+  it('is durable across processes', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir);
+    await ledger.init();
+    await ledger.recordSeen({ requestId: 'req_parent', actor: 'agent:x', route: 'write', bodyHash: sha('parent'), capabilityMode: 'b1' });
+    await ledger.recordCommitted({ requestId: 'req_parent' });
+    const moduleUrl = pathToFileURL(join(ROOT, 'packages/mcp/src/capability-receipt-ledger.mjs')).href;
+    const script = `
+      const { CapabilityReceiptLedger } = await import(${JSON.stringify(moduleUrl)});
+      const ledger = new CapabilityReceiptLedger({ dataDir: ${JSON.stringify(dir)}, now: () => ${T0 + 5000} });
+      await ledger.init();
+      const before = await ledger.query({ requestIds: ['req_parent'] }, { now: ${T0 + 5000} });
+      await ledger.recordSeen({ requestId: 'req_child', clientItemIds: ['ci_child'], actor: 'agent:y', route: 'write', bodyHash: '${sha('child')}', capabilityMode: 'legacy', now: ${T0 + 5000} });
+      const after = await ledger.query({ requestIds: ['req_child'] }, { now: ${T0 + 5000} });
+      console.log(JSON.stringify({ before: before.status, after: after.status }));
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: ROOT, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(child.status).toBe(0);
+    const out = JSON.parse(child.stdout.trim().split('\n').at(-1));
+    expect(out).toEqual({ before: 'committed', after: 'seen' });
+    const reopened = newLedger(dir, { now: () => T0 + 6000 });
+    await reopened.init();
+    expect((await reopened.query({ requestIds: ['req_child'] }, { now: T0 + 6000 })).status).toBe('seen');
+  });
+});
+
+describe('capability receipt and pin HTTP routes', () => {
+  let home;
+  let app;
+  let service;
+  let handler;
+  let token;
+  const savedCloudRoot = process.env.MEBULAR_CLOUD_ROOT;
+  const savedCapabilityToken = process.env.MEBULAR_CAPABILITY_TOKEN;
+
+  function callCapability(targetHandler, { method = 'POST', path = '/internal/memory/v1/receipts/query', bearer = token, payload, headers = {} } = {}) {
+    const text = payload === undefined ? null : JSON.stringify(payload);
+    const body = text === null ? undefined : Buffer.from(text, 'utf8');
+    const req = {
+      method,
+      url: path,
+      headers: {
+        host: '127.0.0.1:7331',
+        ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+        ...(text !== null ? { 'content-type': 'application/json' } : {}),
+        ...headers,
+      },
+      socket: { remoteAddress: '127.0.0.1', localPort: 7331 },
+    };
+    const res = {
+      statusCode: 200,
+      headers: {},
+      setHeader(key, value) { this.headers[key.toLowerCase()] = value; },
+      end(value = '') {
+        this.text = String(value);
+        try { this.body = JSON.parse(this.text); } catch { this.body = null; }
+      },
+    };
+    return Promise.resolve(targetHandler({
+      req,
+      res,
+      url: new URL(`http://127.0.0.1:7331${path}`),
+      body,
+    })).then(() => ({ status: res.statusCode, headers: res.headers, body: res.body }));
+  }
+
+  beforeAll(async () => {
+    home = tempDir('b1-receipt-cap-');
+    const cloudRoot = join(home, 'cloud');
+    process.env.MEBULAR_CLOUD_ROOT = cloudRoot;
+    delete process.env.MEBULAR_CAPABILITY_TOKEN;
+    const master = await new IdentityManager().generateUserMasterKey();
+    app = new Mebular({
+      storagePath: join(home, 'store.jsonl'),
+      deviceId: 'device-receipt',
+      encryption: { userMasterKey: master.publicKey, userMasterPrivateKey: master.privateKey },
+      sync: { autoSync: false },
+    });
+    await app.initialize();
+    service = new MemoryService(app);
+    handler = createMemoryCapabilityHandler({
+      home,
+      dataDir: join(home, 'memory-runtime'),
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: {},
+    });
+    const prepared = await handler.prepare();
+    expect(prepared.enabled).toBe(true);
+    token = (await readCapabilityToken({ home, env: {} }))?.token;
+  }, 90000);
+
+  afterAll(async () => {
+    await handler?.dispose().catch(() => undefined);
+    await app?.shutdown().catch(() => undefined);
+    if (savedCloudRoot === undefined) delete process.env.MEBULAR_CLOUD_ROOT;
+    else process.env.MEBULAR_CLOUD_ROOT = savedCloudRoot;
+    if (savedCapabilityToken === undefined) delete process.env.MEBULAR_CAPABILITY_TOKEN;
+    else process.env.MEBULAR_CAPABILITY_TOKEN = savedCapabilityToken;
+  }, 90000);
+
+  it('records seen/committed around a real capability write and serves query/pin', async () => {
+    const requestId = 'req_http_receipt_1';
+    const write = await callCapability(handler, {
+      path: '/internal/memory/v1/write',
+      payload: {
+        requestId,
+        actor: { type: 'agent', agentId: 'opencode' },
+        items: [{
+          clientItemId: 'ci_http_1',
+          domain: 'agent:opencode',
+          kind: 'fact',
+          content: { subject: 'user', predicate: 'note', object: 'receipt ledger hello' },
+        }],
+      },
+      headers: { 'idempotency-key': requestId, 'x-mebular-idempotency-scope': '2' },
+    });
+    expect(write.status).toBe(200);
+    expect(write.body.ok).toBe(true);
+
+    const query = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/query',
+      payload: { requestIds: [requestId] },
+    });
+    expect(query.status).toBe(200);
+    expect(query.body.data.status).toBe('committed');
+    expect(query.body.data.items[0]).toMatchObject({ requestId, status: 'committed', clientItemIds: ['ci_http_1'] });
+    expect(query.body.data.queryWindow).toMatchObject({ hasCompaction: false, compactedBeforeCreatedAt: null, compactedBeforeSeq: 0 });
+
+    const invalidSince = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/query',
+      payload: { requestIds: [requestId], since: -5 },
+    });
+    expect(invalidSince.status).toBe(422);
+    expect(invalidSince.body.error.code).toBe('invalid_since');
+
+    const acquired = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/pin',
+      payload: { action: 'acquire', owner: 'sidecar', holderId: 'h1', requestIds: [requestId], leaseTtlMs: 60_000 },
+    });
+    expect(acquired.status).toBe(200);
+    expect(acquired.body.data.status).toBe('active');
+    const pinId = acquired.body.data.pinId;
+    const renewed = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/pin',
+      payload: { action: 'renew', pinId, holderId: 'h1', leaseTtlMs: 60_000 },
+    });
+    expect(renewed.body.data.renewalSeq).toBe(2);
+    const pinQuery = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/pin',
+      payload: { action: 'query', pinId },
+    });
+    expect(pinQuery.body.data.pins[0].status).toBe('active');
+    const released = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/pin',
+      payload: { action: 'release', pinId, holderId: 'h1' },
+    });
+    expect(released.body.data.status).toBe('released');
+    const badAction = await callCapability(handler, {
+      path: '/internal/memory/v1/receipts/pin',
+      payload: { action: 'bogus' },
+    });
+    expect(badAction.status).toBe(422);
+  });
+
+  it('fails closed with 503 when the receipt ledger is corrupt before prepare (no write side effect)', async () => {
+    const corruptHome = tempDir('b1-receipt-corrupt-');
+    const dataDir = join(corruptHome, 'memory-runtime');
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dataDir, CAPABILITY_RECEIPT_LEDGER_FILE), '{"broken":\n', { mode: 0o600 });
+    const corrupted = createMemoryCapabilityHandler({
+      home: corruptHome,
+      dataDir,
+      getConfig: () => ({ memoryRuntime: { enabled: true } }),
+      getApp: () => app,
+      getService: () => service,
+      getIdentity: () => ({ userId: 'user', deviceId: app.deviceId }),
+      env: {},
+    });
+    cleanups.push(() => corrupted.dispose());
+    await corrupted.prepare();
+    const corruptToken = (await readCapabilityToken({ home: corruptHome, env: {} }))?.token;
+    const query = await callCapability(corrupted, {
+      path: '/internal/memory/v1/receipts/query',
+      payload: { requestIds: ['req_x'] },
+      bearer: corruptToken,
+    });
+    expect(query.status).toBe(200);
+    expect(query.body.data.status).toBe('unavailable');
+    const write = await callCapability(corrupted, {
+      path: '/internal/memory/v1/write',
+      payload: {
+        requestId: 'req_corrupt_write',
+        actor: { type: 'agent', agentId: 'opencode' },
+        items: [{
+          clientItemId: 'ci_corrupt',
+          domain: 'agent:opencode',
+          kind: 'fact',
+          content: { subject: 'user', predicate: 'note', object: 'must not write' },
+        }],
+      },
+      headers: { 'idempotency-key': 'req_corrupt_write' },
+      bearer: corruptToken,
+    });
+    expect(write.status).toBe(503);
+    expect(write.body.error.code).toBe('receipt_ledger_unavailable');
+  });
+});

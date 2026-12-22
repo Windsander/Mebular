@@ -152,6 +152,9 @@ export interface RawChunk {
   /** Prompt-visible prefix length / truncation marker for B1 evidence range checks. */
   transcriptVisibleChars?: number;
   transcriptTruncated?: boolean;
+  /** B1 batch ledger linkage (metadata only, never leaves local staging). */
+  batchId?: string;
+  requestId?: string;
 }
 
 /** 新代码应使用这个名字；RawChunk 是 0.3 旧类型的兼容别名。 */

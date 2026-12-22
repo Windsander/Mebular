@@ -60,19 +60,12 @@ import {
   isDetailRole,
   resolveDetailExpiresAt,
 } from '@mebular/core';
-import {
-  ensureCapabilityToken,
-  removeCapabilityToken,
-  verifyCapabilityToken,
-} from './memory-runtime-token.mjs';
+import { ensureCapabilityToken, removeCapabilityToken, verifyCapabilityToken } from './memory-runtime-token.mjs';
 import { APP_VERSION } from './version.mjs';
 import { openCapabilityBarrier } from './reconcile-barrier.mjs';
 import { createFactRuntime } from './fact-runtime.mjs';
-import {
-  applyL1OnlyDisclosure as applyL1OnlyDisclosureWithMode,
-  idempotencyL2ErrorCodeOf,
-  resolveIdempotencyL1OnlyReason,
-} from './idempotency-l1-reason.mjs';
+import { createCapabilityReceiptRuntime } from './capability-ledgers.mjs';
+import { applyL1OnlyDisclosure as applyL1OnlyDisclosureWithMode, idempotencyL2ErrorCodeOf, resolveIdempotencyL1OnlyReason } from './idempotency-l1-reason.mjs';
 import {
   B1_MAX_CANDIDATES_PER_BATCH, ProvenanceAttestationKeyring, ProvenanceAuthorityError, ProvenanceReplayCache,
   appendRequestWarnings, buildLegacyRecordProvenance as buildProvenance, buildWriteProvenance,
@@ -1980,6 +1973,7 @@ export function createMemoryCapabilityHandler({
   const provenanceKeyring = resolvedDataDir
     ? new ProvenanceAttestationKeyring({ dataDir: resolvedDataDir, now: () => now() })
     : null;
+  const receiptRuntime = createCapabilityReceiptRuntime({ dataDir: resolvedDataDir, now: () => now(), makeError: (status, code, message, details, retryable = false) => new CapabilityError(status, code, message, details, retryable) });
   let provenanceGateBlocked = b1GateRequired, provenanceFailureReason = null, prepareChain = Promise.resolve();
   const provenanceReplayCache = new ProvenanceReplayCache({ now: () => now() });
   let idempotencyTimer = null;
@@ -2144,6 +2138,7 @@ export function createMemoryCapabilityHandler({
     if (disposed) return { enabled: false, tokenId: null };
     ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
+    await receiptRuntime.init();
     if (b1GateRequired) provenanceGateBlocked = true;
     const provenancePrep = await prepareProvenanceKeyringForGate(provenanceKeyring, b1GateRequired);
     if (!provenancePrep.ok) {
@@ -3718,7 +3713,7 @@ export function createMemoryCapabilityHandler({
         if (modeForHeader === 'graph-only') res.setHeader('x-mebular-idempotency', 'l1-only');
         else if (modeForHeader === 'l1-only') res.setHeader('x-mebular-idempotency', 'unavailable');
       }
-      const run = async (session) => {
+      const runInner = async (session) => {
         const permit = session?.permit;
         // P1-1：所有写路径（含 keyless）在进入 execute 前都必须通过独立 durable barrier 健康检查；
         // barrier 打开失败时 capabilityBarrier 为 null，绝不能当作“无需阻断”而跳过。
@@ -4076,6 +4071,7 @@ export function createMemoryCapabilityHandler({
         }
         return replayResult;
       };
+      const run = receiptRuntime.wrapRun({ key, route, payload, requestAttestation, sha256Hex, canonicalJson, stripTimeFields: stripAttestationTimeFieldsForIdempotency }, runInner);
       if (coordinator && route !== 'sync') {
         const result = await coordinator.withWriteLock(run, { mode: 'default' });
         return applyL1OnlyDisclosure(result, route);
@@ -7295,6 +7291,8 @@ export function createMemoryCapabilityHandler({
         return sendOk(result.data, outWarnings, 200, result.degraded);
       }
 
+      if (await receiptRuntime.handleRoute({ route, isPost, record, requireObjectBody, sendOk })) return;
+
       if (route === 'version') {
         if (!isGet) throw new CapabilityError(405, 'method_not_allowed', 'version 仅接受 GET');
         return sendOk(versionPayload());
@@ -7863,6 +7861,7 @@ export function createMemoryCapabilityHandler({
       if (error instanceof ProvenanceAuthorityError) {
         return sendError(error.status, error.code, error.message, error.details, error.retryable);
       }
+      const receiptError = receiptRuntime.mapError(error); if (receiptError) return sendError(receiptError.status, receiptError.code, receiptError.message, receiptError.details, receiptError.retryable);
       if (error instanceof CapabilityError) {
         if (typeof onReconcileSignal === 'function'
           && ((error.status === 409 && (error.code === 'idempotency_state_unknown' || error.code === 'idempotency_conflict'))
@@ -7895,6 +7894,7 @@ export function createMemoryCapabilityHandler({
     tokenId: () => tokenRecord?.tokenId ?? null,
     provenanceReady: () => !provenanceGateBlocked && provenanceKeyring?.isReady() === true,
     provenanceError: () => provenanceFailureReason,
+    getReceiptLedger: () => receiptRuntime.getLedger(), receiptLedgerStatus: () => receiptRuntime.status(), compactReceiptLedger: (options = {}) => receiptRuntime.compact(options),
     rotateProvenanceSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined), rotateProvenanceAttestationSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined),
     runIdempotencyMaintenance,
     idempotencyIdle: () => idempotencyMaintenanceRun ?? Promise.resolve(null),

@@ -26,8 +26,8 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
-const EXPECTED_SIDECAR_JS_FILES = 79;
-const EXPECTED_SIDECAR_ALL_FILES = 316;
+const EXPECTED_SIDECAR_JS_FILES = 80;
+const EXPECTED_SIDECAR_ALL_FILES = 320;
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
@@ -60,6 +60,7 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/provenance-attestation.ts',
   'packages/memory-runtime/src/sidecar/b1-ingest.ts',
   'packages/memory-runtime/src/sidecar/candidates.ts',
+  'packages/memory-runtime/src/sidecar/extraction-batch-ledger.ts',
   'packages/memory-runtime/src/sidecar/capability-client.ts',
   'packages/memory-runtime/src/sidecar/ingest.ts',
   'packages/memory-runtime/src/sidecar/recall.ts',
@@ -514,6 +515,30 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     hiddenGateContext: true,
   });
 
+  // PR-3 durable ledgers: WAL/batch ledger + capability receipt ledger contracts.
+  const sidecarBatchLedger = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'extraction-batch-ledger.js')).href);
+  const capabilityReceiptLedger = await import(pathToFileURL(join(ROOT, 'packages/mcp/src/capability-receipt-ledger.mjs')).href);
+  const ledgerJsonl = await import(pathToFileURL(join(ROOT, 'packages/mcp/src/ledger-jsonl.mjs')).href);
+  assert(sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_TTL_MS === 72 * 60 * 60 * 1000, 'batch ledger TTL is 72h');
+  assert(sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_FILE === 'extraction-batch-ledger.jsonl', 'batch ledger fixed filename');
+  assert(typeof sidecarBatchLedger.ExtractionBatchLedger === 'function', 'batch ledger class exported');
+  assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_LEDGER_FILE === 'capability-receipt-ledger.jsonl', 'receipt ledger fixed filename');
+  assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_LEDGER_RETENTION_MS >= 72 * 60 * 60 * 1000, 'receipt retention >= BatchLedger 72h');
+  assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_DEFAULT_TTL_MS === 300000, 'pin default ttl 300s');
+  assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_MAX_TTL_MS === 1800000, 'pin max ttl 1800s');
+  assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS === 24 * 60 * 60 * 1000, 'pin zombie grace 24h');
+  assert(ledgerJsonl.LEDGER_GENESIS_HASH === '0'.repeat(64), 'ledger genesis hash');
+  checks.push({
+    name: 'pr3-durable-ledgers',
+    batchLedgerTtlMs: sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_TTL_MS,
+    batchLedgerFile: sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_FILE,
+    receiptLedgerFile: capabilityReceiptLedger.CAPABILITY_RECEIPT_LEDGER_FILE,
+    receiptRetentionMs: capabilityReceiptLedger.CAPABILITY_RECEIPT_LEDGER_RETENTION_MS,
+    pinDefaultTtlMs: capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_DEFAULT_TTL_MS,
+    pinMaxTtlMs: capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_MAX_TTL_MS,
+    pinZombieGraceMs: capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS,
+  });
+
   return {
     checks,
     runtimeSupport: {
@@ -688,14 +713,20 @@ async function main() {
     const manifest = {
       schema: 1,
       kind: 'memory-extraction-b1-development-manifest',
-      stage: 'PR-1',
-      stages: ['PR-1', 'PR-2'],
+      stage: 'PR-3',
+      stages: ['PR-1', 'PR-2', 'PR-3'],
       pr2: {
         scope: ['evidence-authority', 'role-policy', 'supersede-policy', 'trust-score', 'provenance-attestation', 'detail-provenance', 'recall-projection'],
         gateDormantByDefault: true,
         sidecarVersionDeclaresB1: false,
         capabilityAttestation: 'independent-256bit-secret-fixed-file',
         fixtureBindingsUnchanged: true,
+      },
+      pr3: {
+        scope: ['extraction-batch-ledger', 'capability-receipt-ledger', 'pin-lease', 'joint-non-receipt-proof', 'b1-extraction-runtime', 'deletion-ledger'],
+        gateDormantByDefault: true,
+        sidecarVersionDeclaresB1: false,
+        fixturesUnchanged: true,
       },
       generatedAt: new Date().toISOString(),
       designContract: contract,

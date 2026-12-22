@@ -87,6 +87,11 @@ import type {
   SidecarInferenceProvider,
 } from './inference-provider.js';
 import { redactText } from './text.js';
+import {
+  ExtractionBatchLedger,
+  type ExtractionBatchMode,
+  type ExtractionBatchTerminalOutcome,
+} from './extraction-batch-ledger.js';
 import type {
   DetailRetentionClass,
   RawChunk,
@@ -272,6 +277,22 @@ export interface IngestServiceOptions {
   now?: () => number;
   idempotencyTtlMs?: number;
   extractionTtlMs?: number;
+  /** Durable write-ahead extraction batch ledger; defaults to local.root. */
+  batchLedger?: ExtractionBatchLedger | null;
+}
+
+interface LedgerBatchContext {
+  batchId: string;
+  requestId: string;
+  mode: ExtractionBatchMode;
+  bodyHash: string;
+  sourceChunkIds?: string[];
+}
+
+export interface IngestBatchQueryOptions {
+  since?: number | null;
+  requestIds?: string[];
+  clientItemIds?: string[];
 }
 
 interface StoredExtraction {
@@ -301,6 +322,8 @@ interface StoredExtraction {
   /** 属于该 extraction 的 outbox 依赖；用于双向重放与终态收口。 */
   outboxIds?: string[];
   extractionMeta?: B1CandidateExtractionMeta;
+  /** Durable batch ledger linkage for pending extractions. */
+  ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
 }
 
 interface IdempotencyEntry {
@@ -804,6 +827,7 @@ export class IngestService {
   private readonly now: () => number;
   private readonly idempotencyTtlMs: number;
   private readonly extractionTtlMs: number;
+  private readonly batchLedger: ExtractionBatchLedger;
   private tail: Promise<void> = Promise.resolve();
 
   private ingested = 0;
@@ -836,6 +860,8 @@ export class IngestService {
     this.now = options.now ?? Date.now;
     this.idempotencyTtlMs = options.idempotencyTtlMs ?? IDEMPOTENCY_TTL_MS;
     this.extractionTtlMs = options.extractionTtlMs ?? EXTRACTION_TTL_MS;
+    this.batchLedger = options.batchLedger
+      ?? new ExtractionBatchLedger({ dataDir: options.local.root, now: () => this.now() });
     // putStagingChunk 已在 ingest chain 内；只能使用 unlocked 变体避免 self-chain 死锁。
     this.local.setStagingDependencyHandler((ids) => this.expireStagingDependenciesUnlocked(ids));
     this.local.setMaintenanceDependencyHandler((ids) => this.expireStagingDependencies(ids));
@@ -900,6 +926,15 @@ export class IngestService {
   /** 启动后调用：已有 outbox 视为仍需重放的降级状态。 */
   async init(): Promise<void> {
     this.stopped = false;
+    await this.batchLedger.init().catch(() => undefined);
+    if (!this.batchLedger.available) {
+      this.degraded = true;
+      this.lastError = nowView(
+        this.now(),
+        'extraction_batch_ledger_unavailable',
+        'extraction batch ledger 不可用，B1 批次查询与写入 fail-closed',
+      );
+    }
     await this.reconcileReplayFinalizations().catch(() => 0);
     const outbox = await this.local.outbox.stats();
     if (outbox.items > 0) {
@@ -1175,6 +1210,527 @@ export class IngestService {
   }
 
   // ------------------------------------------------------------------
+  // durable extraction batch ledger helpers
+  // ------------------------------------------------------------------
+
+  batchLedgerStatus() {
+    return {
+      ...this.batchLedger.status(),
+      available: this.batchLedger.available,
+    };
+  }
+
+  batchLedgerHealthy(): boolean {
+    return this.batchLedger.isInitialized && this.batchLedger.available;
+  }
+
+  private ledgerUnavailableError(): SidecarSettlementError {
+    this.degraded = true;
+    return new SidecarSettlementError(
+      'ledger_unavailable',
+      'extraction batch ledger 不可用，B1 请求 fail-closed',
+      { status: 503, retryable: true },
+    );
+  }
+
+  private ledgerBatchOf(
+    input: Record<string, unknown>,
+    bodyHash: string,
+    idempotencyKey: string | null,
+  ): LedgerBatchContext | null {
+    const extraction = isObject(input.extraction) ? input.extraction : null;
+    const rawBatchId = typeof extraction?.batchId === 'string' ? extraction.batchId : null;
+    if (!rawBatchId || !/^[A-Za-z0-9_.:-]{1,160}$/u.test(rawBatchId)) return null;
+    let requestId = typeof input.requestId === 'string' && input.requestId.length > 0
+      ? input.requestId
+      : idempotencyKey;
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_.:-]{1,256}$/u.test(requestId)) {
+      requestId = `auto_${sha256Hex(`${rawBatchId}\u0000${bodyHash}`).slice(0, 32)}_h`;
+    }
+    const mode: ExtractionBatchMode = requestId.endsWith('_fb') ? 'fallback' : 'host';
+    const sourceChunkIds: string[] = [];
+    if (Array.isArray(input.chunks)) {
+      for (const chunk of input.chunks) {
+        if (!isObject(chunk)) continue;
+        if (typeof chunk.sourceChunkId === 'string'
+          && /^c_[0-9a-f]{40}$/u.test(chunk.sourceChunkId)
+          && !sourceChunkIds.includes(chunk.sourceChunkId)) {
+          sourceChunkIds.push(chunk.sourceChunkId);
+        }
+        if (sourceChunkIds.length >= 100) break;
+      }
+    }
+    return {
+      batchId: rawBatchId,
+      requestId,
+      mode,
+      bodyHash,
+      ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
+    };
+  }
+
+  private async recordLedgerReceivedOrThrow(ctx: LedgerBatchContext): Promise<void> {
+    try {
+      await this.batchLedger.recordReceived({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        immutableBodyHash: ctx.bodyHash,
+        ...(ctx.sourceChunkIds ? { sourceChunkIds: ctx.sourceChunkIds } : {}),
+        receivedAt: this.now(),
+      });
+    } catch {
+      throw this.ledgerUnavailableError();
+    }
+  }
+
+  private async recordLedgerStagingOrThrow(ctx: LedgerBatchContext, stagingRef: string): Promise<void> {
+    try {
+      await this.batchLedger.recordStaging({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        stagingRef,
+        at: this.now(),
+      });
+    } catch {
+      throw this.ledgerUnavailableError();
+    }
+  }
+
+  private async recordLedgerIngestingOrThrow(
+    ctx: LedgerBatchContext,
+    refs: { stagingRef?: string | null; outboxRef?: string | null; bodyHash?: string } = {},
+  ): Promise<void> {
+    try {
+      await this.batchLedger.recordIngesting({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        bodyHash: refs.bodyHash ?? ctx.bodyHash,
+        ...(refs.stagingRef !== undefined ? { stagingRef: refs.stagingRef } : {}),
+        ...(refs.outboxRef !== undefined ? { outboxRef: refs.outboxRef } : {}),
+        at: this.now(),
+      });
+    } catch {
+      throw this.ledgerUnavailableError();
+    }
+  }
+
+  private async recordLedgerPendingOrThrow(ctx: LedgerBatchContext, pendingExtractionId: string): Promise<void> {
+    try {
+      await this.batchLedger.recordPending({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        pendingExtractionId,
+        at: this.now(),
+      });
+    } catch {
+      throw this.ledgerUnavailableError();
+    }
+  }
+
+  private async recordLedgerTerminalOrThrow(
+    ctx: LedgerBatchContext,
+    outcome: ExtractionBatchTerminalOutcome | 'failed',
+    extra: { recordsCount?: number; detailCount?: number; queued?: boolean; reason?: string | null } = {},
+  ): Promise<void> {
+    try {
+      await this.batchLedger.recordTerminal({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        outcome,
+        ...(typeof extra.recordsCount === 'number' ? { recordsCount: extra.recordsCount } : {}),
+        ...(typeof extra.detailCount === 'number' ? { detailCount: extra.detailCount } : {}),
+        ...(extra.queued !== undefined ? { queued: extra.queued } : {}),
+        ...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+        at: this.now(),
+      });
+    } catch {
+      throw this.ledgerUnavailableError();
+    }
+  }
+
+  private async notePrewriteRejected(ctx: LedgerBatchContext, error: unknown): Promise<void> {
+    if (!(error instanceof SidecarSettlementError)) return;
+    if (!Number.isFinite(error.status) || error.status < 400 || error.status >= 500) return;
+    if (error.code === 'ledger_unavailable') return;
+    try {
+      const result = await this.batchLedger.recordPrewriteRejected({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        reason: error.code,
+        at: this.now(),
+      });
+      if (result.recorded) {
+        const existing = isObject(error.details) ? { ...error.details } : {};
+        (error as unknown as { details?: unknown }).details = {
+          ...existing,
+          attemptOutcome: 'prewrite_rejected',
+          fallbackEligible: true,
+          batchId: ctx.batchId,
+          requestId: ctx.requestId,
+        };
+        return;
+      }
+      await this.batchLedger.recordTerminal({
+        batchId: ctx.batchId,
+        requestId: ctx.requestId,
+        mode: ctx.mode,
+        outcome: 'terminal_failed',
+        reason: error.code,
+        at: this.now(),
+      }).catch(() => undefined);
+    } catch {
+      throw this.ledgerUnavailableError();
+    }
+  }
+
+  private async localBatchEvidence(
+    batchId: string,
+    requestIds: readonly string[],
+    clientItemIds: readonly string[],
+  ): Promise<{ staging: boolean; outbox: boolean; pendingExtraction: boolean }> {
+    let staging = false;
+    let outbox = false;
+    let pendingExtraction = false;
+    try {
+      const chunks = await this.local.store.listStagingChunks({ includeExpired: true });
+      staging = chunks.some((chunk) => chunk.batchId === batchId
+        || (typeof chunk.requestId === 'string' && requestIds.includes(chunk.requestId)));
+    } catch {
+      // Local staging unreadable/uncertain: fail closed (treated as present).
+      staging = true;
+    }
+    try {
+      const items = [...await this.local.outbox.list(), ...await this.local.outbox.listDead()];
+      outbox = items.some((item) => {
+        const meta = isObject(item.meta) ? item.meta : {};
+        if (meta.batchId === batchId || meta.ledgerBatchId === batchId || meta.extractionBatchId === batchId) return true;
+        if (typeof meta.ledgerRequestId === 'string' && requestIds.includes(meta.ledgerRequestId)) return true;
+        if (requestIds.includes(item.requestId)) return true;
+        const scope = isObject(meta.capabilityScope) ? meta.capabilityScope : null;
+        if (scope && typeof scope.requestId === 'string' && requestIds.includes(scope.requestId)) return true;
+        void clientItemIds;
+        return false;
+      });
+    } catch {
+      outbox = true;
+    }
+    try {
+      const extractions = await this.local.cache.list<StoredExtraction>('extraction:v1:');
+      pendingExtraction = extractions.some((entry) => {
+        const value = entry.value;
+        if (!value || (value.status !== 'pending' && value.status !== 'failed')) return false;
+        if (value.ledgerBatch?.batchId === batchId) return true;
+        if (value.ledgerBatch?.requestId && requestIds.includes(value.ledgerBatch.requestId)) return true;
+        return false;
+      });
+    } catch {
+      pendingExtraction = true;
+    }
+    return { staging, outbox, pendingExtraction };
+  }
+
+  /**
+   * GET /memory-runtime/v1/batches/:batchId
+   * - terminal/pending summaries come from the durable ledger;
+   * - `not_found` (status 404) only under the joint non-receipt proof:
+   *   healthy ledger + no local staging/outbox/pending + capability receipt `none`
+   *   for explicit since=batch.createdAt (and compaction boundary strictly passed).
+   * - any missing/unavailable/seen/unknown component returns state=unknown.
+   */
+  async getBatch(
+    batchId: string,
+    options: IngestBatchQueryOptions = {},
+  ): Promise<{ status: 200 | 404; data: Record<string, unknown>; warnings: string[]; degraded: boolean }> {
+    const normalizedId = typeof batchId === 'string' ? batchId.trim() : '';
+    const base = {
+      batchId: normalizedId,
+      outcomes: {},
+      terminalOutcome: null as ExtractionBatchTerminalOutcome | null,
+      pendingExtractionId: null as string | null,
+      terminal: false,
+      inflight: false,
+    };
+    if (!/^[A-Za-z0-9_.:-]{1,160}$/u.test(normalizedId)) {
+      return {
+        status: 404,
+        data: { ...base, state: 'not_found', jointNonReceiptProof: false, reason: 'invalid_batch_id' },
+        warnings: [],
+        degraded: false,
+      };
+    }
+    if (!this.batchLedger.isInitialized) {
+      await this.batchLedger.init().catch(() => undefined);
+    }
+    if (!this.batchLedger.available) {
+      return {
+        status: 200,
+        data: {
+          ...base,
+          state: 'unknown',
+          ledgerState: 'unavailable',
+          reason: 'ledger_unavailable',
+        },
+        warnings: ['wal_ledger_unavailable'],
+        degraded: true,
+      };
+    }
+    const summary = this.batchLedger.getSummary(normalizedId);
+    if (summary) {
+      if (summary.terminal) {
+        return {
+          status: 200,
+          data: {
+            batchId: summary.batchId,
+            state: 'terminal',
+            terminal: true,
+            inflight: false,
+            terminalOutcome: summary.terminalOutcome,
+            terminalRequestId: summary.terminalRequestId,
+            pendingExtractionId: summary.pendingExtractionId,
+            outcomes: summary.outcomes,
+            createdAt: summary.createdAt,
+            updatedAt: summary.updatedAt,
+            expiresAt: summary.expiresAt,
+            ledgerState: 'healthy',
+          },
+          warnings: [],
+          degraded: false,
+        };
+      }
+      if (summary.state === 'pending') {
+        return {
+          status: 200,
+          data: {
+            batchId: summary.batchId,
+            state: 'pending',
+            terminal: false,
+            inflight: true,
+            pendingExtractionId: summary.pendingExtractionId,
+            outcomes: summary.outcomes,
+            createdAt: summary.createdAt,
+            updatedAt: summary.updatedAt,
+            expiresAt: null,
+            ledgerState: 'healthy',
+          },
+          warnings: [],
+          degraded: false,
+        };
+      }
+      return {
+        status: 200,
+        data: {
+          batchId: summary.batchId,
+          state: 'unknown',
+          terminal: false,
+          inflight: true,
+          intentState: summary.hasIngesting
+            ? 'ingesting'
+            : summary.hasStaging
+              ? 'staging'
+              : summary.hasReceived ? 'received' : 'unknown',
+          pendingExtractionId: summary.pendingExtractionId,
+          outcomes: summary.outcomes,
+          createdAt: summary.createdAt,
+          updatedAt: summary.updatedAt,
+          expiresAt: null,
+          ledgerState: 'healthy',
+        },
+        warnings: [],
+        degraded: false,
+      };
+    }
+    const requestIds = Array.isArray(options.requestIds)
+      ? options.requestIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    const clientItemIds = Array.isArray(options.clientItemIds)
+      ? options.clientItemIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    const localEvidence = await this.localBatchEvidence(normalizedId, requestIds, clientItemIds);
+    if (localEvidence.staging || localEvidence.outbox || localEvidence.pendingExtraction) {
+      return {
+        status: 200,
+        data: {
+          ...base,
+          state: 'unknown',
+          inflight: true,
+          ledgerState: 'healthy',
+          reason: localEvidence.staging
+            ? 'staging_present'
+            : localEvidence.outbox ? 'outbox_present' : 'pending_extraction_present',
+        },
+        warnings: [],
+        degraded: false,
+      };
+    }
+    const since = typeof options.since === 'number' && Number.isSafeInteger(options.since) && options.since >= 0
+      ? options.since
+      : null;
+    if (since === null) {
+      return {
+        status: 200,
+        data: { ...base, state: 'unknown', ledgerState: 'healthy', reason: 'joint_proof_requires_since' },
+        warnings: [],
+        degraded: false,
+      };
+    }
+    if (!this.client) {
+      return {
+        status: 200,
+        data: { ...base, state: 'unknown', ledgerState: 'healthy', reason: 'capability_unavailable' },
+        warnings: [],
+        degraded: true,
+      };
+    }
+    try {
+      const response = await this.client.receiptsQuery({
+        requestIds,
+        clientItemIds,
+        batchIds: [normalizedId],
+        since,
+      });
+      const data = isObject(response.data) ? response.data : {};
+      const receiptStatus = typeof data.status === 'string' ? data.status : 'unknown';
+      const queryWindow = isObject(data.queryWindow) ? data.queryWindow : null;
+      if (receiptStatus !== 'none') {
+        this.degraded = true;
+        return {
+          status: 200,
+          data: {
+            ...base,
+            state: 'unknown',
+            ledgerState: 'healthy',
+            reason: `receipt_${receiptStatus}`,
+            receiptStatus,
+            ...(queryWindow ? { queryWindow } : {}),
+            ...(Array.isArray(data.pins) ? { pins: data.pins } : {}),
+          },
+          warnings: [`receipt_${receiptStatus}`],
+          degraded: true,
+        };
+      }
+      const effectiveSince = queryWindow && typeof queryWindow.effectiveSince === 'number' ? queryWindow.effectiveSince : null;
+      const coverageStart = queryWindow && typeof queryWindow.coverageStart === 'number' ? queryWindow.coverageStart : null;
+      const hasCompaction = queryWindow?.hasCompaction === true;
+      const compactedBeforeCreatedAt = typeof queryWindow?.compactedBeforeCreatedAt === 'number'
+        ? queryWindow.compactedBeforeCreatedAt
+        : null;
+      if (effectiveSince === null || coverageStart === null || effectiveSince < coverageStart
+        || (hasCompaction && (compactedBeforeCreatedAt === null || effectiveSince <= compactedBeforeCreatedAt))) {
+        return {
+          status: 200,
+          data: {
+            ...base,
+            state: 'unknown',
+            ledgerState: 'healthy',
+            reason: 'receipt_coverage_insufficient',
+            receiptStatus,
+            ...(queryWindow ? { queryWindow } : {}),
+          },
+          warnings: [],
+          degraded: false,
+        };
+      }
+      return {
+        status: 404,
+        data: {
+          batchId: normalizedId,
+          state: 'not_found',
+          jointNonReceiptProof: true,
+          ledgerState: 'healthy',
+          stagingAbsent: true,
+          outboxAbsent: true,
+          receiptStatus: 'none',
+          since,
+          queryWindow,
+        },
+        warnings: [],
+        degraded: false,
+      };
+    } catch (error) {
+      this.degraded = true;
+      const code = error instanceof CapabilityClientError ? error.code : 'capability_unavailable';
+      return {
+        status: 200,
+        data: {
+          ...base,
+          state: 'unknown',
+          ledgerState: 'healthy',
+          reason: 'receipt_query_failed',
+          capabilityError: code,
+        },
+        warnings: ['receipt_query_failed'],
+        degraded: true,
+      };
+    }
+  }
+
+  private capabilityProxyError(error: unknown): SidecarSettlementError {
+    if (error instanceof SidecarSettlementError) return error;
+    if (error instanceof CapabilityClientError) {
+      const status = error.status >= 400 && error.status < 600 ? error.status : 503;
+      return new SidecarSettlementError(error.code || 'capability_unavailable', error.message, {
+        status,
+        retryable: error.retryable === true || status === 503,
+        details: error.details,
+      });
+    }
+    return new SidecarSettlementError('capability_unavailable', 'capability 代理不可用', {
+      status: 503,
+      retryable: true,
+    });
+  }
+
+  async proxyReceiptsQuery(
+    body: unknown,
+  ): Promise<{ status: number; data: unknown; warnings: string[]; degraded: boolean }> {
+    if (!this.client) {
+      throw new SidecarSettlementError('capability_unavailable', 'capability 不可用', { status: 503, retryable: true });
+    }
+    if (!isObject(body)) {
+      throw new SidecarSettlementError('invalid_request', '请求体必须是 JSON 对象', { status: 400 });
+    }
+    try {
+      const response = await this.client.receiptsQuery(body);
+      return {
+        status: 200,
+        data: response.data,
+        warnings: Array.isArray(response.warnings) ? [...response.warnings] : [],
+        degraded: response.degraded === true,
+      };
+    } catch (error) {
+      throw this.capabilityProxyError(error);
+    }
+  }
+
+  async proxyReceiptsPin(
+    body: unknown,
+  ): Promise<{ status: number; data: unknown; warnings: string[]; degraded: boolean }> {
+    if (!this.client) {
+      throw new SidecarSettlementError('capability_unavailable', 'capability 不可用', { status: 503, retryable: true });
+    }
+    if (!isObject(body)) {
+      throw new SidecarSettlementError('invalid_request', '请求体必须是 JSON 对象', { status: 400 });
+    }
+    try {
+      const response = await this.client.receiptsPin(body);
+      return {
+        status: 200,
+        data: response.data,
+        warnings: Array.isArray(response.warnings) ? [...response.warnings] : [],
+        degraded: response.degraded === true,
+      };
+    } catch (error) {
+      throw this.capabilityProxyError(error);
+    }
+  }
+
+  // ------------------------------------------------------------------
   // ingest
   // ------------------------------------------------------------------
 
@@ -1213,6 +1769,10 @@ export class IngestService {
       }
     }
 
+    const ledgerCtx = this.ledgerBatchOf(input, bodyHash, idempotencyKey);
+    if (ledgerCtx) await this.recordLedgerReceivedOrThrow(ledgerCtx);
+
+    const validatedInit = await (async () => {
     const agentId = this.agentIdOf(input);
     const agentName = optionalText(input.agentName, 'agentName', 128);
     const explicitThreadId = this.threadIdOf(input.threadId);
@@ -1301,6 +1861,20 @@ export class IngestService {
       }));
       for (const candidate of routedHost) warnings.push(...candidate.warnings);
     }
+    return {
+      agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
+      receivedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
+      explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
+    };
+    })().catch(async (error) => {
+      if (ledgerCtx) await this.notePrewriteRejected(ledgerCtx, error);
+      throw error;
+    });
+    const {
+      agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
+      receivedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
+      explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
+    } = validatedInit;
 
     this.ingested += 1;
     const extractionId = `ext_${randomUUID().replace(/-/g, '')}`;
@@ -1313,11 +1887,14 @@ export class IngestService {
     );
     if (hostPending) {
       this.lifecycle?.assertAccepting('ingest.staging');
+      const pendingStagingRef = `stg_${sha256Hex(`${ledgerCtx?.batchId ?? ''}\u0000${extractionId}`).slice(0, 24)}`;
+      if (ledgerCtx) await this.recordLedgerStagingOrThrow(ledgerCtx, pendingStagingRef);
       const stagingChunkIds = await this.stageChunks({
         agentId,
         threadId,
         chunks,
         warnings,
+        ledger: ledgerCtx,
       });
       await this.assertStagingComplete(chunks, stagingChunkIds, true);
       const extraction = await this.saveExtraction({
@@ -1334,6 +1911,7 @@ export class IngestService {
         ...(requestDomain ? { domain: requestDomain } : {}),
         stagingChunkIds,
         messageIds: this.messageIdsOf(chunks),
+        ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
         ...(b1GateOn ? { extractionMeta: extractionMetaForRequest(input, {
           extractor: 'host', degraded: false, fallbackReason: null,
         }) } : {}),
@@ -1351,17 +1929,21 @@ export class IngestService {
         degraded: false,
         warnings: [...warnings],
       };
+      if (ledgerCtx) await this.recordLedgerPendingOrThrow(ledgerCtx, extraction.id);
       await this.rememberIdempotent(idempotencyCacheKey ?? '', bodyHash, 202, data);
       return { status: 202, data, warnings: data.warnings, degraded: false };
     }
 
     // 先写本地 staging，确保模型失败/超时不会丢原始材料；staging 不是权威。
     this.lifecycle?.assertAccepting('ingest.staging');
+    const stagingRef = `stg_${sha256Hex(`${ledgerCtx?.batchId ?? ''}\u0000${extractionId}`).slice(0, 24)}`;
+    if (ledgerCtx) await this.recordLedgerStagingOrThrow(ledgerCtx, stagingRef);
     const stagingChunkIds = await this.stageChunks({
       agentId,
       threadId,
       chunks,
       warnings,
+      ledger: ledgerCtx,
     });
     await this.assertStagingComplete(chunks, stagingChunkIds, false);
 
@@ -1653,6 +2235,12 @@ export class IngestService {
       }), receivedAt } : {}),
     };
 
+    if (ledgerCtx) {
+      await this.recordLedgerIngestingOrThrow(ledgerCtx, {
+        stagingRef,
+        outboxRef: stagingChunkIds.length > 0 ? stagingChunkIds[0] ?? null : null,
+      });
+    }
     const outcome = await this.settle(routed, context);
     warnings.push(...outcome.warnings);
 
@@ -1711,6 +2299,28 @@ export class IngestService {
       messageIds: this.messageIdsOf(chunks),
     });
     await this.linkExtractionToOutbox(stagingChunkIds, extraction.id);
+    if (ledgerCtx) {
+      if (queued) {
+        await this.recordLedgerTerminalOrThrow(ledgerCtx, 'queued', {
+          recordsCount: outcome.records.length,
+          detailCount: detailOutcome.ids.length,
+          queued: true,
+        });
+      } else if (permanent || extractionStatus === 'failed') {
+        await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
+          recordsCount: outcome.records.length,
+          detailCount: detailOutcome.ids.length,
+          reason: permanent ? 'permanent_failure' : 'failed',
+        });
+      } else if (extractionStatus === 'completed') {
+        await this.recordLedgerTerminalOrThrow(ledgerCtx, 'completed', {
+          recordsCount: outcome.records.length,
+          detailCount: detailOutcome.ids.length,
+        });
+      } else {
+        await this.recordLedgerPendingOrThrow(ledgerCtx, extraction.id);
+      }
+    }
 
     const resultDegraded = degraded || outcome.degraded || detailOutcome.queued > 0
       || detailOutcome.failed > 0 || this.degraded;
@@ -1758,8 +2368,30 @@ export class IngestService {
       if (!extraction) {
         throw new SidecarSettlementError('not_found', '抽取任务不存在或已过期', { status: 404 });
       }
+      const ledgerCtx: LedgerBatchContext | null = extraction.ledgerBatch
+        ? {
+          batchId: extraction.ledgerBatch.batchId,
+          requestId: extraction.ledgerBatch.requestId,
+          mode: extraction.ledgerBatch.mode,
+          bodyHash: sha256Hex(canonicalJson({ batchId: extraction.ledgerBatch.batchId, requestId: extraction.ledgerBatch.requestId, extractionId: extraction.id })),
+        }
+        : null;
       if ((extraction.status === 'completed' && extraction.records.length > 0)
         || extraction.status === 'failed') {
+        if (ledgerCtx) {
+          if (extraction.status === 'completed') {
+            await this.recordLedgerTerminalOrThrow(ledgerCtx, 'completed', {
+              recordsCount: extraction.records.length,
+              detailCount: extraction.detailIds.length,
+            });
+          } else {
+            await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
+              recordsCount: extraction.records.length,
+              detailCount: extraction.detailIds.length,
+              reason: 'extraction_failed',
+            });
+          }
+        }
         return {
           extraction: this.extractionView(extraction),
           queued: false,
@@ -1770,6 +2402,13 @@ export class IngestService {
       const staged = await this.stagedChunksFor(extraction.stagingChunkIds);
       if (staged.length === 0 || staged.length !== new Set(extraction.stagingChunkIds).size) {
         const failed = await this.failExtraction(extraction, 'retention_expired');
+        if (ledgerCtx) {
+          await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
+            recordsCount: 0,
+            detailCount: failed.detailIds.length,
+            reason: 'retention_expired',
+          });
+        }
         return {
           extraction: this.extractionView(failed),
           queued: false,
@@ -1850,6 +2489,12 @@ export class IngestService {
         evidenceByClientItemId,
         ...(b1GateOn ? { b1, b1Extraction: { ...extractionMeta, extractor: 'host' }, receivedAt: extraction.createdAt } : {}),
       };
+      if (ledgerCtx) {
+        await this.recordLedgerIngestingOrThrow(ledgerCtx, {
+          stagingRef: extraction.id,
+          outboxRef: extraction.stagingChunkIds[0] ?? null,
+        });
+      }
       const outcome = await this.settle(routed, baseContext);
       warnings.push(...outcome.warnings);
 
@@ -1895,6 +2540,28 @@ export class IngestService {
         degraded: outcome.degraded || detailOutcome.queued > 0 || detailOutcome.failed > 0,
       });
       await this.linkExtractionToOutbox(extraction.stagingChunkIds, updated.id);
+      if (ledgerCtx) {
+        if (queued) {
+          await this.recordLedgerTerminalOrThrow(ledgerCtx, 'queued', {
+            recordsCount: outcome.records.length,
+            detailCount: detailOutcome.ids.length,
+            queued: true,
+          });
+        } else if (permanent || nextStatus === 'failed') {
+          await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
+            recordsCount: outcome.records.length,
+            detailCount: detailOutcome.ids.length,
+            reason: permanent ? 'permanent_failure' : 'failed',
+          });
+        } else if (nextStatus === 'completed') {
+          await this.recordLedgerTerminalOrThrow(ledgerCtx, 'completed', {
+            recordsCount: outcome.records.length,
+            detailCount: detailOutcome.ids.length,
+          });
+        } else {
+          await this.recordLedgerPendingOrThrow(ledgerCtx, updated.id);
+        }
+      }
       return {
         extraction: this.extractionView(updated),
         queued,
@@ -2652,11 +3319,13 @@ export class IngestService {
     threadId,
     chunks,
     warnings,
+    ledger,
   }: {
     agentId: string;
     threadId: string;
     chunks: RawChunk[];
     warnings: string[];
+    ledger?: LedgerBatchContext | null;
   }): Promise<string[]> {
     if (chunks.length === 0) return [];
     const cloudId = this.cloudKey();
@@ -2671,7 +3340,11 @@ export class IngestService {
     const ids: string[] = [];
     for (const source of chunks) {
       this.lifecycle?.assertAccepting('ingest.staging.chunk');
-      const chunk: RawChunk = { ...source, threadId };
+      const chunk: RawChunk = {
+        ...source,
+        threadId,
+        ...(ledger ? { batchId: ledger.batchId, requestId: ledger.requestId } : {}),
+      };
       if (chunk.messageId) {
         const previous = byMessage.get(`${chunk.messageId}\u0000${chunk.chunkIndex ?? -1}`);
         if (previous && previous.contentHash === chunk.contentHash) {
@@ -3941,6 +4614,7 @@ export class IngestService {
             active: context.b1.active === true,
           },
         } : {}),
+        ...(context.b1Extraction?.batchId ? { batchId: context.b1Extraction.batchId } : {}),
         ...(context.b1Extraction ? {
           b1Extraction: {
             batchId: context.b1Extraction.batchId ?? null,
@@ -4078,6 +4752,7 @@ export class IngestService {
     detailFailures?: ReadonlyArray<{ code: string; retryable: boolean }>;
     permanentFailures?: readonly PermanentFailure[];
     extractionMeta?: B1CandidateExtractionMeta;
+    ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
   }): Promise<StoredExtraction> {
     // drain 后晚到的 ingest/finalize 流程不得再写 extraction cache。
     this.lifecycle?.assertAccepting('ingest.extraction.save');
@@ -4111,6 +4786,7 @@ export class IngestService {
         ? { outboxIds: [...new Set(input.outboxIds)] }
         : {}),
       ...(input.extractionMeta ? { extractionMeta: input.extractionMeta } : {}),
+      ...(input.ledgerBatch ? { ledgerBatch: { ...input.ledgerBatch } } : {}),
     };
     await this.local.cache.set(this.extractionCacheKey(extraction.id), extraction, {
       ttlMs: this.extractionTtlMs,

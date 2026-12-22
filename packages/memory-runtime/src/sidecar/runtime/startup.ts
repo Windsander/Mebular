@@ -468,6 +468,9 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
     if (lifecycle.lateAmbiguous && !mergedWarnings.includes('replay_late_generation_ambiguous')) {
       mergedWarnings.push('replay_late_generation_ambiguous');
     }
+    if (!settlement.ingest.batchLedgerHealthy() && !mergedWarnings.includes('extraction_batch_ledger_unavailable')) {
+      mergedWarnings.push('extraction_batch_ledger_unavailable');
+    }
     for (const warning of modelStatus.warnings) {
       if (!mergedWarnings.includes(warning)) mergedWarnings.push(warning);
     }

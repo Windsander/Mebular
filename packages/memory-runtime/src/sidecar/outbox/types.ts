@@ -165,6 +165,11 @@ export interface OutboxItem {
     stagingChunkIds?: string[];
     detailIds?: string[];
     domain?: string;
+    /** B1 extraction batch ledger linkage (IDs only, never body text). */
+    batchId?: string;
+    ledgerBatchId?: string;
+    ledgerRequestId?: string;
+    extractionBatchId?: string;
     /** 该 outbox 操作所属的抽取任务；重放成功清理时不得把它当作他人 pending 证据。 */
     extractionIds?: string[];
     /** dead/expiry 收口失败时持久化，供重启或后台有界重试。 */

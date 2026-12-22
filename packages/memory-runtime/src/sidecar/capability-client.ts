@@ -707,6 +707,18 @@ export class CapabilityClient {
     return this.post<Record<string, unknown>>('/detail', { ...(isObject(body) ? body : {}), op: 'delete' }, options);
   }
 
+  receiptsQuery(body: unknown): Promise<CapabilityEnvelope<Record<string, unknown>>> {
+    return this.post<Record<string, unknown>>('/receipts/query', body);
+  }
+
+  receiptsPin(body: unknown): Promise<CapabilityEnvelope<Record<string, unknown>>> {
+    return this.post<Record<string, unknown>>('/receipts/pin', body);
+  }
+
+  deletionsQuery(body: unknown): Promise<CapabilityEnvelope<Record<string, unknown>>> {
+    return this.post<Record<string, unknown>>('/deletions/query', body);
+  }
+
   getSync(query?: CapabilityQuery): Promise<CapabilityEnvelope<Record<string, unknown>>> {
     return this.get<Record<string, unknown>>('/sync', query);
   }

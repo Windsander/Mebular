@@ -361,6 +361,13 @@ export interface SidecarIngestApi {
   handleIngest(request: unknown, options: { idempotencyKey?: string | null; signal?: AbortSignal; deadlineAt?: number }): Promise<IngestHttpResult>;
   getExtraction(id: string): Promise<IngestExtractionView | null>;
   completeExtraction(id: string, candidates: unknown): Promise<IngestExtractionResult>;
+  getBatch?(
+    batchId: string,
+    options?: { since?: number | null; requestIds?: string[]; clientItemIds?: string[] },
+  ): Promise<{ status: 200 | 404; data: Record<string, unknown>; warnings: string[]; degraded: boolean }>;
+  proxyReceiptsQuery?(body: unknown): Promise<{ status: number; data: unknown; warnings: string[]; degraded: boolean }>;
+  proxyReceiptsPin?(body: unknown): Promise<{ status: number; data: unknown; warnings: string[]; degraded: boolean }>;
+  proxyDeletionsQuery?(body: unknown): Promise<{ status: number; data: unknown; warnings: string[]; degraded: boolean }>;
 }
 
 export interface SidecarNamespacesApi {
@@ -1859,6 +1866,105 @@ export class SidecarServer {
           result.queued ? 202 : 200,
           this.envelope(requestId, result, result.warnings, result.degraded),
         );
+        return;
+      }
+
+      if (relative.startsWith('batches/')) {
+        if (!isGet) {
+          req.resume();
+          this.sendError(res, 405, requestId, 'method_not_allowed', 'batches 仅接受 GET');
+          return;
+        }
+        if (!this.ingest?.getBatch) {
+          req.resume();
+          this.sendError(res, 501, requestId, 'not_implemented', 'batches 尚未启用');
+          return;
+        }
+        let batchId: string;
+        try {
+          batchId = decodeURIComponent(relative.slice('batches/'.length));
+        } catch {
+          req.resume();
+          this.sendError(res, 400, requestId, 'invalid_request', 'batchId 非法');
+          return;
+        }
+        if (batchId.length === 0 || batchId.includes('/')) {
+          req.resume();
+          this.sendError(res, 404, requestId, 'not_found', '未知抽取批次');
+          return;
+        }
+        const sinceRaw = url.searchParams.get('since');
+        const since = sinceRaw !== null && /^\d+$/u.test(sinceRaw) ? Number(sinceRaw) : null;
+        const collect = (name: string): string[] => url.searchParams.getAll(name)
+          .flatMap((value) => value.split(','))
+          .map((value) => value.trim())
+          .filter((value) => value.length > 0);
+        const requestIds = [...new Set([...collect('requestIds'), ...collect('requestId'), ...collect('requestH'), ...collect('requestFb')])];
+        const clientItemIds = [...new Set(collect('clientItemIds'))];
+        const result = await this.ingest.getBatch(batchId, { since, requestIds, clientItemIds });
+        if (result.status === 404) {
+          this.sendError(
+            res,
+            404,
+            requestId,
+            'not_found',
+            '抽取批次不存在（joint non-receipt proof）',
+            result.data,
+          );
+          return;
+        }
+        this.send(res, 200, this.envelope(requestId, result.data, result.warnings, result.degraded));
+        return;
+      }
+
+      if (relative === 'receipts/query') {
+        if (!isPost) {
+          req.resume();
+          this.sendError(res, 405, requestId, 'method_not_allowed', 'receipts/query 仅接受 POST');
+          return;
+        }
+        if (!this.ingest?.proxyReceiptsQuery) {
+          req.resume();
+          this.sendError(res, 501, requestId, 'not_implemented', 'receipts/query 尚未启用');
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this.ingest.proxyReceiptsQuery(body);
+        this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
+        return;
+      }
+
+      if (relative === 'receipts/pin') {
+        if (!isPost) {
+          req.resume();
+          this.sendError(res, 405, requestId, 'method_not_allowed', 'receipts/pin 仅接受 POST');
+          return;
+        }
+        if (!this.ingest?.proxyReceiptsPin) {
+          req.resume();
+          this.sendError(res, 501, requestId, 'not_implemented', 'receipts/pin 尚未启用');
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this.ingest.proxyReceiptsPin(body);
+        this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
+        return;
+      }
+
+      if (relative === 'deletions/query') {
+        if (!isPost) {
+          req.resume();
+          this.sendError(res, 405, requestId, 'method_not_allowed', 'deletions/query 仅接受 POST');
+          return;
+        }
+        if (!this.ingest?.proxyDeletionsQuery) {
+          req.resume();
+          this.sendError(res, 501, requestId, 'not_implemented', 'deletions/query 尚未启用');
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this.ingest.proxyDeletionsQuery(body);
+        this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
         return;
       }
 

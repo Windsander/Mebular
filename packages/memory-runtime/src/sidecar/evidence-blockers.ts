@@ -15,6 +15,7 @@ import {
 import {
   b1ValueTextHasBlockedStructure,
   markB1ValueOverlay,
+  tokenIsGerundClosedVerb,
   tokenIsInflectedClosedVerb,
   tokenizeB1Capped,
   type B1Token,
@@ -67,6 +68,9 @@ function tokenOffset(clause: B1ClauseView, token: B1Token): number {
 export function b1HasUnsupportedToken(token: B1Token): boolean {
   if (token.isValue || token.kind === 'word' || token.kind === 'cjk' || token.kind === 'punct') return false;
   const stripped = token.raw.replace(/[\p{Cf}\uFE0F]/gu, '');
+  if (token.kind === 'symbol' && stripped.length === 0) {
+    return token.raw.replace(/[\uFEFF\u200B\u2060]/gu, '').length > 0;
+  }
   return stripped.length > 0;
 }
 export function sentenceHasB1UnsupportedContent(sentence: B1SentenceView): boolean {
@@ -213,7 +217,8 @@ export function sentenceHasB1ReportVerb(sentence: B1SentenceView): boolean {
 }
 export function sentenceHasB1PerceptionCue(sentence: B1SentenceView): boolean {
   return sentence.clauses.some((clause) => clause.tokens.some((token) =>
-    token.kind === 'word' && !token.isValue && b1TokenInCategory(token, 'enPerception')));
+    token.kind === 'word' && !token.isValue
+    && (b1TokenInCategory(token, 'enPerception') || tokenIsInflectedClosedVerb(token.norm, 'enPerception'))));
 }
 export function b1SentenceHasFirstPersonMarker(sentence: B1SentenceView): boolean {
   for (const clause of sentence.clauses) {
@@ -337,7 +342,8 @@ function clauseHasB1ZhFirstPersonThirdParty(clause: B1ClauseView): boolean {
 }
 
 function isB1ContentWord(token: B1Token): boolean {
-  return token.kind === 'word' && !token.isValue && !b1GrammarIsClosedWord(token.norm);
+  return token.kind === 'word' && !token.isValue && !b1GrammarIsClosedWord(token.norm)
+    && !tokenIsInflectedClosedVerb(token.norm) && !tokenIsGerundClosedVerb(token.norm);
 }
 function clauseHasB1EmbeddedHedgeThirdParty(tokens: readonly B1Token[], profile: B1EvidenceProfile): boolean {
   const valueIndex = tokens.findIndex((token) => token.isValue);
@@ -508,11 +514,21 @@ export function collectStructuralBlockerHits(
 }
 
 export function textHasB1ExternalSourceFrame(text: string): boolean {
-  const tokens = tokenizeB1Capped(text).tokens.filter((token) => token.kind === 'word');
+  const tokens = tokenizeB1Capped(text).tokens;
   for (let index = 0; index < tokens.length; index += 1) {
-    if (!isB1GrammarToken('enExternalSources', tokens[index]!.norm)) continue;
-    for (let next = index + 1; next < Math.min(tokens.length, index + 4); next += 1) {
-      if (isB1GrammarToken('enReportVerbs', tokens[next]!.norm)) return true;
+    const token = tokens[index]!;
+    if (token.kind !== 'word' || b1GrammarIsClosedWord(token.norm) || /^\p{Lu}/u.test(token.raw)) continue;
+    let seenWords = 0;
+    for (let next = index + 1; next < tokens.length && seenWords < 3; next += 1) {
+      const nextToken = tokens[next]!;
+      if (nextToken.kind === 'punct') {
+        if (/[.!?。！？,;:，；：]/u.test(nextToken.raw)) break;
+        continue;
+      }
+      if (nextToken.kind !== 'word') continue;
+      seenWords += 1;
+      if (isB1GrammarToken('enReportVerbs', nextToken.norm)
+        || tokenIsInflectedClosedVerb(nextToken.norm)) return true;
     }
   }
   return false;

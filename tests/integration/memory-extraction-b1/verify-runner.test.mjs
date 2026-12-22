@@ -131,13 +131,17 @@ describe('PR-1 verify runner and development-manifest', () => {
     ))).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'plugin-release-gate-false')).toBe(true);
     expect(manifest.stages).toEqual(['PR-1', 'PR-2', 'PR-3']);
-    expect(manifest.pr3?.grammarVersion).toBe('b1-evidence-grammar-v3');
+    expect(manifest.pr3?.grammarVersion).toBe('b1-evidence-grammar-v4');
     expect(manifest.checks.some((check) => check.name === 'pr3-evidence-engine'
-      && check.grammarHash === 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330'
-      && check.grammarEntries === 211 && check.grammarBytes === 3109 && check.grammarRules === 5
+      && check.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
+      && check.grammarEntries === 220 && check.grammarBytes === 3122 && check.grammarRules === 5
       && check.rolePolicyPastedRejected === true && check.rolePolicySkillBinding === true
       && check.rolePolicyDirectAuthorized === true && check.rolePolicyStructuralValueRejected === true
-      && check.fenceIsolation === true && check.summaryOnlyRejected === true)).toBe(true);
+      && check.rolePolicyPunctuationRejected === true && check.rolePolicySplitClosedRejected === true
+      && check.rolePolicyChineseConjunctionRejected === true
+      && check.fenceIsolation === true && check.crlfFenceIsolation === true
+      && check.contextInputCap === true
+      && check.summaryOnlyRejected === true && check.summaryBlockerCapPreserved === true)).toBe(true);
     expect(manifest.pr2?.gateDormantByDefault).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);

@@ -79,18 +79,18 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     expect(rules.length).toBeLessThanOrEqual(16);
     const version = /const B1_EVIDENCE_GRAMMAR_VERSION = '([^']+)'/u.exec(GRAMMAR_SOURCE)?.[1];
     const hash = /const B1_EVIDENCE_GRAMMAR_HASH = '([0-9a-f]{64})'/u.exec(GRAMMAR_SOURCE)?.[1];
-    const pinnedHash = 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330';
-    expect(version).toBe('b1-evidence-grammar-v3');
+    const pinnedHash = '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5';
+    expect(version).toBe('b1-evidence-grammar-v4');
     expect(hash).toBe(pinnedHash);
-    expect(entries).toBe(211);
-    expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBe(3109);
+    expect(entries).toBe(220);
+    expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBe(3122);
     expect(rules).toHaveLength(5);
     expect(hash).toBe(createHash('sha256').update(`${version}\n${canonicalGrammar}`, 'utf8').digest('hex'));
     expect(b1GrammarMeta()).toEqual({
-      version: 'b1-evidence-grammar-v3',
+      version: 'b1-evidence-grammar-v4',
       hash: pinnedHash,
-      entries: 211,
-      bytes: 3109,
+      entries: 220,
+      bytes: 3122,
       rules: 5,
     });
     expect(Object.isFrozen(b1GrammarMeta())).toBe(true);
@@ -117,10 +117,10 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     expect(Object.keys(rawObj).sort()).toEqual([
       'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enAuxDo', 'enConditional', 'enConj', 'enCopula', 'enDet',
       'enDirectiveFrame', 'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb',
-      'enExternalPhrases', 'enExternalSources', 'enFirstPerson', 'enGerund', 'enHedge', 'enHistory',
+      'enExternalPhrases', 'enFirstPerson', 'enHedge', 'enHistory',
       'enModal', 'enNeg', 'enPerception', 'enPronOther', 'enReason', 'enReportVerbs', 'schemaEn', 'schemaZh',
       'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs', 'zhAttributionMarkers', 'zhAttributionPreps',
-      'zhConditional', 'zhFirstPerson', 'zhHedge', 'zhHistory', 'zhModal', 'zhNeg', 'zhPerception',
+      'zhConditional', 'zhConj', 'zhFirstPerson', 'zhHedge', 'zhHistory', 'zhModal', 'zhNeg', 'zhPerception',
       'zhQuestion', 'zhReason',
     ].sort());
     expect(Object.keys(rawObj).some((key) => /(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)/iu.test(key))).toBe(false);
@@ -128,9 +128,25 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     const metaBlock = /const categoryMeta:[^=]+= Object\.freeze\(\{([\s\S]*?)\n\}\);/u.exec(GRAMMAR_SOURCE)?.[1] ?? '';
     const metaKeys = [...metaBlock.matchAll(/\n {2}(\w+): \{/gu)].map((match) => match[1]!);
     expect(metaKeys.sort()).toEqual(Object.keys(rawObj).sort());
-    const roles = [...metaBlock.matchAll(/role: '([A-Z_]+)'/gu)].map((match) => match[1]!);
+    const roles = [...metaBlock.matchAll(/role: '([A-Z0-9_]+)'/gu)].map((match) => match[1]!);
     const allowedRoles = new Set(['PRON1', 'PRON_OTHER', 'DET', 'AUX', 'NEG', 'PREP', 'CONJ', 'REL', 'DIRECTIVE', 'ATTR_OP', 'STANCE_OP', 'TIME_HIST', 'HEDGE', 'SCHEMA_HEAD', 'CONTENT', 'SYMBOL']);
+    expect(roles).toHaveLength(metaKeys.length);
     expect(roles.every((role) => allowedRoles.has(role))).toBe(true);
+    const langs = [...metaBlock.matchAll(/lang: '([^']+)'/gu)].map((match) => match[1]!);
+    const allowedLangs = new Set(['en', 'zh', 'und']);
+    expect(langs).toHaveLength(metaKeys.length);
+    expect(langs.every((lang) => allowedLangs.has(lang))).toBe(true);
+    expect(GRAMMAR_SOURCE).toMatch(/allowedRoles\.includes\(meta\.role\)/u);
+    expect(GRAMMAR_SOURCE).toMatch(/allowedLangs\.includes\(meta\.lang\)/u);
+    expect(GRAMMAR_SOURCE).toContain('Object.freeze(meta)');
+    expect(() => compileEvidenceModules({
+      file: 'evidence-grammar.ts',
+      source: GRAMMAR_SOURCE.replace("lang: 'en'", "lang: 'xx'"),
+    })).toThrow(/invalid category metadata/u);
+    expect(() => compileEvidenceModules({
+      file: 'evidence-grammar.ts',
+      source: GRAMMAR_SOURCE.replace("role: 'PRON1'", "role: 'BAD'"),
+    })).toThrow(/invalid category metadata/u);
 
     const ruleIds = rules.map((rule) => String(rule.id));
     expect(ruleIds).toEqual([
@@ -215,8 +231,8 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
     expect(decisionSource).toContain("if (decision.outcome !== 'undecided' || decision.blockers.length > 0) return 'none';");
     expect(parseB1Stage2Output({ output: 'observation_only', confidence: 1 })).toBe('abstain');
     const decision: B1EvidenceDecision = classifyB1Evidence('I use VS Code', 'VS Code');
-    expect(decision.grammarVersion).toBe('b1-evidence-grammar-v3');
-    expect(decision.grammarHash).toBe('d20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330');
+    expect(decision.grammarVersion).toBe('b1-evidence-grammar-v4');
+    expect(decision.grammarHash).toBe('0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5');
     expect(decision.outcome).toBe('direct');
     expect(routeUndecided(decision)).toBe('none');
   });
@@ -242,7 +258,8 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
       b1SentenceHasFirstPersonMarker: ['i', 'we', 'me', 'us'],
       ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
       hasB1NegationCue: ["n't"],
-      tokenIsInflectedClosedVerb: ['s', 'es', 'ed'],
+      tokenIsInflectedClosedVerb: ['s', 'es', 'ed', 'd', 'e'],
+      tokenIsGerundClosedVerb: ['ing', 'e'],
     };
     const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
     const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;

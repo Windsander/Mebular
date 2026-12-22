@@ -37,6 +37,17 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
+  it('fails closed on oversized context chunk in O(1) without scanning or OOM', () => {
+    const hugeChunk = '```\n' + 'x'.repeat(2_000_000);
+    const started = Date.now();
+    const decision = classifyB1Evidence('I use VS Code', 'VS Code', {
+      chunk: { text: hugeChunk }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: 14 },
+    });
+    expect(decision).toMatchObject({ outcome: 'undecided', reason: 'SCOPE_OR_TOKEN_CAP', blockers: [] });
+    expect(decision.scope).toMatchObject({ truncated: true, capped: true });
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it('keeps heap plateau in a low-heap child process (64MB old space, no cache/state)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mebular-b1-evidence-perf-'));
     tempDirs.push(dir);
@@ -107,9 +118,18 @@ if (hugeDecision.outcome !== 'undecided' || hugeDecision.reason !== 'SCOPE_OR_TO
   || !hugeDecision.scope.capped || hugeDecision.scope.end !== hugeText.length) {
   throw new Error('huge input budget failed');
 }
+const hugeChunk = 'x'.repeat(500000);
+const hugeContext = ev.classifyB1Evidence('I use VS Code', 'VS Code', {
+  chunk: { text: hugeChunk }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: 14 },
+});
+if (hugeContext.outcome !== 'undecided' || hugeContext.reason !== 'SCOPE_OR_TOKEN_CAP'
+  || !hugeContext.scope.capped || !hugeContext.scope.truncated) {
+  throw new Error('huge context budget failed');
+}
 process.stdout.write(JSON.stringify({
   base, after1, after2, delta: after2 - after1,
   hugeReason: hugeDecision.reason, hugeCapped: hugeDecision.scope.capped,
+  hugeContextReason: hugeContext.reason, hugeContextCapped: hugeContext.scope.capped,
 }));
 `;
     writeFileSync(scriptPath, script, 'utf8');
@@ -122,10 +142,13 @@ process.stdout.write(JSON.stringify({
     const metrics = JSON.parse(result.stdout) as {
       base: number; after1: number; after2: number; delta: number;
       hugeReason: string; hugeCapped: boolean;
+      hugeContextReason: string; hugeContextCapped: boolean;
     };
     expect(metrics.after2).toBeLessThan(48 * 1024 * 1024);
     expect(Math.abs(metrics.delta)).toBeLessThan(8 * 1024 * 1024);
     expect(metrics.hugeReason).toBe('SCOPE_OR_TOKEN_CAP');
     expect(metrics.hugeCapped).toBe(true);
+    expect(metrics.hugeContextReason).toBe('SCOPE_OR_TOKEN_CAP');
+    expect(metrics.hugeContextCapped).toBe(true);
   });
 });

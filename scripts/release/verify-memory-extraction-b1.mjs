@@ -502,9 +502,9 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   });
   const grammarMeta = sidecarGrammar.b1GrammarMeta();
   const grammarView = sidecarGrammar.B1_EVIDENCE_GRAMMAR_V1;
-  assert(grammarMeta.version === 'b1-evidence-grammar-v3'
-    && grammarMeta.hash === 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330'
-    && grammarMeta.entries === 211 && grammarMeta.bytes === 3109 && grammarMeta.rules === 5,
+  assert(grammarMeta.version === 'b1-evidence-grammar-v4'
+    && grammarMeta.hash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
+    && grammarMeta.entries === 220 && grammarMeta.bytes === 3122 && grammarMeta.rules === 5,
   'PR-3 pinned grammar budget/hash');
   assert(Object.isFrozen(grammarView) && Object.isFrozen(grammarMeta)
     && !Object.values(grammarView).some((value) => value instanceof Set)
@@ -523,7 +523,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(pr3NotDirect.outcome === 'not_direct' && pr3NotDirect.blockers.length > 0, 'PR-3 hard blocker decision');
   assert(pr3Undecided.outcome === 'undecided' && pr3Undecided.reason === 'NO_POSITIVE_SUPPORT'
     && pr3Undecided.blockers.length === 0, 'PR-3 undecided decision');
-  assert(pr3Direct.grammarVersion === 'b1-evidence-grammar-v3' && /^[0-9a-f]{64}$/u.test(pr3Direct.grammarHash), 'PR-3 grammar version/hash');
+  assert(pr3Direct.grammarVersion === 'b1-evidence-grammar-v4' && /^[0-9a-f]{64}$/u.test(pr3Direct.grammarHash), 'PR-3 grammar version/hash');
   assert(sidecarEvidence.classifyB1Directness('I use VS Code', 'VS Code').trusted === true, 'PR-3 legacy direct compat');
   assert(sidecarEvidence.classifyB1Directness('VS Code is fast', 'VS Code').ruleId === 'missing_direct_support', 'PR-3 legacy undecided fail-closed');
   assert(sidecarEvidence.routeUndecided(pr3Undecided) === 'stage2_eligible'
@@ -582,6 +582,68 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     entity: 'user', preferenceType: 'editor', value: 'VS Code',
   }, 'summary');
   assert(!pr3SummaryEval.ok && !('confirmation' in pr3SummaryEval), 'PR-3 summary-only evidence rejected');
+  const pr3PunctValue = 'VS Code — the team picked Vim';
+  const pr3PunctText = `I use ${pr3PunctValue}`;
+  const pr3PunctDecision = sidecarEvidence.classifyB1Evidence(pr3PunctText, pr3PunctValue);
+  const pr3PunctPref = evaluateEvidence('preference', makingChunk(pr3PunctText, 'm_pr3_punct'), pr3PunctText, {
+    entity: 'user', preferenceType: 'editor', value: pr3PunctValue,
+  });
+  assert(pr3PunctDecision.outcome !== 'direct'
+    && pr3PunctDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.classifyB1Directness(pr3PunctText, pr3PunctValue).trusted === false
+    && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3PunctValue }, pr3PunctText) === false
+    && !pr3PunctPref.ok && !('confirmation' in pr3PunctPref),
+  'PR-3 punctuation-separated value tail rejected');
+  const pr3SplitValue = 'VS Code a\u200dnd John recommen\u200ds Vim';
+  const pr3SplitText = `I use ${pr3SplitValue}`;
+  const pr3SplitDecision = sidecarEvidence.classifyB1Evidence(pr3SplitText, pr3SplitValue);
+  const pr3SplitFact = evaluateEvidence('fact', makingChunk(pr3SplitText, 'm_pr3_split'), pr3SplitText, {
+    subject: 'user', predicate: 'editor', object: pr3SplitValue,
+  });
+  assert(pr3SplitDecision.outcome !== 'direct'
+    && pr3SplitDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && !pr3SplitFact.ok && !('confirmation' in pr3SplitFact),
+  'PR-3 split closed word value tail rejected');
+  const pr3ZhValue = 'VS Code 但是张三认为 Vim 更好';
+  const pr3ZhText = `我使用 ${pr3ZhValue}`;
+  const pr3ZhDecision = sidecarEvidence.classifyB1Evidence(pr3ZhText, pr3ZhValue);
+  const pr3ZhPref = evaluateEvidence('preference', makingChunk(pr3ZhText, 'm_pr3_zh'), pr3ZhText, {
+    entity: 'user', preferenceType: 'editor', value: pr3ZhValue,
+  });
+  const pr3ZhSkill = evaluateEvidence('skill', makingChunk(`请记住以后使用 ${pr3ZhValue} 编辑`, 'm_pr3_zh_skill'),
+    `请记住以后使用 ${pr3ZhValue} 编辑`, {
+      name: 'vim', description: 'use vim', category: 'editor',
+    });
+  assert(pr3ZhDecision.outcome !== 'direct'
+    && pr3ZhDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.classifyB1Directness(pr3ZhText, pr3ZhValue).trusted === false
+    && !pr3ZhPref.ok && !('confirmation' in pr3ZhPref)
+    && !pr3ZhSkill.ok && !('confirmation' in pr3ZhSkill),
+  'PR-3 Chinese conjunction/cognition value tail rejected');
+  const pr3CrlfChunk = '```\r\nHe said I use Emacs\r\n```\r\nMy editor is VS Code';
+  const pr3CrlfQuote = 'My editor is VS Code';
+  const pr3CrlfStart = pr3CrlfChunk.indexOf(pr3CrlfQuote);
+  const pr3CrlfDecision = sidecarEvidence.classifyB1Evidence(pr3CrlfQuote, 'VS Code', {
+    chunk: { text: pr3CrlfChunk },
+    quoteKind: 'quote',
+    meta: { spanStart: pr3CrlfStart, spanEnd: pr3CrlfStart + pr3CrlfQuote.length },
+  });
+  assert(pr3CrlfDecision.outcome === 'direct' && pr3CrlfDecision.ruleId === 'b1-auth-v1:S2_SELF_POSSESSIVE',
+    'PR-3 CRLF line fence isolation parity');
+  const pr3HugeContext = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code', {
+    chunk: { text: '```\n' + 'x'.repeat(100000) },
+    quoteKind: 'quote',
+    meta: { spanStart: 0, spanEnd: 14 },
+  });
+  assert(pr3HugeContext.outcome === 'undecided' && pr3HugeContext.reason === 'SCOPE_OR_TOKEN_CAP'
+    && pr3HugeContext.scope.capped && pr3HugeContext.scope.truncated && pr3HugeContext.blockers.length === 0,
+  'PR-3 oversized context capped before scan');
+  const pr3SummaryCap = sidecarEvidence.classifyB1Evidence('John recommended it. '.repeat(40), 'VS Code', { quoteKind: 'summary' });
+  assert(pr3SummaryCap.outcome === 'not_direct' && pr3SummaryCap.blockers.length === 32
+    && pr3SummaryCap.blockers.some((blocker) => blocker.code === 'SUMMARY_ONLY')
+    && pr3SummaryCap.blockers.some((blocker) => blocker.code === 'BLOCKER_CAP')
+    && pr3SummaryCap.scope.capped === true,
+  'PR-3 summary blocker cap preservation');
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: pr3Direct.grammarVersion,
@@ -599,8 +661,14 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     rolePolicyPastedRejected: true,
     rolePolicySkillBinding: true,
     rolePolicyStructuralValueRejected: true,
+    rolePolicyPunctuationRejected: true,
+    rolePolicySplitClosedRejected: true,
+    rolePolicyChineseConjunctionRejected: true,
     fenceIsolation: true,
+    crlfFenceIsolation: true,
+    contextInputCap: true,
     summaryOnlyRejected: true,
+    summaryBlockerCapPreserved: true,
   });
 
   const attestationBody = sidecarAttestation.buildWriteAttestationBody({
@@ -838,10 +906,10 @@ async function main() {
       pr3: {
         scope: ['evidence-engine', 'evidence-grammar', 'evidence-tokenizer', 'evidence-structure', 'evidence-blockers', 'evidence-rules', 'evidence-decision', 'stage2-types'],
         moduleFiles: 8,
-        grammarVersion: 'b1-evidence-grammar-v3',
-        grammarHashPinned: 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330',
-        grammarEntriesPinned: 211,
-        grammarBytesPinned: 3109,
+        grammarVersion: 'b1-evidence-grammar-v4',
+        grammarHashPinned: '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5',
+        grammarEntriesPinned: 220,
+        grammarBytesPinned: 3122,
         grammarRulesPinned: 5,
         grammarBudgetEntriesMax: 220,
         grammarBudgetBytesMax: 8192,

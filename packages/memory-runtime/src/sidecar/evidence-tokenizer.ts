@@ -41,7 +41,9 @@ export function consumeB1LatinAtom(text: string, start: number): number {
     if (cp === undefined) break;
     const ch = String.fromCodePoint(cp);
     if (/[\p{Script=Latin}\p{M}0-9\p{Nd}_'’+\-#]/u.test(ch)) { index += ch.length; continue; }
-    if (ch === '.' && index + 1 < text.length && /[\p{Script=Latin}0-9\p{Nd}]/u.test(String.fromCodePoint(text.codePointAt(index + 1) ?? 0))) {
+    if (ch === '.' && index + 1 < text.length
+      && /[0-9]/u.test(text[index - 1] ?? '')
+      && /[0-9]/u.test(text[index + 1] ?? '')) {
       index += 1;
       continue;
     }
@@ -76,12 +78,13 @@ export function consumeB1SymbolCluster(text: string, start: number): number {
 }
 
 const B1_VALUE_BLOCKED_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze([
-  'enConj', 'enConditional', 'zhConditional', 'zhReason', 'enReason',
+  'enConj', 'enConditional', 'zhConditional', 'zhReason', 'zhConj', 'enReason',
   'enNeg', 'zhNeg', 'enModal', 'zhModal', 'enPronOther', 'zhAnaphor',
   'enReportVerbs', 'enPerception', 'zhPerception', 'enHedge', 'zhHedge',
   'zhQuestion', 'zhHistory', 'enHistory', 'zhAttributionMarkers', 'zhAttributionPreps',
   'enAssertVerbs', 'zhAssertVerbs', 'zhAssertAux', 'enDirectiveVerb', 'enDirectiveFrame',
-  'enCopula', 'schemaEn', 'schemaZh', 'enFirstPerson', 'zhFirstPerson', 'enGerund',
+  'enCopula', 'schemaEn', 'schemaZh', 'enFirstPerson', 'zhFirstPerson',
+  'enAdverbs', 'enAuxDo',
 ] as const);
 const B1_VALUE_BLOCKED_PHRASE_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze([
   'enHistory', 'enExternalPhrases', 'enDirectivePhrases',
@@ -93,6 +96,14 @@ function nextNonPunctToken(tokens: readonly B1Token[], index: number, endBound: 
   }
   return -1;
 }
+export function foldB1ClosedToken(norm: string): string {
+  return norm
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/gu, '')
+    .replace(/[-'’]/gu, '')
+    .toLowerCase();
+}
 function tokenStartsGrammarPhrase(
   tokens: readonly B1Token[],
   index: number,
@@ -103,52 +114,126 @@ function tokenStartsGrammarPhrase(
   if (parts.length < 2 || index + parts.length > endBound) return false;
   for (let offset = 0; offset < parts.length; offset += 1) {
     const token = tokens[index + offset]!;
-    if (token.kind !== 'word' || token.norm !== parts[offset]) return false;
+    if (token.kind !== 'word' || foldB1ClosedToken(token.norm) !== parts[offset]) return false;
   }
   return true;
 }
-export function tokenIsInflectedClosedVerb(norm: string): boolean {
-  if (norm.length < 3) return false;
+export function tokenIsInflectedClosedVerb(norm: string, category?: B1GrammarCategory): boolean {
+  const folded = foldB1ClosedToken(norm);
+  if (folded.length < 3) return false;
   const stems: string[] = [];
-  if (norm.endsWith('s')) stems.push(norm.slice(0, -1));
-  if (norm.endsWith('es')) stems.push(norm.slice(0, -2));
-  if (norm.endsWith('ed')) {
-    const base = norm.slice(0, -2);
-    stems.push(base);
+  if (folded.endsWith('s')) stems.push(folded.slice(0, -1));
+  if (folded.endsWith('es')) stems.push(folded.slice(0, -2));
+  if (folded.endsWith('ed')) {
+    const base = folded.slice(0, -2);
+    stems.push(base, `${base}e`);
     if (base.length > 2 && base.at(-1) === base.at(-2)) stems.push(base.slice(0, -1));
   }
+  if (folded.endsWith('d')) stems.push(folded.slice(0, -1));
+  const categories: readonly B1GrammarCategory[] = category
+    ? [category]
+    : ['enAssertVerbs', 'enReportVerbs', 'enDirectiveVerb', 'enDirectiveFrame', 'enHedge', 'enPerception', 'enAuxDo'];
   for (const stem of stems) {
-    if (isB1GrammarToken('enAssertVerbs', stem)
-      || isB1GrammarToken('enReportVerbs', stem)
-      || isB1GrammarToken('enDirectiveVerb', stem)
-      || isB1GrammarToken('enDirectiveFrame', stem)) return true;
+    for (const cat of categories) {
+      if (isB1GrammarToken(cat, stem)) return true;
+    }
   }
   return false;
 }
-function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, endBound: number): boolean {
+export function tokenIsGerundClosedVerb(norm: string): boolean {
+  const folded = foldB1ClosedToken(norm);
+  if (!folded.endsWith('ing') || folded.length < 5) return false;
+  const base = folded.slice(0, -3);
+  const stems = [base, `${base}e`];
+  if (base.length > 2 && base.at(-1) === base.at(-2)) stems.push(base.slice(0, -1));
+  for (const stem of stems) {
+    if (isB1GrammarToken('enAssertVerbs', stem)) return true;
+  }
+  return false;
+}
+function tokenIsFormatOnlySymbol(token: B1Token): boolean {
+  if (token.kind !== 'symbol') return false;
+  return token.raw.replace(/[\p{Cf}\uFE0F]/gu, '').length === 0;
+}
+function tokenIsJoinableZeroWidth(token: B1Token): boolean {
+  if (token.kind !== 'symbol') return false;
+  return token.raw.length > 0 && token.raw.replace(/[\uFEFF\u200B\u2060]/gu, '').length === 0;
+}
+function tokenIsValueConnector(tokens: readonly B1Token[], index: number, endBound: number): boolean {
   const token = tokens[index]!;
-  if (token.kind === 'punct') return /[()[\]{}（）【】「」『』"'“”‘’.,;:!?，。；：！？、]/u.test(token.raw);
-  if (token.kind === 'symbol') return false;
-  if (token.kind !== 'word' && token.kind !== 'cjk' && token.kind !== 'other-letter') return false;
+  if (token.kind !== 'punct' || index === 0 || index + 1 >= endBound) return false;
+  if (token.raw !== '-' && token.raw !== "'" && token.raw !== '’' && token.raw !== '.') return false;
+  const prev = tokens[index - 1]!;
+  const next = tokens[index + 1]!;
+  if (prev.end !== token.start || token.end !== next.start) return false;
+  if (prev.kind === 'punct' || next.kind === 'punct') return false;
+  if (token.raw === '.') {
+    return /[0-9]$/u.test(prev.raw) && /^[0-9]/u.test(next.raw);
+  }
+  return true;
+}
+function spanStartsFoldedClosedWord(tokens: readonly B1Token[], index: number, endBound: number): boolean {
+  const startKind = tokens[index]?.kind;
+  if (startKind !== 'word' && startKind !== 'cjk' && startKind !== 'other-letter') return false;
+  let combined = '';
+  let pieces = 0;
+  for (let cursor = index; cursor < endBound && cursor - index <= 10; cursor += 1) {
+    const token = tokens[cursor]!;
+    if (cursor > index && token.start !== tokens[cursor - 1]!.end) break;
+    if (token.kind === 'word' || token.kind === 'cjk' || token.kind === 'other-letter') {
+      const piece = foldB1ClosedToken(token.norm);
+      if (piece) {
+        combined += piece;
+        pieces += 1;
+        if (pieces >= 2 && (b1GrammarIsClosedWord(combined)
+          || tokenIsInflectedClosedVerb(combined) || tokenIsGerundClosedVerb(combined))) return true;
+        if (combined.length > 32) break;
+      }
+      continue;
+    }
+    if (token.kind === 'punct' && tokenIsValueConnector(tokens, cursor, endBound)) continue;
+    if (!tokenIsFormatOnlySymbol(token) && !tokenIsJoinableZeroWidth(token)) break;
+  }
+  return false;
+}
+function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, endBound: number, valueStart = 0): boolean {
+  const token = tokens[index]!;
+  if (token.kind === 'punct') return !tokenIsValueConnector(tokens, index, endBound);
+  if (token.kind === 'symbol') {
+    if (tokenIsJoinableZeroWidth(token)) return false;
+    if (tokenIsFormatOnlySymbol(token)) return true;
+    return /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/u.test(token.raw);
+  }
+  if (token.kind !== 'word' && token.kind !== 'cjk' && token.kind !== 'other-letter') return true;
   const norm = token.norm;
+  const folded = foldB1ClosedToken(norm);
+  if (!folded) return true;
+  if (spanStartsFoldedClosedWord(tokens, index, endBound)) return true;
   if (token.kind === 'word') {
-    if (/'s$/u.test(norm)) return true;
-    if (tokenIsInflectedClosedVerb(norm)) return true;
-    if (isB1GrammarToken('enAttributionPreps', norm)) {
+    if (/['’]s$/u.test(norm) || /n't$/u.test(norm)) return true;
+    if (tokenIsInflectedClosedVerb(folded) || tokenIsGerundClosedVerb(folded)) return true;
+    if (isB1GrammarToken('enDet', folded)) return index !== valueStart;
+    if (isB1GrammarToken('enAttributionPreps', folded)) {
       const nextIndex = nextNonPunctToken(tokens, index, endBound);
       if (nextIndex < 0) return true;
       const next = tokens[nextIndex]!;
-      if (next.kind === 'word' && (isB1GrammarToken('enFirstPerson', next.norm)
-        || isB1GrammarToken('enPronOther', next.norm)
-        || isB1GrammarToken('enDet', next.norm))) return true;
-      if (next.kind === 'word' && !b1GrammarIsClosedWord(next.norm)) return true;
+      const nextFolded = next.kind === 'word' ? foldB1ClosedToken(next.norm) : next.norm;
+      if (next.kind === 'word' && (isB1GrammarToken('enFirstPerson', nextFolded)
+        || isB1GrammarToken('enPronOther', nextFolded)
+        || isB1GrammarToken('enDet', nextFolded))) return true;
+      if (next.kind === 'word' && !b1GrammarIsClosedWord(nextFolded)) return true;
       if (next.kind !== 'word') return true;
       return false;
     }
-    if (isB1GrammarToken('enDirectiveMarkers', norm)) return true;
+    if (isB1GrammarToken('enDirectiveMarkers', folded)) return true;
+    if (isB1GrammarToken('enAuxDo', folded)) {
+      const prev = index > 0 ? tokens[index - 1] : undefined;
+      if (prev?.kind === 'word' && foldB1ClosedToken(prev.norm) === 'to') return false;
+      return true;
+    }
   }
   for (const category of B1_VALUE_BLOCKED_CATEGORIES) {
-    if (isB1GrammarToken(category, norm)) return true;
+    if (isB1GrammarToken(category, folded)) return true;
   }
   for (const category of B1_VALUE_BLOCKED_PHRASE_CATEGORIES) {
     for (const phrase of b1GrammarList(category)) {
@@ -162,7 +247,7 @@ export function b1ValueTextHasBlockedStructure(value: string): boolean {
   const { tokens, capped } = tokenizeB1Capped(value);
   if (capped) return true;
   for (let index = 0; index < tokens.length; index += 1) {
-    if (tokenIsBlockedValueToken(tokens, index, tokens.length)) return true;
+    if (tokenIsBlockedValueToken(tokens, index, tokens.length, 0)) return true;
   }
   return false;
 }
@@ -177,7 +262,7 @@ export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | un
       if (joined === valueCompact) {
         let admissibleEnd = end;
         for (let cursor = start; cursor <= end; cursor += 1) {
-          if (tokenIsBlockedValueToken(tokens, cursor, end + 1)) { admissibleEnd = cursor - 1; break; }
+          if (tokenIsBlockedValueToken(tokens, cursor, end + 1, start)) { admissibleEnd = cursor - 1; break; }
         }
         for (let mark = start; mark <= admissibleEnd; mark += 1) tokens[mark]!.isValue = true;
         start = end;
@@ -249,7 +334,7 @@ export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boo
   while (index < text.length) {
     if (tokens.length >= B1_DIRECTNESS_LIMITS.maxTokens) return { tokens, capped: true };
     const ch = text[index]!;
-    if (/\s/u.test(ch)) { index += 1; continue; }
+    if (/\s/u.test(ch) && ch !== '\uFEFF') { index += 1; continue; }
     const cp = text.codePointAt(index);
     const full = cp === undefined ? ch : String.fromCodePoint(cp);
     const start = index;

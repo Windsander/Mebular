@@ -94,7 +94,7 @@ describe('evidence/datasheet: template × seeded filler positive matrix', () => 
                 ruleId: `b1-auth-v1:${template.support}`,
                 reason: 'DIRECT',
                 blockers: [],
-                grammarVersion: 'b1-evidence-grammar-v3',
+                grammarVersion: 'b1-evidence-grammar-v4',
               },
             });
           expect(decision.supports).toHaveLength(1);

@@ -7,6 +7,7 @@ import {
   classifyB1Directness,
   classifyB1Evidence,
   computeB1SourceChunkId,
+  isUserDirectiveQuote,
   parseB1Stage2Output,
   resolveQuoteContext,
   routeUndecided,
@@ -35,7 +36,7 @@ const NAMES = ['zara', 'milo', 'linh', 'omar', 'atticus', '思远', '浩宇'];
 function assertDecisionShape(decision: B1EvidenceDecision, text: string): void {
   expect(['direct', 'not_direct', 'undecided']).toContain(decision.outcome);
   expect(decision.ruleId.startsWith('b1-auth-v1:')).toBe(true);
-  expect(decision.grammarVersion).toBe('b1-evidence-grammar-v3');
+  expect(decision.grammarVersion).toBe('b1-evidence-grammar-v4');
   expect(decision.grammarHash).toMatch(/^[0-9a-f]{64}$/u);
   expect(decision.scope.start).toBe(0);
   expect(decision.scope.end).toBe(text.length);
@@ -545,3 +546,285 @@ describe('evidence/properties: fence isolation and structural value spans', () =
   });
 });
 
+
+describe('evidence/properties: round-2 structural value/punctuation/folding closure', () => {
+  const PUNCT_SEPARATORS = [
+    '—', '–', '/', '\\', '|', ';', ':', ',', '(', ')', '[', ']', '{', '}', '<', '>',
+    '、', '。', '！', '？', '「', '」', '『', '』', '“', '”', '‘', '’', '…',
+    '@', '&', '%', '=', '+', '*', '~', '^', '_', '·', '•', '※', '§',
+  ];
+  const EN_CONNECTORS = [
+    'since', 'after', 'before', 'until', 'as', 'whereas', 'however', 'whenever',
+    'wherever', 'therefore', 'thus', 'otherwise', 'while', 'although', 'though',
+    'and', 'or', 'but', 'because',
+  ];
+  const ZH_CONJ = ['但是', '但', '不过', '和', '与', '及', '而且', '并且', '以及', '或', '所以', '因此'];
+  const ZH_COGNITION = ['认为', '觉得', '以为', '感觉', '表示', '称', '说'];
+  const VALUE_FORMS: Array<[string, string, 'assertion' | 'skill']> = [
+    ['S1', 'I use VALUE', 'assertion'],
+    ['S2', 'My editor is VALUE', 'assertion'],
+    ['S3', 'The editor I use is VALUE', 'assertion'],
+    ['S6_SELF', 'I think I use VALUE', 'assertion'],
+    ['S1_ZH', '我使用 VALUE', 'assertion'],
+    ['S3_ZH', 'VALUE 是我选的', 'assertion'],
+    ['S4_EN', 'Please use VALUE', 'skill'],
+    ['S4_ZH', '请记住以后使用 VALUE 编辑', 'skill'],
+  ];
+
+  function assertBlockedFullChain(value: string, quote: string, expectedCode = 'VALUE_IN_BLOCKED_CLAUSE'): void {
+    for (const [label, template, profile] of VALUE_FORMS) {
+      const text = template.split('VALUE').join(value);
+      const decision = classifyB1Evidence(text, value, { profile });
+      expect({ label, value, text, outcome: decision.outcome })
+        .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(decision.blockers.some((blocker) => blocker.code === expectedCode)).toBe(true);
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+    }
+    const pref = evaluateRole('preference', quote, quote, value);
+    const fact = evaluateRole('fact', quote, quote, value);
+    expect({ value, pref, fact }).toMatchObject({ pref: { ok: false }, fact: { ok: false } });
+    expect(pref).not.toHaveProperty('confirmation');
+    expect(fact).not.toHaveProperty('confirmation');
+    expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, quote)).toBe(false);
+    expect(candidateValueMatchesQuote('fact', { subject: 'user', object: value }, quote)).toBe(false);
+  }
+
+  it('blocks every punctuation/symbol separator as a value boundary across rules and full role-policy chain', () => {
+    for (const separator of PUNCT_SEPARATORS) {
+      const value = `VS Code ${separator} the team picked Vim`;
+      assertBlockedFullChain(value, `I use ${value}`);
+      const onlySeparator = `VS Code ${separator} team picked Vim`;
+      const onlyDecision = classifyB1Evidence(`I use ${onlySeparator}`, onlySeparator);
+      expect({ separator, outcome: onlyDecision.outcome })
+        .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(onlyDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value: onlySeparator }, `I use ${onlySeparator}`)).toBe(false);
+    }
+    for (const compact of ['VS Code/the/team', 'VS Code|the/team', 'VS Code.the team', 'VS Code:the team']) {
+      const decision = classifyB1Evidence(`I use ${compact}`, compact);
+      expect({ compact, outcome: decision.outcome }).toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value: compact }, `I use ${compact}`)).toBe(false);
+    }
+  });
+
+  it('blocks closed English connectors/subordinators after closed-class predicates with filler names', () => {
+    for (const connector of EN_CONNECTORS) {
+      for (const name of NAMES.slice(0, 4)) {
+        const other = `quark-${name.length}`;
+        const value = `VS Code ${connector} ${name} chose ${other}`;
+        const decision = classifyB1Evidence(`My editor is ${value}`, value);
+        expect({ connector, name, outcome: decision.outcome }).toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+        expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+        expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
+        expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `I use ${value}`)).toBe(false);
+      }
+      const value = `VS Code ${connector} Zara chose Vim`;
+      const pref = evaluateRole('preference', `I use ${value}`, `I use ${value}`, value);
+      const fact = evaluateRole('fact', `I use ${value}`, `I use ${value}`, value);
+      expect({ connector, pref, fact }).toMatchObject({ pref: { ok: false }, fact: { ok: false } });
+    }
+  });
+
+  it('blocks Chinese closed conjunctions and cognition/attribution verbs in value tails', () => {
+    for (const conj of ZH_CONJ) {
+      const conjOnly = `VS Code ${conj}张三 Vim`;
+      const conjDecision = classifyB1Evidence(`我使用 ${conjOnly}`, conjOnly);
+      expect({ conj, outcome: conjDecision.outcome }).toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(conjDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value: conjOnly }, `我使用 ${conjOnly}`)).toBe(false);
+    }
+    for (const cog of ZH_COGNITION) {
+      const cogOnly = `VS Code 张三${cog} Vim 更好`;
+      const cogDecision = classifyB1Evidence(`我使用 ${cogOnly}`, cogOnly);
+      expect({ cog, outcome: cogDecision.outcome }).toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(cogDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value: cogOnly }, `我使用 ${cogOnly}`)).toBe(false);
+    }
+    for (const conj of ZH_CONJ) {
+      for (const cog of ZH_COGNITION) {
+        for (const name of ['张三', '思远']) {
+          const value = `VS Code ${conj}${name}${cog} Vim 更好`;
+          const decision = classifyB1Evidence(`我使用 ${value}`, value);
+          expect({ conj, cog, name, outcome: decision.outcome })
+            .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+          expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+          expect(classifyB1Directness(`我使用 ${value}`, value).trusted).toBe(false);
+        }
+      }
+      const value = `VS Code ${conj}张三认为 Vim 更好`;
+      const pref = evaluateRole('preference', `我使用 ${value}`, `我使用 ${value}`, value);
+      const fact = evaluateRole('fact', `我使用 ${value}`, `我使用 ${value}`, value);
+      const skill = evaluateRole('skill', `请记住以后使用 ${value} 编辑`, `请记住以后使用 ${value} 编辑`, value);
+      expect({ conj, pref, fact, skill }).toMatchObject({ pref: { ok: false }, fact: { ok: false }, skill: { ok: false } });
+      expect(pref).not.toHaveProperty('confirmation');
+      expect(fact).not.toHaveProperty('confirmation');
+      expect(skill).not.toHaveProperty('confirmation');
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `我使用 ${value}`)).toBe(false);
+    }
+  });
+
+  it('blocks Cf/ZWJ/combining/hyphen splits of closed words while preserving legal symbol/accented values', () => {
+    const cfVariants = ['\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF'];
+    const splits: Array<[string, string]> = [
+      ['and', 'a{cf}nd'], ['because', 'becau{cf}se'], ['recommends', 'recommend{cf}s'],
+      ['recommended', 'recommend{cf}ed'], ['recommend', 'recommen{cf}d'], ['since', 'sin{cf}ce'],
+    ];
+    for (const cf of cfVariants) {
+      for (const [label, pattern] of splits) {
+        const split = pattern.replace('{cf}', cf);
+        const value = label === 'and' || label === 'because' || label === 'since'
+          ? `VS Code ${split} John chose Vim`
+          : `VS Code John ${split} Vim`;
+        const decision = classifyB1Evidence(`I use ${value}`, value);
+        expect({ cf: cf.codePointAt(0)?.toString(16), label, outcome: decision.outcome })
+          .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+        expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+        expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
+        expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `I use ${value}`)).toBe(false);
+      }
+    }
+    for (const split of ['be-cause', 'a-nd', 'recommen-ds', 'recommend\u0301s', 'preferred\u0301', 'becau\u0301se']) {
+      const value = split.includes('recommend') || split.includes('prefer')
+        ? `VS Code John ${split} Vim`
+        : `VS Code ${split} John chose Vim`;
+      const decision = classifyB1Evidence(`My editor is ${value}`, value);
+      expect({ split, outcome: decision.outcome }).toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(candidateValueMatchesQuote('fact', { subject: 'user', object: value }, `My editor is ${value}`)).toBe(false);
+    }
+    for (const value of [
+      'VS Code', 'Visual Studio Code', 'Microsoft To Do', 'Café', 'Café-2037', 'John张三',
+      'Ｖｉｍ', '😀', '🧑‍💻', '🇫🇷', '👍🏽', 'li-wei-42', 'ＡＢＣ-１２', 'The New York Times',
+      '1.5', 'Café-1.5', 'C++', 'C#', 'gpt-4o',
+    ]) {
+      for (const text of [`I use ${value}`, `My editor is ${value}`, `The editor I use is ${value}`, `I think I use ${value}`]) {
+        expect({ value, text, outcome: classifyB1Evidence(text, value).outcome }).toMatchObject({ outcome: 'direct' });
+      }
+      expect(evaluateRole('preference', `I use ${value}`, `I use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `My editor is ${value}`, `My editor is ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const atom of ['Vim', 'Café-2037', '😀', '🧑‍💻', '🇫🇷', '→', '€', 'li-wei-42', 'ＡＢＣ-１２']) {
+      expect(evaluateRole('skill', `Please use ${atom}`, `Please use ${atom}`, atom))
+        .toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    expect(evaluateRole('skill', 'Please use Visual Studio Code', 'Please use Visual Studio Code', 'Visual Studio Code').ok)
+      .toBe(false);
+    expect(isUserDirectiveQuote('Please use Visual Studio Code', 'Visual Studio Code')).toBe(false);
+  });
+
+  it('blocks middle-value determiners and structural roles while preserving leading determiner values', () => {
+    for (const tail of [
+      'VS Code the team picked Vim', 'VS Code this team picked Vim', 'VS Code that team chose Vim',
+      'VS Code these people chose Vim', 'VS Code those people chose Vim', 'VS Code them',
+      'VS Code their team chose Vim', 'VS Code his team chose Vim', 'VS Code do that',
+    ]) {
+      assertBlockedFullChain(tail, `I use ${tail}`);
+    }
+    const leading = 'The New York Times';
+    expect(classifyB1Evidence(`I use ${leading}`, leading)).toMatchObject({ outcome: 'direct' });
+    expect(classifyB1Evidence(`My editor is ${leading}`, leading)).toMatchObject({ outcome: 'direct' });
+  });
+});
+
+describe('evidence/properties: CRLF fences, bounded context and summary/cap preservation', () => {
+  it('keeps LF and CRLF line-fence isolation parity for closed/open/indented/inline/attribution cases', () => {
+    const quote = 'My editor is VS Code';
+    for (const eol of ['\n', '\r\n']) {
+      const closedBefore = `\`\`\`${eol}He said I use Emacs${eol}\`\`\`${eol}${quote}`;
+      const beforeStart = closedBefore.indexOf(quote);
+      expect(classifyB1Evidence(quote, 'VS Code', {
+        chunk: { text: closedBefore }, quoteKind: 'quote', meta: { spanStart: beforeStart, spanEnd: closedBefore.length },
+      })).toMatchObject({ outcome: 'direct', ruleId: 'b1-auth-v1:S2_SELF_POSSESSIVE' });
+      expect(resolveQuoteContext({
+        quote, quoteKind: 'quote', chunk: { text: closedBefore }, meta: { spanStart: beforeStart, spanEnd: closedBefore.length },
+      })).toContain(quote);
+
+      const closedAfter = `${quote}${eol}\`\`\`${eol}He said I use Emacs${eol}\`\`\`${eol}`;
+      expect(classifyB1Evidence(quote, 'VS Code', {
+        chunk: { text: closedAfter }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: quote.length },
+      })).toMatchObject({ outcome: 'direct', ruleId: 'b1-auth-v1:S2_SELF_POSSESSIVE' });
+
+      const indentedClosed = `  \`\`\`  ${eol}He said I use Emacs${eol}  \`\`\`   ${eol}${quote}`;
+      const indentStart = indentedClosed.indexOf(quote);
+      expect(classifyB1Evidence(quote, 'VS Code', {
+        chunk: { text: indentedClosed }, quoteKind: 'quote', meta: { spanStart: indentStart, spanEnd: indentedClosed.length },
+      })).toMatchObject({ outcome: 'direct' });
+
+      const insideClosed = `\`\`\`${eol}${quote}${eol}\`\`\``;
+      const insideStart = insideClosed.indexOf(quote);
+      expect(classifyB1Evidence(quote, 'VS Code', {
+        chunk: { text: insideClosed }, quoteKind: 'quote', meta: { spanStart: insideStart, spanEnd: insideStart + quote.length },
+      }).outcome).not.toBe('direct');
+
+      const unclosed = `\`\`\`${eol}${quote}`;
+      const unclosedStart = unclosed.indexOf(quote);
+      expect(classifyB1Evidence(quote, 'VS Code', {
+        chunk: { text: unclosed }, quoteKind: 'quote', meta: { spanStart: unclosedStart, spanEnd: unclosed.length },
+      }).outcome).not.toBe('direct');
+
+      const attribution = `John said I use VS Code.${eol}${quote}`;
+      const attrStart = attribution.indexOf(quote);
+      const attrResolved = resolveQuoteContext({
+        quote, quoteKind: 'quote', chunk: { text: attribution }, meta: { spanStart: attrStart, spanEnd: attribution.length },
+      });
+      expect(attrResolved).toContain('John said');
+      expect(classifyB1Evidence(quote, 'VS Code', {
+        chunk: { text: attribution }, quoteKind: 'quote', meta: { spanStart: attrStart, spanEnd: attribution.length },
+      }).outcome).not.toBe('direct');
+    }
+  });
+
+  it('fails closed on oversized context before any chunk scan while keeping bounded legal windows direct', () => {
+    const hugeChunk = '```\n' + 'x'.repeat(2_000_000);
+    const started = Date.now();
+    const capped = classifyB1Evidence('I use VS Code', 'VS Code', {
+      chunk: { text: hugeChunk }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: 14 },
+    });
+    expect({ outcome: capped.outcome, reason: capped.reason, blockers: capped.blockers }).toMatchObject({
+      outcome: 'undecided', reason: 'SCOPE_OR_TOKEN_CAP', blockers: [],
+    });
+    expect(capped.scope).toMatchObject({ truncated: true, capped: true });
+    expect(routeUndecided(capped)).toBe('none');
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(classifyB1Directness('I use VS Code', 'VS Code', {}).trusted).toBe(true);
+
+    const quote = 'I use VS Code';
+    const legalChunk = ' '.repeat(2048) + quote + ' '.repeat(2048);
+    const legal = classifyB1Evidence(quote, 'VS Code', {
+      chunk: { text: legalChunk }, quoteKind: 'quote',
+      meta: { spanStart: 2048, spanEnd: 2048 + quote.length },
+    });
+    expect(legal).toMatchObject({ outcome: 'direct', ruleId: 'b1-auth-v1:S1_FIRST_PERSON_ASSERTION' });
+    expect(legal.scope.capped).toBe(false);
+    expect(legal.scope.truncated).toBe(false);
+  });
+
+  it('preserves SUMMARY_ONLY and BLOCKER_CAP together when summary blockers exceed the cap', () => {
+    const capText = 'John recommended it. '.repeat(40);
+    const summary = classifyB1Evidence(capText, 'VS Code', { quoteKind: 'summary' });
+    expect(summary.outcome).toBe('not_direct');
+    expect(summary.reason).toBe('SUMMARY_ONLY');
+    expect(summary.blockers).toHaveLength(32);
+    expect(summary.blockers.some((blocker) => blocker.code === 'SUMMARY_ONLY')).toBe(true);
+    expect(summary.blockers.some((blocker) => blocker.code === 'BLOCKER_CAP')).toBe(true);
+    expect(summary.scope).toMatchObject({ capped: true, truncated: true, blockerCount: 32 });
+    expect(routeUndecided(summary)).toBe('none');
+    expect(classifyB1Directness(capText, 'VS Code', {})).toMatchObject({ trusted: false });
+  });
+
+  it('documents fail-closed recall tradeoffs for closed-word multiword values', () => {
+    for (const [text, value] of [
+      ['I use Simon and Garfunkel', 'Simon and Garfunkel'],
+      ['My editor is Dark Theme', 'Dark Theme'],
+      ['I use VS Code editor', 'VS Code editor'],
+    ] as Array<[string, string]>) {
+      const decision = classifyB1Evidence(text, value);
+      expect({ text, value, outcome: decision.outcome }).toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+    }
+  });
+});

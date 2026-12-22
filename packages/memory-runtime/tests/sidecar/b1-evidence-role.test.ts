@@ -4906,7 +4906,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     const canonicalGrammar = canonical({ entries: rawObj, rules: rulesObj });
     const versionMatch = /const B1_EVIDENCE_GRAMMAR_VERSION = '([^']+)'/u.exec(grammarSource);
     const hashMatch = /const B1_EVIDENCE_GRAMMAR_HASH = '([0-9a-f]{64})'/u.exec(grammarSource);
-    expect(versionMatch?.[1]).toBe('b1-evidence-grammar-v3');
+    expect(versionMatch?.[1]).toBe('b1-evidence-grammar-v4');
     expect(hashMatch).toBeTruthy();
     expect(entries).toBeLessThanOrEqual(220);
     expect(rawBytes).toBeLessThanOrEqual(8 * 1024);
@@ -4919,10 +4919,10 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(Object.keys(rawObj).sort()).toEqual([
       'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enAuxDo', 'enConditional', 'enConj', 'enCopula', 'enDet',
       'enDirectiveFrame', 'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb',
-      'enExternalPhrases', 'enExternalSources', 'enFirstPerson', 'enGerund', 'enHedge', 'enHistory',
+      'enExternalPhrases', 'enFirstPerson', 'enHedge', 'enHistory',
       'enModal', 'enNeg', 'enPerception', 'enPronOther', 'enReason', 'enReportVerbs', 'schemaEn', 'schemaZh',
       'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs', 'zhAttributionMarkers', 'zhAttributionPreps',
-      'zhConditional', 'zhFirstPerson', 'zhHedge', 'zhHistory', 'zhModal', 'zhNeg', 'zhPerception',
+      'zhConditional', 'zhConj', 'zhFirstPerson', 'zhHedge', 'zhHistory', 'zhModal', 'zhNeg', 'zhPerception',
       'zhQuestion', 'zhReason',
     ].sort());
     expect(Object.keys(rawObj)).not.toContain('enReasonBlockedSubjects');
@@ -4955,7 +4955,8 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       clauseHasB1EmbeddedHedgeThirdParty: ['you'],
       clauseHasB1ZhThirdPartyAttribution: ['是', '为', '的'],
       isEvidenceContextInput: ['chunk', 'quoteKind', 'meta'],
-      tokenIsInflectedClosedVerb: ['s', 'es', 'ed'],
+      tokenIsInflectedClosedVerb: ['s', 'es', 'ed', 'd', 'e'],
+      tokenIsGerundClosedVerb: ['ing', 'e'],
       parseB1FenceLine: ['\n'],
       stripB1ClosedFenceBlocks: ['\n'],
     };

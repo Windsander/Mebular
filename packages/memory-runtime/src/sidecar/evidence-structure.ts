@@ -4,6 +4,7 @@ import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
 import { b1GrammarList, isB1GrammarToken, type B1GrammarCategory } from './evidence-grammar.js';
 import {
   b1ValueTextHasBlockedStructure,
+  foldB1ClosedToken,
   markB1ValueOverlay,
   tokenizeB1Capped,
   type B1Token,
@@ -28,7 +29,8 @@ interface B1FenceLineInfo {
 }
 
 function parseB1FenceLine(line: string): B1FenceLineInfo | null {
-  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
+  const normalized = line.endsWith('\r') ? line.slice(0, -1) : line;
+  const match = /^\s*(`{3,}|~{3,})([^\r\n]*)$/u.exec(normalized);
   if (!match) return null;
   const fence = match[1]!;
   return { char: fence[0]!, len: fence.length, rest: match[2] ?? '' };
@@ -249,7 +251,9 @@ export function b1ContainsPhrase(text: string, category: B1GrammarCategory): boo
 }
 
 export function b1TokenInCategory(token: B1Token, category: B1GrammarCategory): boolean {
-  return isB1GrammarToken(category, token.norm);
+  if (isB1GrammarToken(category, token.norm)) return true;
+  const folded = foldB1ClosedToken(token.norm);
+  return folded !== token.norm && isB1GrammarToken(category, folded);
 }
 export function b1TextHasCategoryToken(text: string, category: B1GrammarCategory): boolean {
   const { tokens } = tokenizeB1Capped(text);

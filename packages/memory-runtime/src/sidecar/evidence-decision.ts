@@ -225,6 +225,37 @@ function isEvidenceContextInput(value: unknown): value is B1EvidenceContextInput
     && ('chunk' in value || 'quoteKind' in value || 'meta' in value);
 }
 
+function cappedDecision(end: number): B1EvidenceDecision {
+  const cappedScope = Object.freeze({
+    start: 0,
+    end,
+    truncated: true,
+    capped: true,
+    windowCodeUnits: B1_DIRECTNESS_LIMITS.windowCodeUnits,
+    tokenCount: 0,
+    clauseCount: 0,
+    sentenceCount: 0,
+    maxNesting: 0,
+    blockerCount: 0,
+  });
+  return governanceDecision('undecided', 'SCOPE_OR_TOKEN_CAP', 'SCOPE_OR_TOKEN_CAP', [], [], cappedScope);
+}
+
+function addSummaryOnlyBlocker(
+  blockers: B1EvidenceBlocker[],
+  collectionCapped: boolean,
+): { blockers: B1EvidenceBlocker[]; capped: boolean } {
+  const max = B1_DIRECTNESS_LIMITS.maxBlockers;
+  const summary = Object.freeze({ code: 'SUMMARY_ONLY' as const, clauseId: 's0c0', offset: 0 });
+  if (blockers.length < max) return { blockers: [summary, ...blockers], capped: collectionCapped };
+  const last = blockers[max - 1];
+  if (last?.code === 'BLOCKER_CAP') {
+    return { blockers: [summary, ...blockers.slice(0, max - 2), last], capped: true };
+  }
+  const cap = Object.freeze({ code: 'BLOCKER_CAP' as const, clauseId: 's0c0', offset: 0 });
+  return { blockers: [summary, ...blockers.slice(0, max - 2), cap], capped: true };
+}
+
 export function classifyB1Evidence(
   text: string,
   assertedValue?: string,
@@ -236,6 +267,13 @@ export function classifyB1Evidence(
     ? { profile: context.profile }
     : optionsOrContext as B1ClassifyEvidenceOptions | undefined);
   const inputText = typeof text === 'string' ? text : '';
+  const value = typeof assertedValue === 'string' ? assertedValue : undefined;
+  if (inputText.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) return cappedDecision(inputText.length);
+  const contextChunkLength = context?.chunk && typeof context.chunk.text === 'string'
+    ? context.chunk.text.length : null;
+  if (contextChunkLength !== null && contextChunkLength > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) {
+    return cappedDecision(contextChunkLength);
+  }
   const safeText = context
     ? resolveQuoteContext({
       quote: inputText,
@@ -245,39 +283,26 @@ export function classifyB1Evidence(
     })
     : inputText;
   const summaryOnly = context?.quoteKind === 'summary';
-  const value = typeof assertedValue === 'string' ? assertedValue : undefined;
   const profile: B1EvidenceProfile = options?.profile === 'skill' ? 'skill' : 'assertion';
-  if (safeText.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) {
-    const cappedScope = Object.freeze({
-      start: 0,
-      end: safeText.length,
-      truncated: true,
-      capped: true,
-      windowCodeUnits: B1_DIRECTNESS_LIMITS.windowCodeUnits,
-      tokenCount: 0,
-      clauseCount: 0,
-      sentenceCount: 0,
-      maxNesting: 0,
-      blockerCount: 0,
-    });
-    return governanceDecision('undecided', 'SCOPE_OR_TOKEN_CAP', 'SCOPE_OR_TOKEN_CAP', [], [], cappedScope);
-  }
+  if (safeText.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) return cappedDecision(safeText.length);
   const trimmed = safeText.trim();
   if (!trimmed && !summaryOnly) {
     const scope = computeB1Scope(safeText, value, [], false);
     return governanceDecision('undecided', 'EMPTY', 'EMPTY', [], [], scope);
   }
   const collected = collectB1Blockers(safeText, value, trimmed, profile);
-  const blockers: B1EvidenceBlocker[] = collected.hits.map((hit) => Object.freeze({
+  let blockers: B1EvidenceBlocker[] = collected.hits.map((hit) => Object.freeze({
     code: hit.code,
     clauseId: hit.clauseId,
     offset: hit.offset,
   }));
+  let collectionCapped = collected.capped;
   if (summaryOnly) {
-    blockers.unshift(Object.freeze({ code: 'SUMMARY_ONLY', clauseId: 's0c0', offset: 0 }));
-    if (blockers.length > B1_DIRECTNESS_LIMITS.maxBlockers) blockers.length = B1_DIRECTNESS_LIMITS.maxBlockers;
+    const injected = addSummaryOnlyBlocker(blockers, collectionCapped);
+    blockers = injected.blockers;
+    collectionCapped = injected.capped;
   }
-  const scope = computeB1Scope(safeText, value, blockers, collected.capped);
+  const scope = computeB1Scope(safeText, value, blockers, collectionCapped);
   if (blockers.length > 0) {
     const primary = selectPrimaryBlocker(blockers)!;
     return governanceDecision('not_direct', primary.code, primary.code, blockers, [], scope);

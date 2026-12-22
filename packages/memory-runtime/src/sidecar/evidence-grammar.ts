@@ -37,20 +37,23 @@ export interface B1GrammarRule {
   readonly priority: number;
 }
 
-const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v3' as const;
-const B1_EVIDENCE_GRAMMAR_HASH = 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330';
+const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v4' as const;
+const B1_EVIDENCE_GRAMMAR_HASH = '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5';
 
 const raw = {
   enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our'],
-  enDet: ['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'them'],
-  enConj: ['and', 'or', 'but', 'nor', 'so', 'yet', 'because', 'although', 'though', 'while', 'when', 'if', 'then', 'that', 'which', 'who'],
+  enDet: ['the', 'a', 'an', 'this', 'these', 'those', 'it', 'them'],
+  enConj: [
+    'and', 'or', 'but', 'nor', 'so', 'yet', 'although', 'though', 'while',
+    'when', 'if', 'then', 'that', 'which', 'who', 'since', 'after', 'before',
+    'until', 'as', 'whereas', 'however', 'whenever', 'wherever', 'therefore', 'thus', 'otherwise',
+  ],
   enNeg: ['not', 'never', 'none', 'nothing', 'nobody'],
   enCopula: ['is', 'are', 'was', 'were'],
   enAttributionPreps: ['for', 'to', 'of', 'by', 'from', 'per'],
-  enReportVerbs: ['said', 'says', 'told', 'tells', 'mentioned', 'claims', 'claimed', 'stated', 'reported', 'suggested', 'recommended', 'thinks', 'thought', 'believes', 'believe', 'feel', 'feels'],
-  enExternalSources: ['webpage', 'docs', 'tool', 'model'],
-  enPerception: ['heard', 'hear', 'hears', 'read', 'reads', 'learned', 'saw', 'see', 'sees', 'seen', 'noticed', 'found', 'find'],
-  enExternalPhrases: ['according to', 'as reported in', 'it is said', 'people say'],
+  enReportVerbs: ['said', 'say', 'told', 'tell', 'mention', 'claim', 'state', 'report', 'suggest', 'thought', 'believe', 'feel'],
+  enPerception: ['heard', 'hear', 'read', 'learn', 'saw', 'see', 'seen', 'notice', 'found', 'find'],
+  enExternalPhrases: ['according to'],
   enDirectivePhrases: ['from now on'],
   zhFirstPerson: ['我', '我们', '咱们', '本人'],
   schemaEn: ['editor', 'theme', 'timezone', 'region', 'preference', 'choice', 'decision'],
@@ -58,11 +61,12 @@ const raw = {
   enAssertVerbs: ['use', 'prefer', 'recommend', 'speak'],
   zhAssertVerbs: ['使用', '用', '偏好', '偏爱', '喜欢', '推荐', '选择', '选', '说'],
   zhAssertAux: ['会', '可以', '能'],
+  zhConj: ['但是', '但', '不过', '和', '与', '及', '而且', '并且', '以及', '或', '所以', '因此'],
   enDirectiveVerb: ['use'],
   enAdverbs: ['currently', 'usually', 'now', 'always', 'often', 'sometimes', 'generally', 'normally', 'typically', 'regularly', 'still'],
   enDirectiveMarkers: ['please', 'kindly', 'remember', 'always', 'to'],
-  enHistory: ['used to', 'previously', 'formerly', 'no longer', 'not anymore', 'at one time', 'in the past'],
-  zhAnaphor: ['它', '它们', '这个', '那个', '该', '此', '这款', '那款'],
+  enHistory: ['used to', 'previously', 'formerly', 'no longer', 'at one time', 'in the past'],
+  zhAnaphor: ['它', '这个', '那个', '该', '此', '这款', '那款'],
   zhQuestion: ['吗', '呢', '是否', '是不是', '为什么'],
   zhAttributionMarkers: ['的', '由'],
   zhReason: ['因为', '由于'],
@@ -72,15 +76,14 @@ const raw = {
   zhModal: ['可能', '也许'],
   enPronOther: ['he', 'she', 'they', 'you', 'his', 'her', 'their'],
   enDirectiveFrame: ['want'],
-  enAuxDo: ['do', 'does', 'did'],
+  enAuxDo: ['do', 'did'],
   enHedge: ['think'],
   zhHedge: ['我觉得'],
   enReason: ['because'],
   zhNeg: ['不', '没', '没有', '别'],
   zhHistory: ['以前', '曾经', '过去'],
   zhAttributionPreps: ['据', '按照', '根据', '经', '在', '被'],
-  zhPerception: ['听说', '看到', '读到'],
-  enGerund: ['using'],
+  zhPerception: ['听说', '看到', '读到', '认为', '觉得', '以为', '感觉', '表示', '称'],
 } as const;
 
 const rules = [
@@ -99,7 +102,6 @@ const categoryMeta: Readonly<Record<keyof typeof raw, { role: B1GrammarRole; lan
   enCopula: { role: 'AUX', lang: 'en' },
   enAttributionPreps: { role: 'PREP', lang: 'en' },
   enReportVerbs: { role: 'ATTR_OP', lang: 'en' },
-  enExternalSources: { role: 'ATTR_OP', lang: 'en' },
   enPerception: { role: 'ATTR_OP', lang: 'en' },
   enExternalPhrases: { role: 'ATTR_OP', lang: 'en' },
   enDirectivePhrases: { role: 'DIRECTIVE', lang: 'en' },
@@ -109,6 +111,7 @@ const categoryMeta: Readonly<Record<keyof typeof raw, { role: B1GrammarRole; lan
   enAssertVerbs: { role: 'STANCE_OP', lang: 'en' },
   zhAssertVerbs: { role: 'STANCE_OP', lang: 'zh' },
   zhAssertAux: { role: 'AUX', lang: 'zh' },
+  zhConj: { role: 'CONJ', lang: 'zh' },
   enDirectiveVerb: { role: 'DIRECTIVE', lang: 'en' },
   enAdverbs: { role: 'TIME_HIST', lang: 'en' },
   enDirectiveMarkers: { role: 'DIRECTIVE', lang: 'en' },
@@ -131,7 +134,6 @@ const categoryMeta: Readonly<Record<keyof typeof raw, { role: B1GrammarRole; lan
   zhHistory: { role: 'TIME_HIST', lang: 'zh' },
   zhAttributionPreps: { role: 'PREP', lang: 'zh' },
   zhPerception: { role: 'ATTR_OP', lang: 'zh' },
-  enGerund: { role: 'STANCE_OP', lang: 'en' },
 });
 
 type B1GrammarCategory = keyof typeof raw;
@@ -150,10 +152,12 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
     Object.entries(raw).map(([category, words]) => [category, Object.freeze([...new Set(words)])]),
   )) as unknown as Readonly<Record<B1GrammarCategory, readonly string[]>>;
   const entries: B1GrammarEntry[] = [];
+  const allowedRoles = ['PRON1', 'PRON_OTHER', 'DET', 'AUX', 'NEG', 'PREP', 'CONJ', 'REL', 'DIRECTIVE', 'ATTR_OP', 'STANCE_OP', 'TIME_HIST', 'HEDGE', 'SCHEMA_HEAD', 'CONTENT', 'SYMBOL'];
+  const allowedLangs = ['en', 'zh', 'und'];
   for (const category of Object.keys(raw) as B1GrammarCategory[]) {
     const meta = categoryMeta[category];
-    if (!meta || !meta.role || !meta.lang) {
-      throw new Error(`B1_EVIDENCE_GRAMMAR_V1 missing category metadata: ${category}`);
+    if (!meta || !allowedRoles.includes(meta.role) || !allowedLangs.includes(meta.lang)) {
+      throw new Error(`B1_EVIDENCE_GRAMMAR_V1 invalid category metadata: ${category}`);
     }
     for (const s of lists[category]) entries.push(Object.freeze({ s, lang: meta.lang, role: meta.role }));
   }

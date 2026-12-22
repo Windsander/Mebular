@@ -87,6 +87,18 @@ const raw = {
   zhPerception: ['听说', '看到', '读到', '认为', '觉得', '以为', '感觉', '表示', '称'],
 } as const;
 
+const B1_GRAMMAR_MAX_HINT_LENGTH = (() => {
+  let max = 0;
+  for (const entries of Object.values(raw)) {
+    for (const entry of entries) {
+      for (const part of entry.split(/\s+/u)) {
+        if (part.length > max) max = part.length;
+      }
+    }
+  }
+  return Math.max(16, max + 4);
+})();
+
 const rules = [
   { id: 'S1_FIRST_PERSON_ASSERTION', template: ['PRON1', 'ADV*', 'STANCE_OP', 'VALUE'], profile: 'assertion', outcome: 'direct', priority: 1 },
   { id: 'S2_SELF_POSSESSIVE', template: ['PRON1_POSSESSIVE', 'SCHEMA_HEAD', 'AUX', 'VALUE'], profile: 'assertion', outcome: 'direct', priority: 2 },
@@ -225,6 +237,9 @@ export function isB1GrammarToken(category: B1GrammarCategory, token: string): bo
 }
 export function b1GrammarIsClosedWord(token: string): boolean {
   return B1_GRAMMAR_LOOKUP.closedIndex[token] === true;
+}
+export function b1GrammarMaxHintLength(): number {
+  return B1_GRAMMAR_MAX_HINT_LENGTH;
 }
 export function b1GrammarLongestCjkPrefix(text: string, index: number): string | null {
   const maxLen = Math.min(4, text.length - index);

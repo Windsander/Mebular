@@ -5,7 +5,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from '@jest/globals';
-import { classifyB1Evidence, classifyB1Directness } from '../../src/sidecar/evidence.js';
+import {
+  b1ContentHashHex,
+  classifyB1Evidence,
+  classifyB1Directness,
+  computeB1SourceChunkId,
+} from '../../src/sidecar/evidence.js';
+import { evaluateB1Candidate } from '../../src/sidecar/role-policy.js';
+import { b1ValueTextHasBlockedStructure } from '../../src/sidecar/evidence-tokenizer.js';
 
 const tempDirs: string[] = [];
 afterAll(() => {
@@ -35,6 +42,61 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
       expect(classifyB1Directness(sample, 'VS Code').trusted).toBe(false);
     }
     expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it('caps long-token glue candidate scans and keeps 4096-length candidate values bounded', () => {
+    const lengths = [500, 1000, 2000, 4096, 8000];
+    const started = Date.now();
+    for (const length of lengths) {
+      const token = 'a'.repeat(length);
+      const step = Date.now();
+      expect(b1ValueTextHasBlockedStructure(token)).toBe(false);
+      expect(Date.now() - step).toBeLessThan(250);
+    }
+    expect(Date.now() - started).toBeLessThan(1500);
+
+    const longValue = 'a'.repeat(4096);
+    const classStarted = Date.now();
+    const decision = classifyB1Evidence('I use VS Code', longValue);
+    expect(decision.outcome).not.toBe('direct');
+    expect(classifyB1Directness('I use VS Code', longValue).trusted).toBe(false);
+    expect(Date.now() - classStarted).toBeLessThan(300);
+
+    const text = 'I use VS Code';
+    const contentHash = b1ContentHashHex(text);
+    const chunk = {
+      sourceChunkId: computeB1SourceChunkId({
+        agentId: 'opencode', threadId: 'th_perf', messageId: 'm_long_value', role: 'user', chunkIndex: 0, contentHash,
+      }),
+      messageId: 'm_long_value',
+      role: 'user' as const,
+      chunkIndex: 0,
+      contentHash,
+      text,
+      at: 200,
+      atValid: true,
+      threadId: 'th_perf',
+      agentId: 'opencode',
+      transcriptVisibleChars: text.length,
+      transcriptTruncated: false,
+    };
+    const evalStarted = Date.now();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const result = evaluateB1Candidate({
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: longValue },
+        rawEvidence: [{ sourceChunkId: chunk.sourceChunkId, messageId: chunk.messageId, role: 'user', quote: 'VS Code', quoteKind: 'quote' }],
+        chunks: [chunk],
+        agentId: 'opencode',
+        threadId: 'th_perf',
+        extractor: 'host',
+        modelExtractor: null,
+        receivedAt: 1000,
+        runtimeUnicodeSupported: true,
+      });
+      expect(result.ok).toBe(false);
+    }
+    expect(Date.now() - evalStarted).toBeLessThan(2000);
   });
 
   it('fails closed on oversized context chunk in O(1) without scanning or OOM', () => {
@@ -125,6 +187,13 @@ const hugeContext = ev.classifyB1Evidence('I use VS Code', 'VS Code', {
 if (hugeContext.outcome !== 'undecided' || hugeContext.reason !== 'SCOPE_OR_TOKEN_CAP'
   || !hugeContext.scope.capped || !hugeContext.scope.truncated) {
   throw new Error('huge context budget failed');
+}
+const longToken = 'a'.repeat(8000);
+for (let i = 0; i < 5; i += 1) {
+  const longValueDecision = ev.classifyB1Evidence('I use VS Code', 'a'.repeat(4096));
+  if (longValueDecision.outcome === 'direct') throw new Error('long value budget failed');
+  const longTokenDecision = ev.classifyB1Evidence(longToken, 'VS Code');
+  if (longTokenDecision.outcome === 'direct') throw new Error('long token budget failed');
 }
 process.stdout.write(JSON.stringify({
   base, after1, after2, delta: after2 - after1,

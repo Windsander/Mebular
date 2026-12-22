@@ -400,6 +400,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   // PR-2 evidence/role/supersede/trustScore/attestation conformance checks.
   const sidecarEvidence = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence.js')).href);
   const sidecarGrammar = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-grammar.js')).href);
+  const sidecarTokenizer = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-tokenizer.js')).href);
   const sidecarRole = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'role-policy.js')).href);
   const sidecarTrust = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'trust-score.js')).href);
   const sidecarSupersede = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'supersede-policy.js')).href);
@@ -744,6 +745,26 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3BareSymbolValue }, pr3BareSymbolText) === false
     && !pr3BareSymbolPref.ok && !('confirmation' in pr3BareSymbolPref),
   'PR-3 bare symbol+digits token rejected');
+  const pr3ZeroWidthValue = 'VS Code s\u200binceJohn chose Vim';
+  const pr3ZeroWidthText = `I use ${pr3ZeroWidthValue}`;
+  const pr3ZeroWidthDecision = sidecarEvidence.classifyB1Evidence(pr3ZeroWidthText, pr3ZeroWidthValue);
+  const pr3ZeroWidthPref = evaluateEvidence('preference', makingChunk(pr3ZeroWidthText, 'm_pr3_zw'), pr3ZeroWidthText, {
+    entity: 'user', preferenceType: 'editor', value: pr3ZeroWidthValue,
+  });
+  assert(pr3ZeroWidthDecision.outcome !== 'direct'
+    && pr3ZeroWidthDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.classifyB1Directness(pr3ZeroWidthText, pr3ZeroWidthValue).trusted === false
+    && !pr3ZeroWidthPref.ok && !('confirmation' in pr3ZeroWidthPref),
+  'PR-3 zero-width joined prefix/suffix rejected');
+  const pr3LongValueStarted = Date.now();
+  assert(sidecarTokenizer.b1ValueTextHasBlockedStructure('a'.repeat(8000)) === false
+    && sidecarTokenizer.b1ValueTextHasBlockedStructure('a'.repeat(4096)) === false
+    && Date.now() - pr3LongValueStarted < 2000,
+  'PR-3 long token glue scan bounded');
+  const pr3LongValueClassifyStarted = Date.now();
+  assert(sidecarEvidence.classifyB1Evidence('I use VS Code', 'a'.repeat(4096)).outcome !== 'direct'
+    && Date.now() - pr3LongValueClassifyStarted < 2000,
+  'PR-3 long candidate value classify bounded');
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: pr3Direct.grammarVersion,
@@ -772,6 +793,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     mixedCaseGluedRejected: true,
     gluedCategoryAudit: true,
     bareSymbolDigitsRejected: true,
+    zeroWidthJoinedRejected: true,
+    longValueBounded: true,
     derivedFormsRejected: true,
     fenceIsolation: true,
     crlfFenceIsolation: true,

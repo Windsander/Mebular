@@ -1115,8 +1115,8 @@ describe('evidence/properties: round-4 mixed-case glue, full category audit and 
     'aNdJohn', 'ANdJohn', 'aNDJohn', 'sInceJohn', 'rEcommendsJohn', 'recommEndsJohn',
     'nOtJohn', 'noTJohn', 'stIllJohn', 'uSingJohn', 'hEardJohn', 'johnANd',
     'AndJohn', 'andJohn', 'andjohn', 'becauseJohn', 'Johnand',
-    'aNd_John', 'a_ndJohn', 'aNd-John', 'aN-dJohn', 'aNd\\u0301John', 'aNd\\u200dJohn',
-    'aNd\\u200bJohn', "aNd'John", 'aNd\\u2019John', 'jOhnAND', 'jOHnAnD', 'sInCe_John',
+    'aNd_John', 'a_ndJohn', 'aNd-John', 'aN-dJohn', 'aNd\u0301John', 'aNd\u200dJohn',
+    'aNd\u200bJohn', "aNd'John", 'aNd\u2019John', 'jOhnAND', 'jOHnAnD', 'sInCe_John',
   ];
   const GLUED_CATEGORY_CASES = [
     'forJohn', 'for_John', 'for-John', 'byJohn', 'fromJohn', 'ofJohn', 'perJohn', 'toJohn',
@@ -1124,7 +1124,7 @@ describe('evidence/properties: round-4 mixed-case glue, full category audit and 
     'myJohn', 'ourJohn', 'meJohn', 'usJohn', 'weJohn',
     'isJohn', 'areJohn', 'wasJohn', 'wereJohn',
     'heJohn', 'sheJohn', 'theyJohn', 'youJohn', 'hisJohn', 'herJohn', 'theirJohn',
-    'aJohn', 'a_John', 'a-John', 'a\\u0301John', "a'John",
+    'aJohn', 'a_John', 'a-John', 'a\u0301John', "a'John",
     'pleaseJohn', 'kindlyJohn', 'rememberJohn', 'useJohn', 'preferJohn', 'recommendJohn',
     'currentlyJohn', 'nowJohn', 'alwaysJohn', 'editorJohn', 'themeJohn', 'regionJohn',
     'notJohn', 'neverJohn', 'mightJohn', 'canJohn', 'couldJohn',
@@ -1242,14 +1242,86 @@ describe('evidence/properties: round-4 mixed-case glue, full category audit and 
     expect(classifyB1Directness('I use VS Code nowzara chose Vim', 'VS Code nowzara chose Vim').trusted).toBe(false);
     // Residual P2 boundaries documented in the report (need open-word lexical
     // knowledge to close without blocking existing canvas/orbital positives):
-    // zaraor, orzara, aszara, johnif, johnas, canzara.
+    // zaraor, orzara, aszara, johnif, johnas, canzara; single-letter i exemption
+    // keeps iJohn/Johni/i_John/i-John/i\u0301John direct to preserve iPhone/iPad.
     for (const value of [
       'C++', 'C#', 'gpt-4o', 'li-wei-42', 'Café-2037', 'Visual Studio Code', 'Microsoft To Do',
       'The New York Times', 'John张三', 'Ｖｉｍ', 'ＡＢＣ-１２', 'Foo/Bar', 'America/New_York',
       'Asia/Shanghai', 'gpt-4o/li-wei', 'C++/CLI', 'canvas', 'Apple Notes', 'northwind-labs',
-      'orbital', 'Johnson', 'iPhone',
+      'orbital', 'Johnson', 'iPhone', 'iPad', 'A\u0301ngela-9931',
     ]) {
       expect({ value, outcome: classifyB1Evidence(`I use ${value}`, value).outcome }).toMatchObject({ outcome: 'direct' });
+    }
+  });
+});
+
+
+describe('evidence/properties: round-5 zero-width joined prefix/suffix closure', () => {
+  const ZERO_WIDTH = ['\u200B', '\u2060', '\uFEFF', '\u200D', '\u200C'];
+  const JOINED_TEMPLATES = [
+    's{zw}inceJohn chose Vim', 'becau{zw}seJohn chose Vim', 'sin{zw}ceJohn chose Vim',
+    'aft{zw}erJohn chose Vim', 'befo{zw}reJohn chose Vim', 'an{zw}dJohn chose Vim',
+    'a{zw}ndJohn chose Vim', 'John{zw}and chose Vim', 'a{zw}n{zw}dJohn chose Vim',
+    'b{zw}utJohn chose Vim', 'o{zw}rJohn chose Vim', 'n{zw}otJohn chose Vim',
+    'John{zw}not chose Vim', 's{zw}ince_John chose Vim', 'becau{zw}se-John chose Vim',
+    'aft{zw}er_John chose Vim', 'befo{zw}re-John chose Vim',
+  ];
+
+  function expectJoinedBlocked(value: string): void {
+    for (const [label, template, profile] of [
+      ['S1', 'I use VALUE', 'assertion'],
+      ['S2', 'My editor is VALUE', 'assertion'],
+      ['S3', 'The editor I use is VALUE', 'assertion'],
+      ['S6_SELF', 'I think I use VALUE', 'assertion'],
+      ['S1_ZH', '我使用 VALUE', 'assertion'],
+      ['S4_EN', 'Please use VALUE', 'skill'],
+    ] as Array<[string, string, 'assertion' | 'skill']>) {
+      const text = template.split('VALUE').join(value);
+      const decision = classifyB1Evidence(text, value, { profile });
+      expect({ label, value, outcome: decision.outcome })
+        .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+    }
+    const quote = `I use ${value}`;
+    const pref = evaluateRole('preference', quote, quote, value);
+    const fact = evaluateRole('fact', quote, quote, value);
+    const skill = evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value);
+    expect({ value, pref, fact, skill }).toMatchObject({
+      pref: { ok: false }, fact: { ok: false }, skill: { ok: false },
+    });
+    expect(pref).not.toHaveProperty('confirmation');
+    expect(fact).not.toHaveProperty('confirmation');
+    expect(skill).not.toHaveProperty('confirmation');
+    expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, quote)).toBe(false);
+  }
+
+  it('closes joined zero-width spans via prefix/suffix checks including leading determiner a/an', () => {
+    for (const zw of ZERO_WIDTH) {
+      for (const pattern of JOINED_TEMPLATES) {
+        const closedHintValue = `VS Code ${pattern.replace('{zw}', zw)}`;
+        expectJoinedBlocked(closedHintValue);
+        expectJoinedBlocked(pattern.replace('{zw}', zw));
+      }
+    }
+    // True single-escape/real character round-4 variants stay blocked.
+    for (const glued of ['aNd\u0301John', 'aNd\u200dJohn', 'aNd\u200bJohn', 'aNd\u2019John', 'a\u0301John', "aNd'John", "a'John"]) {
+      const value = `VS Code ${glued} chose Vim`;
+      const decision = classifyB1Evidence(`I use ${value}`, value);
+      expect({ glued, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+    }
+    // Legal zero-width in open content remains direct (V<ZWSP>S Code etc).
+    for (const zw of ['\u200B', '\u2060', '\uFEFF']) {
+      for (const value of [`V${zw}S Code`, `Caf${zw}e-2037`, `li${zw}-wei-42`]) {
+        expect({ zw: zw.codePointAt(0)?.toString(16), value, outcome: classifyB1Evidence(`I use ${value}`, value).outcome })
+          .toMatchObject({ outcome: 'direct' });
+      }
+    }
+    for (const value of ['V\u200BS Code', 'A\u030Angela-9931', 'A\u0301ngela-9931']) {
+      expect(classifyB1Evidence(`I use ${value}`, value).outcome).toBe('direct');
     }
   });
 });

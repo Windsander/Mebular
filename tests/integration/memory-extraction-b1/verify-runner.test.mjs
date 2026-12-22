@@ -145,6 +145,7 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.slashPathException === true && check.symbolSpanPurity === true
       && check.gluedClosedAtomRejected === true && check.mixedCaseGluedRejected === true
       && check.gluedCategoryAudit === true && check.bareSymbolDigitsRejected === true
+      && check.zeroWidthJoinedRejected === true && check.longValueBounded === true
       && check.derivedFormsRejected === true
       && check.fenceIsolation === true && check.crlfFenceIsolation === true
       && check.contextInputCap === true

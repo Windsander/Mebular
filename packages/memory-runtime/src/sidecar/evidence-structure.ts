@@ -141,6 +141,7 @@ export function compactB1Normalized(text: string): string {
 
 export function clauseContainsB1Value(text: string, assertedValue: string | undefined): boolean {
   if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return false;
+  if (assertedValue.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) return false;
   const value = compactB1Normalized(assertedValue);
   return value.length > 0 && compactB1Normalized(text).includes(value);
 }

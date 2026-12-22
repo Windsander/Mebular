@@ -5,6 +5,7 @@ import {
   b1GrammarIsClosedWord,
   b1GrammarList,
   b1GrammarLongestCjkPrefix,
+  b1GrammarMaxHintLength,
   isB1GrammarToken,
   type B1GrammarCategory,
 } from './evidence-grammar.js';
@@ -240,6 +241,30 @@ function tokenIsValueConnector(tokens: readonly B1Token[], index: number, endBou
   }
   return true;
 }
+function foldedIsAnyGluedClosedToken(folded: string): boolean {
+  for (const category of B1_GLUED_BLOCKED_CATEGORIES) {
+    if (isB1GrammarToken(category, folded)) return true;
+  }
+  return false;
+}
+function foldedSpanHasClosedStructure(combined: string, formatJoined: boolean, slashJoined: boolean): boolean {
+  const maxLen = b1GrammarMaxHintLength();
+  if (combined.length >= 2 && (foldedIsAnyGluedClosedToken(combined)
+    || tokenIsInflectedClosedVerb(combined) || tokenIsGerundClosedVerb(combined))) return true;
+  if (slashJoined && !formatJoined) return false;
+  if (formatJoined && combined.length > 1 && combined[0] === 'a' && isB1GrammarToken('enDet', 'a')) return true;
+  if (formatJoined && combined.length > 1 && combined[combined.length - 1] === 'a' && isB1GrammarToken('enDet', 'a')) return true;
+  const limit = Math.min(combined.length - 1, maxLen);
+  for (let len = 2; len <= limit; len += 1) {
+    const prefix = combined.slice(0, len);
+    if (foldedIsAnyGluedClosedToken(prefix)
+      || tokenIsInflectedClosedVerb(prefix) || tokenIsGerundClosedVerb(prefix)) return true;
+    const suffix = combined.slice(combined.length - len);
+    if (foldedIsAnyGluedClosedToken(suffix)
+      || tokenIsInflectedClosedVerb(suffix) || tokenIsGerundClosedVerb(suffix)) return true;
+  }
+  return false;
+}
 function spanStartsFoldedClosedWord(
   tokens: readonly B1Token[],
   index: number,
@@ -250,6 +275,8 @@ function spanStartsFoldedClosedWord(
   if (startKind !== 'word' && startKind !== 'cjk' && startKind !== 'other-letter') return false;
   let combined = '';
   let pieces = 0;
+  let formatJoined = false;
+  let slashJoined = false;
   for (let cursor = index; cursor < endBound && cursor - index <= 10; cursor += 1) {
     const token = tokens[cursor]!;
     if (cursor > index && token.start !== tokens[cursor - 1]!.end) break;
@@ -258,14 +285,17 @@ function spanStartsFoldedClosedWord(
       if (piece) {
         combined += piece;
         pieces += 1;
-        if (pieces >= 2 && (b1GrammarIsClosedWord(combined)
-          || tokenIsInflectedClosedVerb(combined) || tokenIsGerundClosedVerb(combined))) return true;
+        if (pieces >= 2 && foldedSpanHasClosedStructure(combined, formatJoined, slashJoined)) return true;
         if (combined.length > 32) break;
       }
       continue;
     }
-    if (token.kind === 'punct' && tokenIsValueConnector(tokens, cursor, endBound, valueStart)) continue;
+    if (token.kind === 'punct' && tokenIsValueConnector(tokens, cursor, endBound, valueStart)) {
+      if (token.raw === '/') slashJoined = true;
+      continue;
+    }
     if (!tokenIsFormatOnlySymbol(token) && !tokenIsJoinableZeroWidth(token)) break;
+    formatJoined = true;
   }
   return false;
 }
@@ -290,11 +320,12 @@ function b1GlueCandidates(token: B1Token): Array<{ text: string; weak: boolean }
   }
   const candidates: Array<{ text: string; weak: boolean }> = [];
   const splitOccurred = chunks.length > 1 || pieces.length > 1;
+  const maxHintLength = b1GrammarMaxHintLength();
   if (splitOccurred) {
     for (const piece of pieces) candidates.push({ text: piece, weak: false });
   }
   for (const piece of pieces) {
-    const limit = Math.min(piece.length - 1, 16);
+    const limit = Math.min(piece.length - 1, maxHintLength);
     const hasUpper = piece !== piece.toLowerCase();
     const suffixMin = hasUpper ? 2 : 3;
     for (let len = suffixMin; len <= limit; len += 1) {
@@ -318,7 +349,7 @@ function b1GlueCandidates(token: B1Token): Array<{ text: string; weak: boolean }
       }
     }
     const edgeMin = splitOccurred || hasUpper ? 2 : 3;
-    const prefixLimit = foldedWhole.length - 1;
+    const prefixLimit = Math.min(foldedWhole.length - 1, maxHintLength);
     const hasSeparators = chunks.length > 1;
     const firstChunkFoldedLen = foldedChunks[0]?.length ?? 0;
     const lastChunkFoldedLen = foldedChunks[foldedChunks.length - 1]?.length ?? 0;
@@ -369,8 +400,16 @@ export function tokenHasB1GluedClosedStructure(token: B1Token): boolean {
       || /^\p{Lu}[\p{Ll}\p{Nd}]*$/u.test(rawBase);
     return !canonical;
   }
-  for (const category of B1_GLUED_BLOCKED_CATEGORIES) {
-    if (tokenMatchesB1GluedCategory(token, category)) return true;
+  for (const candidate of b1GlueCandidates(token)) {
+    const foldedCandidate = foldB1ClosedToken(candidate.text);
+    if (candidate.weak && ((isB1GrammarToken('enModal', foldedCandidate) && foldedCandidate.length <= 3)
+      || isB1GrammarToken('enAuxDo', foldedCandidate) || isB1GrammarToken('schemaEn', foldedCandidate))) continue;
+    if (foldedCandidate.length < 2) {
+      if (foldedCandidate === 'a' && candidate.text.length === 1) return true;
+      continue;
+    }
+    if (foldedIsAnyGluedClosedToken(foldedCandidate)
+      || tokenIsInflectedClosedVerb(candidate.text) || tokenIsGerundClosedVerb(candidate.text)) return true;
   }
   return false;
 }
@@ -428,7 +467,9 @@ function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, end
   return false;
 }
 export function b1ValueTextHasBlockedStructure(value: string): boolean {
-  if (typeof value !== 'string' || value.trim().length === 0) return false;
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (value.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) return true;
+  if (value.trim().length === 0) return false;
   const { tokens, capped } = tokenizeB1Capped(value);
   if (capped) return true;
   for (let index = 0; index < tokens.length; index += 1) {
@@ -437,7 +478,9 @@ export function b1ValueTextHasBlockedStructure(value: string): boolean {
   return false;
 }
 export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | undefined): void {
-  if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return;
+  if (typeof assertedValue !== 'string' || assertedValue.length === 0) return;
+  if (assertedValue.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) return;
+  if (assertedValue.trim().length === 0) return;
   const valueCompact = normalizeB1(assertedValue).toLowerCase().replace(/\s+/gu, '');
   if (!valueCompact) return;
   for (let start = 0; start < tokens.length; start += 1) {

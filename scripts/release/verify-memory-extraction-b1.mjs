@@ -695,6 +695,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   const pr3DerivedText = `I use ${pr3DerivedValue}`;
   const pr3DerivedDecision = sidecarEvidence.classifyB1Evidence(pr3DerivedText, pr3DerivedValue);
   const pr3DerivedNormal = sidecarEvidence.classifyB1Evidence('I use VS Code using Vim', 'VS Code');
+  const pr3DerivedDoesFull = sidecarEvidence.classifyB1Evidence('I use VS Code does Vim', 'VS Code does Vim');
+  const pr3DerivedDoesNormal = sidecarEvidence.classifyB1Evidence('I use VS Code does Vim', 'VS Code');
   const pr3DerivedPref = evaluateEvidence('preference', makingChunk(pr3DerivedText, 'm_pr3_derived'), pr3DerivedText, {
     entity: 'user', preferenceType: 'editor', value: pr3DerivedValue,
   });
@@ -702,8 +704,46 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && pr3DerivedDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
     && pr3DerivedNormal.outcome !== 'direct'
     && pr3DerivedNormal.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && pr3DerivedDoesFull.outcome !== 'direct'
+    && pr3DerivedDoesFull.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && pr3DerivedDoesNormal.outcome !== 'direct'
+    && pr3DerivedDoesNormal.blockers.some((blocker) => blocker.code === 'REPORTED_SPEECH'
+      || blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
     && !pr3DerivedPref.ok && !('confirmation' in pr3DerivedPref),
-  'PR-3 derived report/perception/gerund forms rejected');
+  'PR-3 derived does/report/perception/gerund forms rejected');
+  const pr3MixedGlueValue = 'VS Code aNdJohn chose Vim';
+  const pr3MixedGlueText = `I use ${pr3MixedGlueValue}`;
+  const pr3MixedGlueDecision = sidecarEvidence.classifyB1Evidence(pr3MixedGlueText, pr3MixedGlueValue);
+  const pr3MixedGluePref = evaluateEvidence('preference', makingChunk(pr3MixedGlueText, 'm_pr3_mixed_glue'), pr3MixedGlueText, {
+    entity: 'user', preferenceType: 'editor', value: pr3MixedGlueValue,
+  });
+  assert(pr3MixedGlueDecision.outcome !== 'direct'
+    && pr3MixedGlueDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.classifyB1Directness(pr3MixedGlueText, pr3MixedGlueValue).trusted === false
+    && !pr3MixedGluePref.ok && !('confirmation' in pr3MixedGluePref),
+  'PR-3 mixed-case glued closed hint rejected');
+  const pr3GluedCategoryValue = 'VS Code forJohn chose Vim';
+  const pr3GluedCategoryText = `I use ${pr3GluedCategoryValue}`;
+  const pr3GluedCategoryDecision = sidecarEvidence.classifyB1Evidence(pr3GluedCategoryText, pr3GluedCategoryValue);
+  const pr3GluedCategoryPref = evaluateEvidence('preference', makingChunk(pr3GluedCategoryText, 'm_pr3_glued_cat'), pr3GluedCategoryText, {
+    entity: 'user', preferenceType: 'editor', value: pr3GluedCategoryValue,
+  });
+  assert(pr3GluedCategoryDecision.outcome !== 'direct'
+    && pr3GluedCategoryDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && pr3GluedCategoryDecision.blockers.some((blocker) => blocker.code === 'PREPOSITIONAL_ATTRIBUTION')
+    && !pr3GluedCategoryPref.ok && !('confirmation' in pr3GluedCategoryPref),
+  'PR-3 glued preposition category audit rejected');
+  const pr3BareSymbolValue = '→123';
+  const pr3BareSymbolText = `I use ${pr3BareSymbolValue}`;
+  const pr3BareSymbolDecision = sidecarEvidence.classifyB1Evidence(pr3BareSymbolText, pr3BareSymbolValue);
+  const pr3BareSymbolPref = evaluateEvidence('preference', makingChunk(pr3BareSymbolText, 'm_pr3_bare_symbol'), pr3BareSymbolText, {
+    entity: 'user', preferenceType: 'editor', value: pr3BareSymbolValue,
+  });
+  assert(pr3BareSymbolDecision.outcome !== 'direct'
+    && pr3BareSymbolDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3BareSymbolValue }, pr3BareSymbolText) === false
+    && !pr3BareSymbolPref.ok && !('confirmation' in pr3BareSymbolPref),
+  'PR-3 bare symbol+digits token rejected');
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: pr3Direct.grammarVersion,
@@ -729,6 +769,9 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     slashPathException: true,
     symbolSpanPurity: true,
     gluedClosedAtomRejected: true,
+    mixedCaseGluedRejected: true,
+    gluedCategoryAudit: true,
+    bareSymbolDigitsRejected: true,
     derivedFormsRejected: true,
     fenceIsolation: true,
     crlfFenceIsolation: true,

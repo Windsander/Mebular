@@ -1109,3 +1109,147 @@ describe('evidence/properties: round-3 slash paths, symbol span purity, glued cl
     expect(evaluateRole('preference', 'I use VS Code', 'I use VS Code', 'VS Code', 'summary')).toMatchObject({ ok: false });
   });
 });
+
+describe('evidence/properties: round-4 mixed-case glue, full category audit and bare symbol digits', () => {
+  const MIXED_CASE_GLUE = [
+    'aNdJohn', 'ANdJohn', 'aNDJohn', 'sInceJohn', 'rEcommendsJohn', 'recommEndsJohn',
+    'nOtJohn', 'noTJohn', 'stIllJohn', 'uSingJohn', 'hEardJohn', 'johnANd',
+    'AndJohn', 'andJohn', 'andjohn', 'becauseJohn', 'Johnand',
+    'aNd_John', 'a_ndJohn', 'aNd-John', 'aN-dJohn', 'aNd\\u0301John', 'aNd\\u200dJohn',
+    'aNd\\u200bJohn', "aNd'John", 'aNd\\u2019John', 'jOhnAND', 'jOHnAnD', 'sInCe_John',
+  ];
+  const GLUED_CATEGORY_CASES = [
+    'forJohn', 'for_John', 'for-John', 'byJohn', 'fromJohn', 'ofJohn', 'perJohn', 'toJohn',
+    'theJohn', 'the_John', 'anJohn', 'thisJohn', 'theseJohn', 'thoseJohn', 'itJohn', 'themJohn',
+    'myJohn', 'ourJohn', 'meJohn', 'usJohn', 'weJohn',
+    'isJohn', 'areJohn', 'wasJohn', 'wereJohn',
+    'heJohn', 'sheJohn', 'theyJohn', 'youJohn', 'hisJohn', 'herJohn', 'theirJohn',
+    'aJohn', 'a_John', 'a-John', 'a\\u0301John', "a'John",
+    'pleaseJohn', 'kindlyJohn', 'rememberJohn', 'useJohn', 'preferJohn', 'recommendJohn',
+    'currentlyJohn', 'nowJohn', 'alwaysJohn', 'editorJohn', 'themeJohn', 'regionJohn',
+    'notJohn', 'neverJohn', 'mightJohn', 'canJohn', 'couldJohn',
+    'becauseJohn', 'sinceJohn', 'afterJohn', 'untilJohn', 'althoughJohn', 'thoughJohn',
+    'helloJohn'.replace('hello', 'while'), 'whereasJohn', 'howeverJohn', 'whetherJohn',
+  ];
+  const BARE_SYMBOL_DIGITS = ['→123', '±123', '😀123', '🧑‍💻123', '🇫🇷123', '👍🏽123', '😀9631', '€123', '★456'];
+  const PURE_SYMBOL_AND_TAG = [
+    '→', '±', '€', '★', '∑', '©', '™', '∞', '×', '😀', '👨‍👩‍👧‍👦', '🇫🇷', '👍🏽', '🧑‍💻',
+    '😀-9631', '🇫🇷-9389', '🧑‍💻-913',
+  ];
+
+  function expectBlockedTail(glued: string, expectedCodes: string[] = []): void {
+    for (const [label, template] of [['S1', 'I use VALUE'], ['S2', 'My editor is VALUE'], ['S1_ZH', '我使用 VALUE']] as Array<[string, string]>) {
+      const tail = `VS Code ${glued} chose Vim`;
+      const value = label === 'S1_ZH' ? valueWithoutPrefix(tail) : tail;
+      const text = label === 'S1_ZH' ? `我使用 ${value}` : template.split('VALUE').join(value);
+      const decision = classifyB1Evidence(text, value);
+      expect({ glued, label, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      for (const code of expectedCodes) {
+        expect(decision.blockers.some((blocker) => blocker.code === code)).toBe(true);
+      }
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, text)).toBe(false);
+    }
+    const tail = `VS Code ${glued} chose Vim`;
+    const pref = evaluateRole('preference', `I use ${tail}`, `I use ${tail}`, tail);
+    const fact = evaluateRole('fact', `I use ${tail}`, `I use ${tail}`, tail);
+    const skill = evaluateRole('skill', `Please use ${tail}`, `Please use ${tail}`, tail);
+    expect({ glued, pref, fact, skill }).toMatchObject({
+      pref: { ok: false }, fact: { ok: false }, skill: { ok: false },
+    });
+    expect(pref).not.toHaveProperty('confirmation');
+    expect(fact).not.toHaveProperty('confirmation');
+    expect(skill).not.toHaveProperty('confirmation');
+  }
+
+  function valueWithoutPrefix(tail: string): string {
+    return tail;
+  }
+
+  it('blocks arbitrary internal mixed-case flips in glued closed hints across rules and role-policy', () => {
+    for (const glued of MIXED_CASE_GLUE) {
+      expectBlockedTail(glued);
+      const decision = classifyB1Evidence(`I use VS Code ${glued} chose Vim`, 'VS Code');
+      expect({ glued, normal: decision.outcome }).toMatchObject({
+        normal: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(`My editor is VS Code ${glued} chose Vim`, 'VS Code').trusted).toBe(false);
+    }
+  });
+
+  it('audits all glued closed categories including prepositions, determiner, pronouns, copula and single-letter article', () => {
+    for (const glued of GLUED_CATEGORY_CASES) {
+      const expected = glued.startsWith('by') ? ['PASSIVE_NON_USER_AGENT']
+        : glued.startsWith('for') || glued.startsWith('from') || glued.startsWith('of') || glued.startsWith('per') || glued.startsWith('to')
+          ? ['PREPOSITIONAL_ATTRIBUTION']
+          : [];
+      expectBlockedTail(glued, expected);
+    }
+    for (const glued of ['forJohn', 'for_John', 'for-John', 'byJohn', 'fromJohn', 'ofJohn', 'perJohn']) {
+      const tail = `VS Code ${glued} chose Vim`;
+      const decision = classifyB1Evidence(`I use ${tail}`, tail);
+      expect(decision.blockers.some((blocker) => blocker.code === 'PREPOSITIONAL_ATTRIBUTION')).toBe(true);
+    }
+    const aTail = 'VS Code aJohn chose Vim';
+    expect(classifyB1Evidence(`I use ${aTail}`, aTail).blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+    for (const pos of ['iPhone', 'iPad', 'Apple Notes', 'Johnson', 'canvas', 'orbital', 'northwind-labs', 'Microsoft To Do']) {
+      expect({ pos, outcome: classifyB1Evidence(`I use ${pos}`, pos).outcome }).toMatchObject({ outcome: 'direct' });
+    }
+  });
+
+  it('blocks bare symbol+digit tokens without hyphen while keeping explicit hyphen tags and pure symbol/emoji values', () => {
+    for (const value of BARE_SYMBOL_DIGITS) {
+      const decision = classifyB1Evidence(`I use ${value}`, value);
+      expect({ value, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(decision.blockers.some((blocker) => blocker.code === 'UNSUPPORTED_SYMBOL_OR_SCRIPT')).toBe(true);
+      expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `I use ${value}`)).toBe(false);
+      const pref = evaluateRole('preference', `I use ${value}`, `I use ${value}`, value);
+      const fact = evaluateRole('fact', `My editor is ${value}`, `My editor is ${value}`, value);
+      const skill = evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value);
+      expect({ value, pref, fact, skill }).toMatchObject({
+        pref: { ok: false }, fact: { ok: false }, skill: { ok: false },
+      });
+      expect(pref).not.toHaveProperty('confirmation');
+      expect(fact).not.toHaveProperty('confirmation');
+      expect(skill).not.toHaveProperty('confirmation');
+      expect(classifyB1Evidence(`My editor is ${value}`, value).outcome).not.toBe('direct');
+    }
+    for (const value of PURE_SYMBOL_AND_TAG) {
+      for (const text of [`I use ${value}`, `My editor is ${value}`]) {
+        expect({ value, text, outcome: classifyB1Evidence(text, value).outcome }).toMatchObject({ outcome: 'direct' });
+      }
+      expect(evaluateRole('preference', `I use ${value}`, `I use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      if (!value.includes('-')) {
+        expect(evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value))
+          .toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      } else {
+        expect(evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value).ok).toBe(false);
+      }
+    }
+  });
+
+  it('narrows nowzara and records lowercase two-letter residual boundaries', () => {
+    expect(classifyB1Evidence('I use VS Code nowzara chose Vim', 'VS Code nowzara chose Vim').outcome).not.toBe('direct');
+    expect(classifyB1Directness('I use VS Code nowzara chose Vim', 'VS Code nowzara chose Vim').trusted).toBe(false);
+    // Residual P2 boundaries documented in the report (need open-word lexical
+    // knowledge to close without blocking existing canvas/orbital positives):
+    // zaraor, orzara, aszara, johnif, johnas, canzara.
+    for (const value of [
+      'C++', 'C#', 'gpt-4o', 'li-wei-42', 'Café-2037', 'Visual Studio Code', 'Microsoft To Do',
+      'The New York Times', 'John张三', 'Ｖｉｍ', 'ＡＢＣ-１２', 'Foo/Bar', 'America/New_York',
+      'Asia/Shanghai', 'gpt-4o/li-wei', 'C++/CLI', 'canvas', 'Apple Notes', 'northwind-labs',
+      'orbital', 'Johnson', 'iPhone',
+    ]) {
+      expect({ value, outcome: classifyB1Evidence(`I use ${value}`, value).outcome }).toMatchObject({ outcome: 'direct' });
+    }
+  });
+});

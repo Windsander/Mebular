@@ -18,6 +18,7 @@ import {
   tokenHasB1GluedClosedStructure,
   tokenIsGerundClosedVerb,
   tokenIsInflectedClosedVerb,
+  tokenMatchesB1GluedCategory,
   tokenizeB1Capped,
   type B1Token,
 } from './evidence-tokenizer.js';
@@ -169,9 +170,14 @@ function hasB1GenericYouCue(sentence: B1SentenceView, profile: B1EvidenceProfile
 
 export function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boolean {
   const tokens = b1SentencePlainTokens(sentence).filter((token) => !token.isValue);
-  for (let index = 0; index < tokens.length - 1; index += 1) {
+  for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
-    if (token.kind !== 'word' || token.norm !== 'by') continue;
+    if (token.kind !== 'word') continue;
+    const gluedBy = tokenMatchesB1GluedCategory(token, 'enAttributionPreps')
+      && token.norm.startsWith('by');
+    if (token.norm !== 'by' && !gluedBy) continue;
+    if (gluedBy) return true;
+    if (index + 1 >= tokens.length) continue;
     const next = tokens[index + 1]!;
     if (!next.norm || isB1GrammarToken('enFirstPerson', next.norm)) continue;
     if (isB1GrammarToken('enDet', next.norm)) continue;
@@ -194,9 +200,11 @@ export function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boo
 
 export function sentenceHasB1PrepositionalAttribution(sentence: B1SentenceView): boolean {
   const tokens = b1SentencePlainTokens(sentence).filter((token) => !token.isValue);
-  for (let index = 0; index < tokens.length - 1; index += 1) {
+  for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
-    if (token.kind !== 'word' || !isB1GrammarToken('enAttributionPreps', token.norm)) continue;
+    if (token.kind !== 'word' || !b1TokenInCategory(token, 'enAttributionPreps')) continue;
+    if (tokenMatchesB1GluedCategory(token, 'enAttributionPreps')) return true;
+    if (index + 1 >= tokens.length) continue;
     const next = tokens[index + 1]!;
     if (token.norm !== 'per' && (isB1GrammarToken('enFirstPerson', next.norm) || isB1GrammarToken('enDet', next.norm))) continue;
     if (token.norm === 'from' && next.norm === 'now' && tokens[index + 2]?.norm === 'on') continue;

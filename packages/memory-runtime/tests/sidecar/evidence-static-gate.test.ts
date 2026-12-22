@@ -124,6 +124,10 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
       'zhQuestion', 'zhReason',
     ].sort());
     expect(Object.keys(rawObj).some((key) => /(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)/iu.test(key))).toBe(false);
+    const gluedBlock = /const B1_GLUED_BLOCKED_CATEGORIES[^=]*=\s*Object\.freeze\(\[([\s\S]*?)\] as const\)/u.exec(SOURCES['evidence-tokenizer.ts']!)?.[1] ?? '';
+    const gluedCategories = [...gluedBlock.matchAll(/'([^']+)'/gu)].map((match) => match[1]!);
+    expect(gluedCategories.length).toBe(new Set(gluedCategories).size);
+    expect([...gluedCategories].sort()).toEqual(Object.keys(rawObj).sort());
 
     const metaBlock = /const categoryMeta:[^=]+= Object\.freeze\(\{([\s\S]*?)\n\}\);/u.exec(GRAMMAR_SOURCE)?.[1] ?? '';
     const metaKeys = [...metaBlock.matchAll(/\n {2}(\w+): \{/gu)].map((match) => match[1]!);

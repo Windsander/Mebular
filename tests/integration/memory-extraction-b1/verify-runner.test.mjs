@@ -143,7 +143,9 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.rolePolicyPunctuationRejected === true && check.rolePolicySplitClosedRejected === true
       && check.rolePolicyChineseConjunctionRejected === true
       && check.slashPathException === true && check.symbolSpanPurity === true
-      && check.gluedClosedAtomRejected === true && check.derivedFormsRejected === true
+      && check.gluedClosedAtomRejected === true && check.mixedCaseGluedRejected === true
+      && check.gluedCategoryAudit === true && check.bareSymbolDigitsRejected === true
+      && check.derivedFormsRejected === true
       && check.fenceIsolation === true && check.crlfFenceIsolation === true
       && check.contextInputCap === true
       && check.summaryOnlyRejected === true && check.summaryBlockerCapPreserved === true)).toBe(true);

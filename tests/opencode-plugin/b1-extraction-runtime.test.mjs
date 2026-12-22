@@ -1341,6 +1341,7 @@ describe('B1 PR-3b repair: plugin deletion query fail-closed cleanup and prompt 
       const entry = writeEntry(h.spool, {
         state: 'buffered',
         overrides: {
+          domain: 'agent:opencode',
           chunks: [
             { sourceChunkId: c1, messageId: 'u_pg1', role: 'user', chunkIndex: 0, contentHash: '8'.repeat(64), text: 'pagination deleted content' },
             { sourceChunkId: c2, messageId: 'u_pg2', role: 'user', chunkIndex: 1, contentHash: '9'.repeat(64), text: 'pagination kept content' },
@@ -1558,6 +1559,103 @@ describe('B1 PR-3b repair: plugin deletion query fail-closed cleanup and prompt 
       expect(assistantChunk.transcriptTruncated).toBe(true);
     } finally {
       h.close();
+    }
+  });
+
+
+  it('P1-D deletion scope queries do not kill unrelated domain/thread and never invent agent:<id> domain', async () => {
+    const h = makeHarness();
+    try {
+      const entry = writeEntry(h.spool, {
+        state: 'buffered',
+        overrides: { domain: 'agent:opencode', threadId: 'ses_1' },
+      });
+      const filters = [];
+      h.setDeletionRequest(async (path, body) => {
+        filters.push(body);
+        if (body.threadId) {
+          const tomb = { state: 'committed', tombstoneId: 'tb_other_thread', scope: 'thread', domain: 'agent:other', threadId: 'th_other', deletedAt: T0 - 100 };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        if (body.domain) {
+          const tomb = { state: 'committed', tombstoneId: 'tb_other_domain', scope: 'domain', domain: 'agent:other', deletedAt: T0 - 100 };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        return { ok: true, status: 200, data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] } };
+      });
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.getEntry(entry.batchId) === null);
+      expect(filters.some((body) => body.threadId === 'ses_1')).toBe(true);
+      expect(filters.some((body) => body.domain === 'agent:opencode')).toBe(true);
+      expect(h.calls.generate).toHaveLength(1);
+      expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(1);
+    } finally {
+      h.close();
+    }
+    const h2 = makeHarness();
+    try {
+      const entry = writeEntry(h2.spool);
+      const filters = [];
+      h2.setDeletionRequest(async (path, body) => {
+        filters.push(body);
+        return { ok: true, status: 200, data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] } };
+      });
+      await h2.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h2.spool.getEntry(entry.batchId) === null);
+      // No explicit entry domain: never fabricate agent:<agentId> as a domain.
+      expect(filters.some((body) => body.domain === 'agent:opencode')).toBe(false);
+      expect(h2.calls.generate).toHaveLength(1);
+    } finally {
+      h2.close();
+    }
+  });
+
+  it('P1-D B1 scope proof: same-ms replay blocked, post-delete new batch/request/source allowed', async () => {
+    const h = makeHarness();
+    try {
+      const entry = writeEntry(h.spool, {
+        state: 'buffered',
+        overrides: { domain: 'agent:opencode', threadId: 'ses_1', createdAt: T0, originCreatedAt: T0, expiresAt: T0 + B1_SPOOL_TTL_MS },
+      });
+      h.setDeletionRequest(async (path, body) => {
+        if (body.threadId) {
+          const tomb = { state: 'committed', tombstoneId: 'tb_thread_same_ms', scope: 'thread', domain: 'agent:opencode', threadId: 'ses_1', deletedAt: T0 };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        return { ok: true, status: 200, data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] } };
+      });
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.getEntry(entry.batchId) === null);
+      expect(h.calls.generate).toHaveLength(0);
+      expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
+      expect(h.spool.getDeadLetterAudit().some((item) => item.batchId === entry.batchId && item.reason === 'deleted_target_skipped')).toBe(true);
+    } finally {
+      h.close();
+    }
+    const h2 = makeHarness();
+    try {
+      const freshChunks = b1Chunks('ses_1').map((chunk) => ({ ...chunk, at: T0 + 1 }));
+      const entry = writeEntry(h2.spool, {
+        state: 'buffered',
+        overrides: {
+          domain: 'agent:opencode', threadId: 'ses_1', chunks: freshChunks,
+          createdAt: T0 + 1, originCreatedAt: T0 + 1, expiresAt: T0 + 1 + B1_SPOOL_TTL_MS,
+        },
+      });
+      h2.setDeletionRequest(async (path, body) => {
+        if (body.threadId) {
+          const tomb = { state: 'committed', tombstoneId: 'tb_thread_old', scope: 'thread', domain: 'agent:opencode', threadId: 'ses_1', deletedAt: T0 };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        return { ok: true, status: 200, data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] } };
+      });
+      await h2.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h2.spool.getEntry(entry.batchId) === null);
+      expect(h2.calls.generate).toHaveLength(1);
+      expect(h2.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(1);
+      expect(h2.spool.getDeadLetterAudit().some((item) => item.batchId === entry.batchId)).toBe(false);
+    } finally {
+      h2.close();
     }
   });
 });

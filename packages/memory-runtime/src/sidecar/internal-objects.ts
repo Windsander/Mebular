@@ -826,14 +826,26 @@ export class MemoryObjectService implements SidecarObjectsApi {
         bodyHash: sha256Hex(canonicalJson(body)),
         tokenId,
       } : undefined;
+      const nowMs = this.now();
+      const bodyDomain = typeof body.domain === 'string' && body.domain.length > 0
+        ? body.domain
+        : (body.kind === 'self_record' && typeof body.agentId === 'string' && body.agentId.length > 0
+          ? `agent:${body.agentId}` : undefined);
       await this.local.outbox.enqueue({
         id,
         requestId,
         endpoint: '/internal-object',
         method: 'POST',
         body,
-        createdAt: this.now(),
-        ...(capabilityScope ? { meta: { capabilityScope } } : {}),
+        createdAt: nowMs,
+        meta: {
+          ...(capabilityScope ? { capabilityScope } : {}),
+          originCreatedAt: nowMs,
+          originExplicit: true,
+          requestId,
+          ...(bodyDomain ? { domain: bodyDomain } : {}),
+          ...(typeof body.threadId === 'string' && body.threadId.length > 0 ? { threadId: body.threadId } : {}),
+        },
         ...(typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt) && body.expiresAt > 0
           ? { expiresAt: body.expiresAt }
           : {}),

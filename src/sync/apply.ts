@@ -123,6 +123,23 @@ async function resolveRemoteDeletionLedger(
   return ledger;
 }
 
+async function isResurrectionBlocked(
+  storage: StorageAdapter,
+  options: ApplyRemoteEventOptions,
+  nodeId: string,
+  resolvedLedger?: RemoteDeletionLedger | null,
+): Promise<boolean> {
+  const ledger = resolvedLedger !== undefined
+    ? resolvedLedger
+    : await resolveRemoteDeletionLedger(storage, options);
+  if (!ledger) return false;
+  const matches = (ledger as unknown as { matchesDeletion?: (origin: Record<string, unknown>) => { blocked?: boolean } })
+    .matchesDeletion;
+  if (typeof matches !== 'function') return false;
+  if (matches.call(ledger, { recordId: nodeId })?.blocked === true) return true;
+  return matches.call(ledger, { detailId: nodeId })?.blocked === true;
+}
+
 async function recordRemoteDeletion(
   storage: StorageAdapter,
   event: Event,
@@ -157,7 +174,10 @@ async function recordRemoteDeletion(
   const content = (node?.content && typeof node.content === 'object' && !Array.isArray(node.content))
     ? node.content as Record<string, unknown>
     : {};
-  const targetType = node?.type === 'detail_record' ? 'detail' : 'record';
+  const targetType = node?.type === 'detail_record'
+    || (metadata.internalObject && typeof metadata.internalObject === 'object' && !Array.isArray(metadata.internalObject)
+      && (metadata.internalObject as Record<string, unknown>).kind === 'detail_record')
+    ? 'detail' : 'record';
   const domain = normalizeNamespace(node?.namespace ?? event.namespace ?? 'default');
   const threadId = typeof content.threadId === 'string'
     ? content.threadId
@@ -184,6 +204,9 @@ async function recordRemoteDeletion(
   if (typeof identity.requestId === 'string' && identity.requestId.length > 0) requestIds.push(identity.requestId);
   if (typeof metadata.requestId === 'string' && metadata.requestId.length > 0) requestIds.push(metadata.requestId);
   const sourceChunkIds: string[] = [];
+  if (typeof provenance.sourceChunkId === 'string' && provenance.sourceChunkId.length > 0) {
+    sourceChunkIds.push(provenance.sourceChunkId);
+  }
   if (Array.isArray(provenance.sourceChunkIds)) {
     for (const value of provenance.sourceChunkIds) {
       if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
@@ -199,16 +222,20 @@ async function recordRemoteDeletion(
     }
   }
   const deletedAt = node && typeof node.deletedAt === 'number' ? node.deletedAt : eventDeletionTime;
+  const recordIds = targetType === 'detail' && Array.isArray(content.recordIds)
+    ? content.recordIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
   await ledger.appendCommitted({
     operationId: `delop_sync_${event.id}`,
     tombstones: [{
       targetType,
       targetId: nodeId,
       ...(targetType === 'detail' ? { detailId: nodeId } : { recordId: nodeId }),
+      ...(targetType === 'detail' && recordIds.length > 0 ? { recordIds: [...new Set(recordIds)] } : {}),
       scope: targetType === 'detail' ? 'detail' : 'record',
       domain,
       ...(threadId ? { threadId } : {}),
-      ...(contentHash ? { contentHash } : {}),
+      ...(contentHash ? { contentHash, hashKind: targetType === 'detail' ? 'detail_text' : 'record_semantic' } : {}),
       ...(clientItemId ? { clientItemId } : {}),
       ...(batchIds.length > 0 ? { batchIds: [...new Set(batchIds)] } : {}),
       ...(requestIds.length > 0 ? { requestIds: [...new Set(requestIds)] } : {}),
@@ -276,6 +303,10 @@ async function applyNodeCreated(
 ): Promise<ApplyResult> {
   const node = sanitizeNodeForSyncOrigin(event.data.node as Node, options);
   const local = await storage.getNode(node.id);
+  if (await isResurrectionBlocked(storage, options, node.id)) {
+    await commitRemote(storage, event, permit, {});
+    return { status: 'stale' };
+  }
   if (!local) {
     await commitRemote(storage, event, permit, { puts: [withEventClock(node, event)] });
     return { status: 'applied' };
@@ -311,6 +342,10 @@ async function applyNodeUpdated(
   const nodeId = event.data.nodeId as string;
   const newVersion = sanitizeNodeForSyncOrigin(event.data.newVersion as Node, options);
   const local = await storage.getNode(nodeId);
+  if (await isResurrectionBlocked(storage, options, nodeId)) {
+    await commitRemote(storage, event, permit, {});
+    return { status: 'stale' };
+  }
   if (!local) {
     await commitRemote(storage, event, permit, { puts: [withEventClock(newVersion, event)] });
     return { status: 'applied' };

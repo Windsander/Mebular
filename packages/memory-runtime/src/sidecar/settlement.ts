@@ -605,6 +605,7 @@ export class SettlementRuntime {
         ? this.ingest.applyReplayedOutbox(item, data)
         : this.objects.applyReplayedItem(item, data)),
       onBeforeReplay: (item) => this.ingest.prepareOutboxReplayForDeletion(item),
+      onDeletionRace: (item) => this.ingest.handleDeletionRaceSkip(item),
       onComplete: async (item, outcome) => {
         if (outcome === 'dead') {
           void this.diagnostics?.append('error', 'outbox_dead', {

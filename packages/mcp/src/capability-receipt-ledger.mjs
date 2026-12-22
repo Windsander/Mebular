@@ -300,6 +300,18 @@ export class CapabilityReceiptLedger {
     return map;
   }
 
+  requestCreatedAt(requestId) {
+    if (typeof requestId !== 'string' || requestId.length === 0) return null;
+    let earliest = null;
+    for (const record of this.ledger.records) {
+      if (record.recordType !== 'receipt' || record.requestId !== requestId) continue;
+      if (record.event !== 'seen' && record.event !== 'committed') continue;
+      const at = isSafeTime(record.createdAt) ? record.createdAt : record.seenAt;
+      if (isSafeTime(at) && (earliest === null || at < earliest)) earliest = at;
+    }
+    return earliest;
+  }
+
   _receiptSummary(entry) {
     const status = entry.committed ? 'committed' : 'seen';
     return {

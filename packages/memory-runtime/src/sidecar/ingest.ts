@@ -37,10 +37,13 @@ import { isB1ModelExtractor } from './role-policy.js';
 import {
   buildDetailAttestationBody,
   buildWriteAttestationBody,
+  computeDetailItemDigests,
+  computeWriteItemDigests,
 } from './provenance-attestation.js';
 import type { B1CandidateExtractionMeta } from './candidates.js';
 import {
   finalizeB1DetailProvenance,
+  finalizeB1WriteProvenance,
   type B1WriteIdentity,
 } from './b1-ingest.js';
 import {
@@ -72,8 +75,9 @@ import {
 import { SidecarSettlementError } from './errors.js';
 import {
   LocalDeletionMirror,
-  findDeletionMatch,
+  findDeletionMatchIndexed,
   type DeletionMirrorEntry,
+  type DeletionMirrorIndex,
 } from './deletion-mirror.js';
 import { heuristicCandidates } from './heuristic.js';
 import type { LifecycleGate } from './lifecycle-gate.js';
@@ -296,6 +300,19 @@ interface LedgerBatchContext {
   mode: ExtractionBatchMode;
   bodyHash: string;
   sourceChunkIds?: string[];
+  domain?: string;
+  threadId?: string;
+  createdAt?: number;
+}
+
+interface DeletionOriginContext {
+  batchId?: string | null;
+  requestId?: string | null;
+  domain?: string | null;
+  threadId?: string | null;
+  createdAt?: number | null;
+  b1?: boolean;
+  explicit?: boolean;
 }
 
 export interface IngestBatchQueryOptions {
@@ -333,6 +350,8 @@ interface StoredExtraction {
   extractionMeta?: B1CandidateExtractionMeta;
   /** Durable batch ledger linkage for pending extractions. */
   ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
+  /** Earliest trusted request/chunk time and authoritative route domain. */
+  receivedAt?: number;
 }
 
 interface IdempotencyEntry {
@@ -358,6 +377,7 @@ interface SettlementOutcome {
   degraded: boolean;
   warnings: string[];
   status: 'completed' | 'pending' | 'failed';
+  skipped?: boolean;
 }
 
 interface ReplayRecordClassification {
@@ -408,6 +428,8 @@ interface CandidateContext {
   b1Extraction?: B1CandidateExtractionMeta;
   ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
   receivedAt?: number;
+  originCreatedAt?: number;
+  domain?: string;
 }
 
 interface FactIdentity {
@@ -839,6 +861,7 @@ export class IngestService {
   private readonly extractionTtlMs: number;
   private readonly batchLedger: ExtractionBatchLedger;
   private readonly diagnostics: DiagnosticLog | null;
+  private readonly deletionMirrorCache: LocalDeletionMirror;
   private tail: Promise<void> = Promise.resolve();
 
   private ingested = 0;
@@ -875,6 +898,7 @@ export class IngestService {
     this.batchLedger = options.batchLedger
       ?? new ExtractionBatchLedger({ dataDir: options.local.root, now: () => this.now() });
     this.diagnostics = options.diagnostics ?? null;
+    this.deletionMirrorCache = new LocalDeletionMirror(options.local.root);
     // putStagingChunk 已在 ingest chain 内；只能使用 unlocked 变体避免 self-chain 死锁。
     this.local.setStagingDependencyHandler((ids) => this.expireStagingDependenciesUnlocked(ids));
     this.local.setMaintenanceDependencyHandler((ids) => this.expireStagingDependencies(ids));
@@ -908,10 +932,6 @@ export class IngestService {
     };
   }
 
-  private deletionMirror(): LocalDeletionMirror {
-    return new LocalDeletionMirror(this.local.root);
-  }
-
   private emitDeletionExcluded(kind: string, skipped: number, action: string, endpoint?: string, itemId?: string): void {
     try {
       void this.diagnostics?.append('info', 'deletion_target_excluded', {
@@ -939,37 +959,83 @@ export class IngestService {
     }
   }
 
-  private loadDeletionEntriesOrThrow(): DeletionMirrorEntry[] {
-    const loaded = this.deletionMirror().load();
-    if (!loaded.available) {
+  private loadDeletionEntriesOrThrow(): { entries: DeletionMirrorEntry[]; index: DeletionMirrorIndex } {
+    const { load, index } = this.deletionMirrorCache.loadWithIndex();
+    if (!load.available) {
       throw new SidecarSettlementError(
         'deletion_ledger_unavailable',
         'deletion ledger 不可用，拒绝 staging/outbox 重放（fail-closed）',
-        { status: 503, retryable: true, details: { reason: loaded.reason } },
+        { status: 503, retryable: true, details: { reason: load.reason } },
       );
     }
-    return loaded.entries;
+    return { entries: load.entries, index };
   }
 
-  private deletionOriginForChunk(chunk: RawChunk, ledger?: LedgerBatchContext | null) {
+  private static recordTargetHit(index: DeletionMirrorIndex, recordIds: readonly string[]): boolean {
+    for (const id of recordIds) {
+      if (index.byRecordId.get(id) !== undefined) return true;
+    }
+    return false;
+  }
+
+  private earliestTrustedTime(...values: Array<number | null | undefined>): number | undefined {
+    let earliest: number | undefined;
+    for (const value of values) {
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+        if (earliest === undefined || value < earliest) earliest = value;
+      }
+    }
+    return earliest;
+  }
+
+  private deletionOriginForChunk(
+    chunk: RawChunk,
+    ledger?: (LedgerBatchContext & DeletionOriginContext) | DeletionOriginContext | null,
+    extra: DeletionOriginContext = {},
+  ) {
+    const ctx: DeletionOriginContext = ledger && typeof ledger === 'object' ? ledger as DeletionOriginContext : {};
+    const createdAt = this.earliestTrustedTime(
+      typeof (chunk as unknown as { at?: unknown }).at === 'number' ? (chunk as unknown as { at: number }).at : undefined,
+      typeof ctx.createdAt === 'number' ? ctx.createdAt : undefined,
+      extra.createdAt,
+    );
+    // RawChunk has no inherent domain; only trusted route/extraction domain is used.
+    const domain = typeof extra.domain === 'string' && extra.domain.length > 0
+      ? extra.domain
+      : (typeof ctx.domain === 'string' && ctx.domain.length > 0 ? ctx.domain : undefined);
+    const threadId = (typeof chunk.threadId === 'string' && chunk.threadId.length > 0 ? chunk.threadId : undefined)
+      ?? (typeof ctx.threadId === 'string' && ctx.threadId.length > 0 ? ctx.threadId : undefined)
+      ?? (typeof extra.threadId === 'string' && extra.threadId.length > 0 ? extra.threadId : undefined);
+    const batchIds = [
+      ...(typeof chunk.batchId === 'string' ? [chunk.batchId] : []),
+      ...(typeof ctx.batchId === 'string' && ctx.batchId.length > 0 ? [ctx.batchId] : []),
+      ...(typeof extra.batchId === 'string' && extra.batchId.length > 0 ? [extra.batchId] : []),
+    ];
+    const requestIds = [
+      ...(typeof chunk.requestId === 'string' ? [chunk.requestId] : []),
+      ...(typeof ctx.requestId === 'string' && ctx.requestId.length > 0 ? [ctx.requestId] : []),
+      ...(typeof extra.requestId === 'string' && extra.requestId.length > 0 ? [extra.requestId] : []),
+    ];
     return {
-      sourceChunkIds: [
-        ...(typeof chunk.sourceChunkId === 'string' ? [chunk.sourceChunkId] : []),
-      ],
-      batchIds: [
-        ...(typeof chunk.batchId === 'string' ? [chunk.batchId] : []),
-        ...(ledger?.batchId ? [ledger.batchId] : []),
-      ],
-      requestIds: [
-        ...(typeof chunk.requestId === 'string' ? [chunk.requestId] : []),
-        ...(ledger?.requestId ? [ledger.requestId] : []),
-      ],
-      contentHash: chunk.contentHash,
-      threadId: chunk.threadId,
+      sourceChunkIds: typeof chunk.sourceChunkId === 'string' ? [chunk.sourceChunkId] : [],
+      batchIds: [...new Set(batchIds)],
+      requestIds: [...new Set(requestIds)],
+      contentHash: typeof chunk.contentHash === 'string' ? chunk.contentHash : undefined,
+      hashKind: 'chunk_text' as const,
+      ...(domain ? { domain } : {}),
+      ...(threadId ? { threadId } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      b1: true,
+      explicit: false,
     };
   }
 
-  private deletionOriginForWriteItem(item: CapabilityWriteItem, batchId?: string | null, fallbackRequestId?: string | null) {
+  private deletionOriginForWriteItem(
+    item: CapabilityWriteItem,
+    batchId?: string | null,
+    fallbackRequestId?: string | null,
+    context: DeletionOriginContext = {},
+  ) {
     const raw = item as unknown as Record<string, unknown>;
     const provenance = isObject(raw.provenance) ? raw.provenance : {};
     const extraction = isObject(raw.extraction) ? raw.extraction : {};
@@ -980,9 +1046,12 @@ export class IngestService {
       ...(typeof provExtraction.batchId === 'string' ? [provExtraction.batchId] : []),
       ...(typeof provenance.batchId === 'string' ? [provenance.batchId] : []),
       ...(typeof batchId === 'string' && batchId.length > 0 ? [batchId] : []),
+      ...(typeof context.batchId === 'string' && context.batchId.length > 0 ? [context.batchId] : []),
     ];
     const sourceChunkIds: unknown[] = [];
+    if (typeof provenance.sourceChunkId === 'string') sourceChunkIds.push(provenance.sourceChunkId);
     if (Array.isArray(provenance.sourceChunkIds)) sourceChunkIds.push(...provenance.sourceChunkIds);
+    if (Array.isArray(raw.sourceChunkIds)) sourceChunkIds.push(...raw.sourceChunkIds);
     for (const field of ['evidence', 'spans', 'evidenceRefs']) {
       if (!Array.isArray(provenance[field])) continue;
       for (const entry of provenance[field] as unknown[]) {
@@ -993,30 +1062,53 @@ export class IngestService {
       ...(typeof raw.requestId === 'string' ? [raw.requestId] : []),
       ...(typeof provenance.requestId === 'string' ? [provenance.requestId] : []),
       ...(typeof fallbackRequestId === 'string' && fallbackRequestId.length > 0 ? [fallbackRequestId] : []),
+      ...(typeof context.requestId === 'string' && context.requestId.length > 0 ? [context.requestId] : []),
     ];
+    const domain = typeof raw.domain === 'string' && raw.domain.length > 0
+      ? raw.domain
+      : (typeof context.domain === 'string' && context.domain.length > 0 ? context.domain : undefined);
+    const threadId = typeof raw.threadId === 'string' && raw.threadId.length > 0
+      ? raw.threadId
+      : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0
+        ? provenance.threadId
+        : (typeof context.threadId === 'string' && context.threadId.length > 0 ? context.threadId : undefined));
+    const createdAt = this.earliestTrustedTime(context.createdAt);
+    const contentHash = typeof raw.contentHash === 'string' && raw.contentHash.length > 0
+      ? raw.contentHash
+      : (typeof provenance.contentHash === 'string' && provenance.contentHash.length > 0
+        ? provenance.contentHash : undefined);
     return {
       clientItemId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
-      contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
-      batchIds,
-      sourceChunkIds: sourceChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0),
+      ...(contentHash ? { contentHash, hashKind: 'record_semantic' as const } : {}),
+      batchIds: [...new Set(batchIds)],
+      sourceChunkIds: [...new Set(sourceChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0))],
       requestIds: [...new Set(requestIds)],
-      ...(typeof raw.domain === 'string' && raw.domain.length > 0 ? { domain: raw.domain } : {}),
-      ...(typeof raw.threadId === 'string' && raw.threadId.length > 0
-        ? { threadId: raw.threadId }
-        : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0 ? { threadId: provenance.threadId } : {})),
+      ...(domain ? { domain } : {}),
+      ...(threadId ? { threadId } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      b1: context.b1 !== false,
+      explicit: context.explicit === true,
     };
   }
 
-  private deletionOriginForDetailItem(item: CapabilityDetailWriteItem, batchId?: string | null, fallbackRequestId?: string | null) {
+  private deletionOriginForDetailItem(
+    item: CapabilityDetailWriteItem,
+    batchId?: string | null,
+    fallbackRequestId?: string | null,
+    context: DeletionOriginContext = {},
+  ) {
     const raw = item as unknown as Record<string, unknown>;
     const provenance = isObject(raw.provenance) ? raw.provenance : {};
     const sourceChunkIds: string[] = [];
     if (typeof provenance.sourceChunkId === 'string') sourceChunkIds.push(provenance.sourceChunkId);
-    for (const field of ['spans', 'evidenceRefs']) {
-      if (Array.isArray(provenance[field])) {
-        for (const entry of provenance[field] as unknown[]) {
-          if (isObject(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
-        }
+    if (typeof provenance.sourceChunkIds === 'string') sourceChunkIds.push(provenance.sourceChunkIds);
+    if (Array.isArray(provenance.sourceChunkIds)) {
+      for (const value of provenance.sourceChunkIds) if (typeof value === 'string') sourceChunkIds.push(value);
+    }
+    for (const field of ['spans', 'evidenceRefs', 'evidence']) {
+      if (!Array.isArray(provenance[field])) continue;
+      for (const entry of provenance[field] as unknown[]) {
+        if (isObject(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
       }
     }
     const recordIds = Array.isArray(raw.recordIds)
@@ -1026,41 +1118,101 @@ export class IngestService {
       ...(typeof raw.requestId === 'string' ? [raw.requestId] : []),
       ...(typeof provenance.requestId === 'string' ? [provenance.requestId] : []),
       ...(typeof fallbackRequestId === 'string' && fallbackRequestId.length > 0 ? [fallbackRequestId] : []),
+      ...(typeof context.requestId === 'string' && context.requestId.length > 0 ? [context.requestId] : []),
+    ];
+    const domain = typeof raw.domain === 'string' && raw.domain.length > 0
+      ? raw.domain
+      : (typeof context.domain === 'string' && context.domain.length > 0 ? context.domain : undefined);
+    const threadId = typeof raw.threadId === 'string' && raw.threadId.length > 0
+      ? raw.threadId
+      : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0
+        ? provenance.threadId
+        : (typeof context.threadId === 'string' && context.threadId.length > 0 ? context.threadId : undefined));
+    const createdAt = this.earliestTrustedTime(context.createdAt);
+    const text = typeof raw.text === 'string' ? raw.text : null;
+    const contentHash = text !== null
+      ? `sha256:${sha256Hex(text)}`
+      : (typeof raw.contentHash === 'string' && raw.contentHash.length > 0 ? raw.contentHash : undefined);
+    const batchIds = [
+      ...(typeof batchId === 'string' && batchId.length > 0 ? [batchId] : []),
+      ...(typeof context.batchId === 'string' && context.batchId.length > 0 ? [context.batchId] : []),
     ];
     return {
       clientItemId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
-      detailId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
       recordIds,
-      contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
-      batchIds: typeof batchId === 'string' && batchId.length > 0 ? [batchId] : [],
-      sourceChunkIds,
+      ...(contentHash ? { contentHash, hashKind: 'detail_text' as const } : {}),
+      batchIds: [...new Set(batchIds)],
+      sourceChunkIds: [...new Set(sourceChunkIds)],
       requestIds: [...new Set(requestIds)],
-      ...(typeof raw.domain === 'string' && raw.domain.length > 0 ? { domain: raw.domain } : {}),
-      ...(typeof raw.threadId === 'string' && raw.threadId.length > 0
-        ? { threadId: raw.threadId }
-        : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0 ? { threadId: provenance.threadId } : {})),
+      ...(domain ? { domain } : {}),
+      ...(threadId ? { threadId } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      b1: context.b1 !== false,
+      explicit: context.explicit === true,
     };
+  }
+
+  private isValidB1WriteProvenanceShape(provenance: unknown): boolean {
+    if (!isObject(provenance)) return false;
+    if (provenance.evidenceVersion !== 1) return false;
+    if (provenance.trustPolicyVersion !== 'b1-trust-v1') return false;
+    if (typeof provenance.trustScore !== 'string' || !/^[0-9]+\.[0-9]{4}$/.test(provenance.trustScore)) return false;
+    if (!['explicit', 'policy', 'none'].includes(String(provenance.confirmation))) return false;
+    if (!['verified', 'partial', 'summary_only', 'legacy_unverified', 'unverified_external'].includes(String(provenance.evidenceStatus))) return false;
+    if (!Array.isArray(provenance.evidence) || provenance.evidence.length === 0) return false;
+    const extraction = provenance.extraction;
+    if (!isObject(extraction) || extraction.schemaVersion !== 'b1'
+      || !['host', 'local', 'api', 'heuristic'].includes(String(extraction.extractor))
+      || typeof extraction.degraded !== 'boolean') return false;
+    for (const entry of provenance.evidence) {
+      if (!isObject(entry)) return false;
+      if (typeof entry.sourceChunkId !== 'string' || !/^c_[0-9a-f]{40}$/.test(entry.sourceChunkId)) return false;
+      if (typeof entry.messageId !== 'string' || entry.messageId.length === 0) return false;
+      if (!['user', 'assistant', 'tool', 'system'].includes(String(entry.role))) return false;
+      if (typeof entry.contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(entry.contentHash)) return false;
+      if (typeof entry.quoteKind !== 'string' || typeof entry.verification !== 'string') return false;
+      if (!isObject(entry.detailRef)) return false;
+      const ref = entry.detailRef;
+      if (typeof ref.detailDomain !== 'string' || ref.detailDomain.length === 0
+        || typeof ref.detailKind !== 'string' || ref.detailKind.length === 0
+        || typeof ref.threadId !== 'string' || ref.threadId.length === 0
+        || ref.sourceChunkId !== entry.sourceChunkId || ref.messageId !== entry.messageId
+        || ref.role !== entry.role || ref.contentHash !== entry.contentHash
+        || !Number.isSafeInteger(ref.chunkIndex as number) || (ref.chunkIndex as number) < 0) return false;
+    }
+    return true;
+  }
+
+  private isValidB1DetailProvenanceShape(provenance: unknown): boolean {
+    if (!isObject(provenance)) return false;
+    if (provenance.evidenceVersion !== 1) return false;
+    if (typeof provenance.sourceChunkId !== 'string' || !/^c_[0-9a-f]{40}$/.test(provenance.sourceChunkId)) return false;
+    if (typeof provenance.messageId !== 'string' || provenance.messageId.length === 0) return false;
+    if (!['user', 'assistant', 'tool', 'system'].includes(String(provenance.role))) return false;
+    if (provenance.normalizationVersion !== B1_NORMALIZATION_VERSION) return false;
+    if (provenance.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) return false;
+    if (!Array.isArray(provenance.spans) || !Array.isArray(provenance.evidenceRefs)) return false;
+    for (const entry of [...provenance.spans, ...provenance.evidenceRefs]) {
+      if (!isObject(entry)) return false;
+      if (typeof entry.recordId !== 'string' || entry.recordId.length === 0) return false;
+      if (typeof entry.sourceChunkId !== 'string' || entry.sourceChunkId.length === 0) return false;
+    }
+    return true;
   }
 
   private filterChunksForDeletion(
     chunks: RawChunk[],
     warnings: string[],
-    ledger?: LedgerBatchContext | null,
+    ledger?: (LedgerBatchContext & DeletionOriginContext) | DeletionOriginContext | null,
+    extra: DeletionOriginContext = {},
   ): RawChunk[] {
     if (chunks.length === 0) return chunks;
-    const entries = this.loadDeletionEntriesOrThrow();
+    const { index } = this.loadDeletionEntriesOrThrow();
     let skipped = 0;
     const kept: RawChunk[] = [];
     for (const chunk of chunks) {
-      const origin = this.deletionOriginForChunk(chunk, ledger);
-      const match = findDeletionMatch(entries, {
-        ...origin,
-        sourceChunkIds: origin.sourceChunkIds,
-        batchIds: origin.batchIds,
-        requestIds: origin.requestIds,
-        contentHash: origin.contentHash,
-        threadId: origin.threadId,
-      });
+      const origin = this.deletionOriginForChunk(chunk, ledger, extra);
+      const match = findDeletionMatchIndexed(index, origin);
       if (match) skipped += 1;
       else kept.push(chunk);
     }
@@ -1078,13 +1230,20 @@ export class IngestService {
     warnings: string[],
   ): CapabilityWriteItem[] {
     if (items.length === 0) return items;
-    const entries = this.loadDeletionEntriesOrThrow();
-    const batchId = context.b1Extraction?.batchId ?? null;
+    const { index } = this.loadDeletionEntriesOrThrow();
+    const batchId = context.b1Extraction?.batchId ?? context.ledgerBatch?.batchId ?? null;
+    const originContext: DeletionOriginContext = {
+      ...(context.originCreatedAt !== undefined ? { createdAt: context.originCreatedAt } : {}),
+      ...(context.receivedAt !== undefined ? { createdAt: context.receivedAt } : {}),
+      ...(context.threadId ? { threadId: context.threadId } : {}),
+      b1: true,
+      explicit: false,
+    };
     let skipped = 0;
     const kept: CapabilityWriteItem[] = [];
     for (const item of items) {
-      const origin = this.deletionOriginForWriteItem(item, batchId);
-      const match = findDeletionMatch(entries, origin);
+      const origin = this.deletionOriginForWriteItem(item, batchId, null, originContext);
+      const match = findDeletionMatchIndexed(index, origin);
       if (match) skipped += 1;
       else kept.push(item);
     }
@@ -1102,20 +1261,21 @@ export class IngestService {
     warnings: string[],
   ): CapabilityDetailWriteItem[] {
     if (items.length === 0) return items;
-    const entries = this.loadDeletionEntriesOrThrow();
-    const batchId = context.b1Extraction?.batchId ?? null;
+    const { index } = this.loadDeletionEntriesOrThrow();
+    const batchId = context.b1Extraction?.batchId ?? context.ledgerBatch?.batchId ?? null;
+    const originContext: DeletionOriginContext = {
+      ...(context.originCreatedAt !== undefined ? { createdAt: context.originCreatedAt } : {}),
+      ...(context.receivedAt !== undefined ? { createdAt: context.receivedAt } : {}),
+      ...(context.threadId ? { threadId: context.threadId } : {}),
+      b1: true,
+      explicit: false,
+    };
     let skipped = 0;
     const kept: CapabilityDetailWriteItem[] = [];
     for (const item of items) {
-      const origin = this.deletionOriginForDetailItem(item, batchId);
-      const recordMatched = entries.some((entry) => Boolean(entry.recordId && origin.recordIds.includes(entry.recordId)));
-      const match = recordMatched ? true : Boolean(findDeletionMatch(entries, {
-        clientItemId: origin.clientItemId,
-        contentHash: origin.contentHash,
-        batchIds: origin.batchIds,
-        sourceChunkIds: origin.sourceChunkIds,
-        requestIds: origin.requestIds,
-      }));
+      const origin = this.deletionOriginForDetailItem(item, batchId, null, originContext);
+      const recordMatched = IngestService.recordTargetHit(index, origin.recordIds ?? []);
+      const match = recordMatched ? true : Boolean(findDeletionMatchIndexed(index, origin));
       if (match) skipped += 1;
       else kept.push(item);
     }
@@ -1127,12 +1287,84 @@ export class IngestService {
     return kept;
   }
 
-  async prepareOutboxReplayForDeletion(item: OutboxItem): Promise<{ action: 'allow' | 'settled' }> {
+  /** Capability 409 tombstone race on replay: clear staging and audit skip, never dead/retry body residue. */
+  async handleDeletionRaceSkip(item: OutboxItem): Promise<void> {
+    const meta = isObject(item.meta) ? item.meta : {};
+    const staleStagingIds = Array.isArray(meta.stagingChunkIds)
+      ? meta.stagingChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    if (staleStagingIds.length > 0) {
+      await this.clearStagingForDeletionStrict(staleStagingIds);
+    }
+    const body = isObject(item.body) ? item.body : {};
+    const items = Array.isArray(body.items) ? body.items.filter(isObject) : [];
+    const skipped = Math.max(1, items.length);
+    this.deletedTargetSkipped += skipped;
+    this.emitDeletionExcluded('outbox-race', skipped, 'skipped', item.endpoint, item.id);
+  }
+
+  async prepareOutboxReplayForDeletion(
+    item: OutboxItem,
+  ): Promise<{ action: 'allow' | 'settled' | 'dead'; reason?: string }> {
+    if (item.endpoint === '/internal-object') {
+      const body = isObject(item.body) ? item.body : {};
+      if (body.op === 'get' || body.op === 'list') return { action: 'allow' };
+      const { index } = this.loadDeletionEntriesOrThrow();
+      const meta = isObject(item.meta) ? item.meta : {};
+      const refIds = new Set<string>();
+      for (const field of ['id', 'recordIds', 'detailIds', 'sourceIds']) {
+        const value = body[field];
+        if (typeof value === 'string' && value.length > 0) refIds.add(value);
+        if (Array.isArray(value)) {
+          for (const id of value) if (typeof id === 'string' && id.length > 0) refIds.add(id);
+        }
+      }
+      const itemStagingIds = Array.isArray(meta.stagingChunkIds)
+        ? meta.stagingChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+        : [];
+      let blocked = false;
+      if (refIds.size > 0) {
+        for (const id of refIds) {
+          if (index.byRecordId.get(id) !== undefined || index.byDetailId.get(id) !== undefined) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        const createdAt = this.earliestTrustedTime(
+          typeof meta.originCreatedAt === 'number' ? meta.originCreatedAt : undefined,
+          typeof body.createdAt === 'number' ? body.createdAt : undefined,
+          typeof item.createdAt === 'number' ? item.createdAt : undefined,
+        );
+        const kind = typeof body.kind === 'string' ? body.kind : '';
+        const domain = typeof body.domain === 'string' && body.domain.length > 0
+          ? body.domain
+          : (kind === 'self_record' && typeof body.agentId === 'string' && body.agentId.length > 0
+            ? `agent:${body.agentId}` : undefined);
+        const origin = {
+          requestIds: [item.requestId, typeof body.requestId === 'string' ? body.requestId : null]
+            .filter((value): value is string => typeof value === 'string' && value.length > 0),
+          ...(typeof body.batchId === 'string' && body.batchId.length > 0 ? { batchIds: [body.batchId] } : {}),
+          ...(domain ? { domain } : {}),
+          ...(typeof body.threadId === 'string' && body.threadId.length > 0 ? { threadId: body.threadId } : {}),
+          ...(createdAt !== undefined ? { createdAt } : {}),
+          b1: false,
+          explicit: true,
+        };
+        blocked = Boolean(findDeletionMatchIndexed(index, origin));
+      }
+      if (!blocked) return { action: 'allow' };
+      if (itemStagingIds.length > 0) await this.clearStagingForDeletionStrict(itemStagingIds).catch(() => undefined);
+      this.deletedTargetSkipped += 1;
+      this.emitDeletionExcluded('outbox-internal-object', 1, 'skipped', item.endpoint, item.id);
+      return { action: 'settled' };
+    }
     if (item.endpoint !== '/write' && item.endpoint !== '/detail') return { action: 'allow' };
     const body = isObject(item.body) ? item.body : {};
     const items = Array.isArray(body.items) ? body.items.filter(isObject) : [];
     if (items.length === 0) return { action: 'allow' };
-    const entries = this.loadDeletionEntriesOrThrow();
+    const { entries, index } = this.loadDeletionEntriesOrThrow();
     const meta = isObject(item.meta) ? item.meta : {};
     const b1Extraction = isObject(meta.b1Extraction) ? meta.b1Extraction : null;
     const bodyExtraction = isObject(body.extraction) ? body.extraction : null;
@@ -1144,15 +1376,46 @@ export class IngestService {
           ? meta.ledgerBatchId
           : (typeof bodyExtraction?.batchId === 'string' && bodyExtraction.batchId.length > 0
             ? bodyExtraction.batchId : null)));
+    const metaThreadId = typeof meta.threadId === 'string' && meta.threadId.length > 0 ? meta.threadId : null;
+    let metaDomain = typeof meta.domain === 'string' && meta.domain.length > 0 ? meta.domain : null;
+    const bodyThreadId = typeof body.threadId === 'string' && body.threadId.length > 0 ? body.threadId : null;
+    const bodyDomain = typeof body.domain === 'string' && body.domain.length > 0
+      ? body.domain
+      : (typeof items[0]?.domain === 'string' && items[0].domain.length > 0 ? items[0].domain : null);
+    // Legacy enqueueWrite mistakenly stored threadId in meta.domain; prefer the
+    // authoritative item domain and recover the thread id instead of treating it as domain.
+    const legacyDomainAsThread = Boolean(metaDomain && !metaThreadId && bodyDomain && metaDomain !== bodyDomain);
+    if (metaDomain && metaThreadId && metaDomain === metaThreadId) metaDomain = null;
+    const recoveredLegacyThread = legacyDomainAsThread ? metaDomain : null;
+    if (legacyDomainAsThread) metaDomain = null;
+    const threadId = metaThreadId ?? bodyThreadId ?? recoveredLegacyThread;
+    const domain = metaDomain ?? bodyDomain;
+    const originCreatedAt = this.earliestTrustedTime(
+      typeof meta.originCreatedAt === 'number' ? meta.originCreatedAt : undefined,
+      typeof body.createdAt === 'number' ? body.createdAt : undefined,
+      typeof item.createdAt === 'number' ? item.createdAt : undefined,
+    );
+    const originContext: DeletionOriginContext = {
+      ...(batchId ? { batchId } : {}),
+      ...(domain ? { domain } : {}),
+      ...(threadId ? { threadId } : {}),
+      ...(originCreatedAt !== undefined ? { createdAt: originCreatedAt } : {}),
+      b1: true,
+      explicit: false,
+    };
     const isDetail = item.endpoint === '/detail';
     const matchesItem = (raw: Record<string, unknown>): boolean => {
       if (isDetail) {
-        const origin = this.deletionOriginForDetailItem(raw as unknown as CapabilityDetailWriteItem, batchId, item.requestId);
-        return entries.some((entry) => Boolean(entry.recordId && origin.recordIds.includes(entry.recordId)))
-          || Boolean(findDeletionMatch(entries, origin));
+        const origin = this.deletionOriginForDetailItem(
+          raw as unknown as CapabilityDetailWriteItem, batchId, item.requestId, originContext,
+        );
+        return IngestService.recordTargetHit(index, origin.recordIds ?? [])
+          || Boolean(findDeletionMatchIndexed(index, origin));
       }
-      const origin = this.deletionOriginForWriteItem(raw as unknown as CapabilityWriteItem, batchId, item.requestId);
-      return Boolean(findDeletionMatch(entries, origin));
+      const origin = this.deletionOriginForWriteItem(
+        raw as unknown as CapabilityWriteItem, batchId, item.requestId, originContext,
+      );
+      return Boolean(findDeletionMatchIndexed(index, origin));
     };
     const kept: Record<string, unknown>[] = [];
     const removedClientIds = new Set<string>();
@@ -1166,7 +1429,7 @@ export class IngestService {
     const skipped = items.length - kept.length;
     if (skipped === 0) return { action: 'allow' };
     // P1-B: immediately and physically purge deleted staging bodies before any
-    // settled/rebatched return. Deletion wins over in-use references.
+    // settled/rebatched/dead return. Deletion wins over in-use references.
     const allStagingIds = Array.isArray(meta.stagingChunkIds)
       ? meta.stagingChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
       : [];
@@ -1183,15 +1446,13 @@ export class IngestService {
     const chunks = allStagingIds.length > 0 ? await this.stagedChunksFor(allStagingIds) : [];
     const matchedChunkIds = new Set<string>();
     const matchedSourceChunkIds = new Set<string>();
-    const deletionBatchCtx: LedgerBatchContext = {
-      batchId: batchId ?? '',
+    const chunkOriginCtx: DeletionOriginContext = {
+      ...originContext,
       requestId: item.requestId,
-      mode: 'host',
-      bodyHash: '',
     };
     for (const chunk of chunks) {
-      const origin = this.deletionOriginForChunk(chunk, deletionBatchCtx);
-      if (findDeletionMatch(entries, origin)) {
+      const origin = this.deletionOriginForChunk(chunk, chunkOriginCtx);
+      if (findDeletionMatchIndexed(index, origin)) {
         matchedChunkIds.add(chunk.id);
         if (typeof chunk.sourceChunkId === 'string' && chunk.sourceChunkId.length > 0) {
           matchedSourceChunkIds.add(chunk.sourceChunkId);
@@ -1203,11 +1464,8 @@ export class IngestService {
       for (const id of allStagingIds) deleteStagingIds.add(id);
       for (const id of removedEvidenceIds) deleteStagingIds.add(id);
     } else {
-      // Matched bodies are always purged (deletion wins); removed-item-only
-      // evidence bodies are dropped unless still shared with a kept item.
       for (const id of matchedChunkIds) deleteStagingIds.add(id);
       for (const id of removedEvidenceIds) if (!keptEvidenceIds.has(id) && !matchedChunkIds.has(id)) {
-        // Check whether chunk exists and was not matched; keeping is safe only if shared.
         deleteStagingIds.add(id);
       }
     }
@@ -1223,47 +1481,204 @@ export class IngestService {
       item.id,
     );
     if (kept.length === 0) return { action: 'settled' };
-    const newRequestId = `${item.requestId}_del_${sha256Hex(canonicalJson(kept)).slice(0, 16)}`;
+    // Fresh requestId must not embed the old requestId (old-origin leakage).
+    const newRequestId = `req_reb_${sha256Hex(canonicalJson({ requestId: item.requestId, items: kept })).slice(0, 32)}`;
     const clientIdMap = new Map<number, string>();
-    const normalizedKept = kept.map((raw, index) => {
+    const isWriteB1 = !isDetail && items.some((raw) => (
+      isObject(raw.provenance) && raw.provenance.evidenceVersion === 1
+    ));
+    const isDetailB1 = isDetail && items.some((raw) => (
+      isObject(raw.provenance) && raw.provenance.evidenceVersion === 1
+    ));
+    const deletedRecordIds = new Set(entries
+      .filter((entry) => entry.targetType === 'record' && entry.recordId)
+      .map((entry) => entry.recordId as string));
+    const rebatchInvalid = async (reason: string) => {
+      // Dead outcome keeps no staging body residue.
+      await this.clearStagingForDeletionStrict(allStagingIds).catch(() => undefined);
+      this.emitDeletionExcluded('outbox', kept.length, `dead:${reason}`, item.endpoint, item.id);
+      return { action: 'dead' as const, reason };
+    };
+    const normalizedKept: Record<string, unknown>[] = [];
+    for (let index = 0; index < kept.length; index += 1) {
+      const raw = kept[index]!;
       const newClientItemId = `ci_${sha256Hex(`${newRequestId}:${index}:${String(raw.clientItemId ?? '')}`).slice(0, 24)}`;
       clientIdMap.set(index, newClientItemId);
       const copy: Record<string, unknown> = { ...raw, clientItemId: newClientItemId };
       delete copy.requestId;
-      if (matchedSourceChunkIds.size > 0 && isObject(copy.provenance)) {
-        const provenance = { ...copy.provenance };
+      delete copy.batchId;
+      delete copy.sourceChunkIds;
+      if (isObject(copy.extraction)) {
+        const nextExtraction = { ...copy.extraction };
+        delete nextExtraction.batchId;
+        delete nextExtraction.requestId;
+        copy.extraction = nextExtraction;
+      }
+      const provenance = isObject(copy.provenance) ? { ...copy.provenance } : null;
+      if (provenance) {
+        if (isObject(provenance.extraction)) {
+          provenance.extraction = { ...provenance.extraction, batchId: null };
+        }
+        delete provenance.requestId;
         if (Array.isArray(provenance.sourceChunkIds)) {
           provenance.sourceChunkIds = provenance.sourceChunkIds.filter((id) => (
             typeof id !== 'string' || !matchedSourceChunkIds.has(id)
           ));
         }
-        for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+        if (typeof provenance.sourceChunkId === 'string' && matchedSourceChunkIds.has(provenance.sourceChunkId)) {
+          delete provenance.sourceChunkId;
+        }
+        if (Array.isArray(provenance.evidence)) {
+          provenance.evidence = (provenance.evidence as unknown[]).filter((entry) => {
+            if (!isObject(entry)) return true;
+            if (typeof entry.sourceChunkId === 'string' && matchedSourceChunkIds.has(entry.sourceChunkId)) return false;
+            if (typeof entry.recordId === 'string' && deletedRecordIds.has(entry.recordId)) return false;
+            if (isObject(entry.detailRef) && typeof entry.detailRef.sourceChunkId === 'string'
+              && matchedSourceChunkIds.has(entry.detailRef.sourceChunkId)) return false;
+            return true;
+          });
+        }
+        for (const field of ['spans', 'evidenceRefs']) {
           if (!Array.isArray(provenance[field])) continue;
-          provenance[field] = (provenance[field] as unknown[]).filter((entry) => (
-            !(isObject(entry) && typeof entry.sourceChunkId === 'string'
-              && matchedSourceChunkIds.has(entry.sourceChunkId))
-          ));
+          provenance[field] = (provenance[field] as unknown[]).filter((entry) => {
+            if (!isObject(entry)) return true;
+            if (typeof entry.sourceChunkId === 'string' && matchedSourceChunkIds.has(entry.sourceChunkId)) return false;
+            if (typeof entry.recordId === 'string' && deletedRecordIds.has(entry.recordId)) return false;
+            return true;
+          });
         }
         copy.provenance = provenance;
       }
-      return copy;
-    });
-    const newBody: Record<string, unknown> = { ...body, items: normalizedKept, requestId: newRequestId };
+      if (!isDetail && isWriteB1) {
+        if (!provenance || !this.isValidB1WriteProvenanceShape(provenance)) {
+          return await rebatchInvalid('partial_rebatch_provenance_invalid');
+        }
+        try {
+          const extraction = isObject(provenance.extraction) ? provenance.extraction as Record<string, unknown> : {};
+          const finalized = finalizeB1WriteProvenance({
+            kind: (typeof copy.kind === 'string' ? copy.kind : 'observation') as never,
+            confirmation: (typeof provenance.confirmation === 'string' ? provenance.confirmation : 'none') as never,
+            evidence: Array.isArray(provenance.evidence) ? provenance.evidence as B1EvidenceMeta[] : [],
+            evidenceStatus: (typeof provenance.evidenceStatus === 'string'
+              ? provenance.evidenceStatus : 'legacy_unverified') as never,
+            trustScore: typeof provenance.trustScore === 'string' ? provenance.trustScore : '0.0000',
+            extraction: {
+              batchId: null,
+              promptVersion: typeof extraction.promptVersion === 'string' ? extraction.promptVersion : null,
+              schemaVersion: 'b1',
+              extractor: typeof extraction.extractor === 'string'
+                ? extraction.extractor as never : 'host',
+              degraded: extraction.degraded === true,
+              fallbackReason: typeof extraction.fallbackReason === 'string' ? extraction.fallbackReason : null,
+            },
+            source: typeof provenance.source === 'string' ? provenance.source : 'runtime',
+            extractor: typeof provenance.extractor === 'string' ? provenance.extractor : 'host',
+            model: typeof provenance.model === 'string' ? provenance.model : null,
+            agentId: typeof provenance.writerId === 'string'
+              ? provenance.writerId
+              : (typeof provenance.agentId === 'string' ? provenance.agentId : 'opencode'),
+            agentName: typeof provenance.agentName === 'string' ? provenance.agentName : null,
+            threadId: typeof provenance.threadId === 'string' ? provenance.threadId : null,
+            messageIds: Array.isArray(provenance.messageIds)
+              ? provenance.messageIds.filter((id): id is string => typeof id === 'string') : [],
+            rawChunkIds: Array.isArray(provenance.rawChunkIds)
+              ? provenance.rawChunkIds.filter((id): id is string => typeof id === 'string') : [],
+            at: typeof provenance.at === 'number' ? provenance.at : this.now(),
+            identity: {
+              hostId: typeof provenance.hostId === 'string' ? provenance.hostId : null,
+              userId: null,
+              deviceId: typeof provenance.deviceId === 'string' ? provenance.deviceId : null,
+              version: typeof provenance.version === 'string' ? provenance.version : '0.3.9',
+            },
+            ...(typeof copy.validFrom === 'number' ? { validFrom: copy.validFrom } : {}),
+          });
+          provenance.evidence = finalized.evidence;
+          provenance.evidenceStatus = finalized.evidenceStatus;
+          provenance.trustScore = finalized.trustScore;
+          provenance.trustPolicyVersion = finalized.trustPolicyVersion;
+          if (finalized.validFrom !== undefined) copy.validFrom = finalized.validFrom;
+        } catch {
+          return await rebatchInvalid('partial_rebatch_provenance_invalid');
+        }
+        const digests = computeWriteItemDigests(copy);
+        copy.provenanceDigest = digests.provenanceDigest;
+        copy.evidenceDigest = digests.evidenceDigest;
+      } else if (isDetail && isDetailB1) {
+        if (!provenance || !this.isValidB1DetailProvenanceShape(provenance)) {
+          return await rebatchInvalid('partial_rebatch_provenance_invalid');
+        }
+        try {
+          const finalized = finalizeB1DetailProvenance({
+            provenance,
+            agentId: typeof provenance.writerId === 'string'
+              ? provenance.writerId
+              : (typeof provenance.agentId === 'string' ? provenance.agentId : 'opencode'),
+            agentName: typeof provenance.agentName === 'string' ? provenance.agentName : null,
+            threadId: typeof provenance.threadId === 'string' ? provenance.threadId : null,
+            source: typeof provenance.source === 'string' ? provenance.source : 'runtime',
+            extractor: typeof provenance.extractor === 'string' ? provenance.extractor : 'host',
+            model: typeof provenance.model === 'string' ? provenance.model : null,
+            confirmation: typeof provenance.confirmation === 'string' ? provenance.confirmation : 'none',
+            spans: Array.isArray(provenance.spans) ? provenance.spans as Array<Record<string, unknown>> : [],
+            evidenceRefs: Array.isArray(provenance.evidenceRefs)
+              ? provenance.evidenceRefs as Array<Record<string, unknown>> : [],
+            at: typeof provenance.at === 'number' ? provenance.at : this.now(),
+            identity: {
+              hostId: typeof provenance.hostId === 'string' ? provenance.hostId : null,
+              userId: null,
+              deviceId: typeof provenance.deviceId === 'string' ? provenance.deviceId : null,
+              version: typeof provenance.version === 'string' ? provenance.version : '0.3.9',
+            },
+          });
+          provenance.spans = finalized.spans;
+          provenance.evidenceRefs = finalized.evidenceRefs;
+        } catch {
+          return await rebatchInvalid('partial_rebatch_provenance_invalid');
+        }
+        const digests = computeDetailItemDigests(copy);
+        copy.provenanceDigest = digests.provenanceDigest;
+        copy.evidenceDigest = digests.evidenceDigest;
+      } else {
+        delete copy.provenanceDigest;
+        delete copy.evidenceDigest;
+      }
+      normalizedKept.push(copy);
+    }
+    let newBody: Record<string, unknown>;
+    if (!isDetail && isWriteB1) {
+      const actor = isObject(body.actor) ? body.actor as { type: string; agentId?: string; displayName?: string } : { type: 'agent' };
+      newBody = buildWriteAttestationBody({ requestId: newRequestId, actor, items: normalizedKept, batchId: null });
+    } else if (isDetail && isDetailB1) {
+      const actor = isObject(body.actor) ? body.actor as { type: string; agentId?: string; displayName?: string } : { type: 'agent' };
+      newBody = buildDetailAttestationBody({ requestId: newRequestId, actor, items: normalizedKept });
+    } else {
+      newBody = { ...body, items: normalizedKept, requestId: newRequestId };
+      delete newBody.batchId;
+      delete newBody.provenanceDigest;
+      delete newBody.evidenceDigest;
+    }
     delete newBody.clientItemId;
     delete newBody.clientItemIds;
-    const isDeletedOriginId = (kind: 'batch' | 'request' | 'client', value: unknown): boolean => {
-      if (typeof value !== 'string' || value.length === 0) return false;
-      const origin = kind === 'batch'
-        ? { batchIds: [value] }
-        : kind === 'request'
-          ? { requestIds: [value] }
-          : { clientItemId: value };
-      return Boolean(findDeletionMatch(entries, origin));
-    };
+    if (isObject(newBody.extraction)) {
+      const nextExtraction = { ...newBody.extraction };
+      delete nextExtraction.batchId;
+      delete nextExtraction.requestId;
+      newBody.extraction = nextExtraction;
+    }
     const nextMeta: Record<string, unknown> = { ...meta };
     delete nextMeta.requestId;
     delete nextMeta.clientItemId;
+    delete nextMeta.batchId;
+    delete nextMeta.ledgerBatchId;
+    delete nextMeta.ledgerRequestId;
+    delete nextMeta.extractionBatchId;
     delete nextMeta.capabilityScope;
+    delete nextMeta.replacementOf;
+    nextMeta.originCreatedAt = originCreatedAt ?? item.createdAt;
+    nextMeta.originExplicit = false;
+    nextMeta.rebatch = true;
+    if (domain) nextMeta.domain = domain;
+    if (threadId) nextMeta.threadId = threadId;
     nextMeta.clientItemIds = normalizedKept
       .map((raw) => raw.clientItemId)
       .filter((value): value is string => typeof value === 'string' && value.length > 0);
@@ -1272,7 +1687,11 @@ export class IngestService {
       const raw = kept[index]!;
       const oldKey = typeof raw.clientItemId === 'string' ? raw.clientItemId : null;
       const value = oldKey && isObject(evidence[oldKey]) ? evidence[oldKey] : null;
-      if (!value) continue;
+      const newClientItemId = clientIdMap.get(index)!;
+      if (!value) {
+        nextEvidence[newClientItemId] = { stagingChunkIds: [], messageIds: [] };
+        continue;
+      }
       const filteredStaging = Array.isArray(value.stagingChunkIds)
         ? value.stagingChunkIds.filter((id): id is string => typeof id === 'string' && !deleteStagingIds.has(id))
         : [];
@@ -1284,7 +1703,7 @@ export class IngestService {
           return !(typeof sourceChunkId === 'string' && matchedSourceChunkIds.has(sourceChunkId));
         });
       }
-      nextEvidence[clientIdMap.get(index)!] = nextValue;
+      nextEvidence[newClientItemId] = nextValue;
     }
     if (Object.keys(evidence).length > 0) nextMeta.evidence = nextEvidence;
     const keptStagingIds = [...new Set([
@@ -1295,19 +1714,8 @@ export class IngestService {
     ])].filter((id): id is string => typeof id === 'string' && id.length > 0 && !deleteStagingIds.has(id));
     if (keptStagingIds.length > 0) nextMeta.stagingChunkIds = keptStagingIds;
     else delete nextMeta.stagingChunkIds;
-    for (const field of ['batchId', 'ledgerBatchId', 'extractionBatchId']) {
-      if (isDeletedOriginId('batch', nextMeta[field])) delete nextMeta[field];
-    }
-    if (isDeletedOriginId('request', nextMeta.ledgerRequestId)) delete nextMeta.ledgerRequestId;
     if (isObject(nextMeta.b1Extraction)) {
-      const nextB1 = { ...nextMeta.b1Extraction };
-      if (isDeletedOriginId('batch', nextB1.batchId)) nextB1.batchId = null;
-      nextMeta.b1Extraction = nextB1;
-    }
-    if (isObject(newBody.extraction) && isDeletedOriginId('batch', newBody.extraction.batchId)) {
-      const nextExtraction = { ...newBody.extraction };
-      delete nextExtraction.batchId;
-      newBody.extraction = nextExtraction;
+      nextMeta.b1Extraction = { ...nextMeta.b1Extraction, batchId: null };
     }
     Object.assign(
       nextMeta,
@@ -2282,7 +2690,19 @@ export class IngestService {
     const b1GateOn = b1.releaseGate === true;
     const builtChunks = this.buildChunks(input.chunks, { agentId, b1: b1GateOn });
     const threadId = explicitThreadId ?? this.deriveThreadId(agentId, builtChunks);
-    const chunks = this.filterChunksForDeletion(builtChunks, warnings, ledgerCtx);
+    const originCreatedAt = this.earliestTrustedTime(
+      ...builtChunks.map((chunk) => (typeof (chunk as unknown as { at?: unknown }).at === 'number'
+        ? (chunk as unknown as { at: number }).at : undefined)),
+    ) ?? receivedAt;
+    const deletionOriginCtx: DeletionOriginContext = {
+      ...(ledgerCtx ?? {}),
+      ...(requestDomain ? { domain: requestDomain } : {}),
+      createdAt: originCreatedAt,
+      threadId,
+      b1: true,
+      explicit: false,
+    };
+    const chunks = this.filterChunksForDeletion(builtChunks, warnings, deletionOriginCtx);
     const deletionChunksSkipped = builtChunks.length - chunks.length;
     const b1ChunkInfo = b1GateOn && chunks.length > 0
       ? this.b1ChunksOf(chunks, agentId, threadId)
@@ -2351,7 +2771,7 @@ export class IngestService {
     }
     return {
       agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
-      receivedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
+      receivedAt, originCreatedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
       explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
       deletionChunksSkipped,
     };
@@ -2361,7 +2781,7 @@ export class IngestService {
     });
     const {
       agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
-      receivedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
+      receivedAt, originCreatedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
       explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
       deletionChunksSkipped,
     } = validatedInit;
@@ -2382,6 +2802,8 @@ export class IngestService {
         ...(agentName ? { agentName } : {}),
         ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
         ...(requestDomain ? { domain: requestDomain } : {}),
+        createdAt: receivedAt,
+        receivedAt,
         stagingChunkIds: [],
         messageIds: this.messageIdsOf(chunks),
       });
@@ -2435,6 +2857,8 @@ export class IngestService {
         ...(agentName ? { agentName } : {}),
         ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
         ...(requestDomain ? { domain: requestDomain } : {}),
+        createdAt: receivedAt,
+        receivedAt,
         stagingChunkIds,
         messageIds: this.messageIdsOf(chunks),
         ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
@@ -2754,12 +3178,15 @@ export class IngestService {
       model,
       source: resolvedExtractor === 'host' ? 'host' : 'runtime',
       evidenceByClientItemId,
+      receivedAt,
+      originCreatedAt,
+      ...(requestDomain ? { domain: requestDomain } : {}),
       ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
       ...(b1GateOn ? { b1, b1Extraction: extractionMetaForRequest(input, {
         extractor: resolvedExtractor,
         degraded: degraded || fallbackReason !== null,
         fallbackReason,
-      }), receivedAt } : {}),
+      }) } : {}),
     };
 
     if (ledgerCtx) {
@@ -2786,15 +3213,17 @@ export class IngestService {
     const queued = outcome.queued || detailOutcome.queued > 0;
     const permanent = outcome.permanentFailures.length > 0
       || (!detailOutcome.unknown && detailOutcome.failures.some((failure) => !failure.retryable));
-    const extractionStatus = permanent
-      ? 'failed'
-      : detailOutcome.unknown || queued
-        ? 'pending'
-        : outcome.status === 'failed' || detailOutcome.failed > 0
-          ? 'failed'
-          : outcome.records.length > 0
-            ? 'completed'
-            : routed.length > 0 ? 'failed' : 'completed';
+    const extractionStatus = outcome.skipped === true
+      ? 'completed'
+      : permanent
+        ? 'failed'
+        : detailOutcome.unknown || queued
+          ? 'pending'
+          : outcome.status === 'failed' || detailOutcome.failed > 0
+            ? 'failed'
+            : outcome.records.length > 0
+              ? 'completed'
+              : routed.length > 0 ? 'failed' : 'completed';
     if (extractionStatus === 'completed' && outcome.records.length > 0 && !outcome.queued
       && outcome.failed === 0 && detailOutcome.queued === 0 && detailOutcome.failed === 0
       && stagingChunkIds.length > 0) {
@@ -2822,6 +3251,8 @@ export class IngestService {
       ...(agentName ? { agentName } : {}),
       ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
       ...(requestDomain ? { domain: requestDomain } : {}),
+      createdAt: receivedAt,
+      receivedAt,
       stagingChunkIds,
       messageIds: this.messageIdsOf(chunks),
     });
@@ -2895,12 +3326,16 @@ export class IngestService {
       if (!extraction) {
         throw new SidecarSettlementError('not_found', '抽取任务不存在或已过期', { status: 404 });
       }
+      const extractionOriginAt = extraction.receivedAt ?? extraction.createdAt;
       const ledgerCtx: LedgerBatchContext | null = extraction.ledgerBatch
         ? {
           batchId: extraction.ledgerBatch.batchId,
           requestId: extraction.ledgerBatch.requestId,
           mode: extraction.ledgerBatch.mode,
           bodyHash: sha256Hex(canonicalJson({ batchId: extraction.ledgerBatch.batchId, requestId: extraction.ledgerBatch.requestId, extractionId: extraction.id })),
+          ...(extraction.domain ? { domain: extraction.domain } : {}),
+          ...(extraction.threadId ? { threadId: extraction.threadId } : {}),
+          createdAt: extractionOriginAt,
         }
         : null;
       if ((extraction.status === 'completed' && extraction.records.length > 0)
@@ -2944,7 +3379,22 @@ export class IngestService {
         };
       }
       const deletionWarnings: string[] = [];
-      const staged = this.filterChunksForDeletion(stagedAll, deletionWarnings, ledgerCtx);
+      const stagedTrustedAt = this.earliestTrustedTime(
+        ...stagedAll.map((chunk) => (typeof (chunk as unknown as { at?: unknown }).at === 'number'
+          ? (chunk as unknown as { at: number }).at : undefined)),
+        extractionOriginAt,
+      );
+      const extractionOriginCtx: DeletionOriginContext = {
+        ...(ledgerCtx ?? {
+          ...(extraction.ledgerBatch ? { batchId: extraction.ledgerBatch.batchId, requestId: extraction.ledgerBatch.requestId } : {}),
+        }),
+        ...(extraction.domain ? { domain: extraction.domain } : {}),
+        ...(extraction.threadId ? { threadId: extraction.threadId } : {}),
+        createdAt: stagedTrustedAt,
+        b1: true,
+        explicit: false,
+      };
+      const staged = this.filterChunksForDeletion(stagedAll, deletionWarnings, extractionOriginCtx);
       const keptStagingIds = staged.map((chunk) => chunk.id);
       const keptStagingIdSet = new Set(keptStagingIds);
       const deletedStagingIds = stagedAll
@@ -2996,7 +3446,7 @@ export class IngestService {
           b1Chunks: b1ChunkInfo?.chunks ?? [],
           agentId: extraction.agentId,
           threadId: extractionThreadId,
-          receivedAt: extraction.createdAt,
+          receivedAt: extractionOriginAt,
           runtimeUnicodeSupported: b1.runtimeUnicodeSupported,
           modelExtractor: 'host',
           extractorName: 'host',
@@ -3042,8 +3492,15 @@ export class IngestService {
         model: 'host-provided',
         source: 'host',
         evidenceByClientItemId,
+        receivedAt: extractionOriginAt,
+        originCreatedAt: this.earliestTrustedTime(
+          ...staged.map((chunk) => (typeof (chunk as unknown as { at?: unknown }).at === 'number'
+            ? (chunk as unknown as { at: number }).at : undefined)),
+          extractionOriginAt,
+        ) ?? extractionOriginAt,
+        ...(extraction.domain ? { domain: extraction.domain } : {}),
         ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
-        ...(b1GateOn ? { b1, b1Extraction: { ...extractionMeta, extractor: 'host' }, receivedAt: extraction.createdAt } : {}),
+        ...(b1GateOn ? { b1, b1Extraction: { ...extractionMeta, extractor: 'host' } } : {}),
       };
       if (ledgerCtx) {
         await this.recordLedgerIngestingOrThrow(ledgerCtx, {
@@ -3096,6 +3553,9 @@ export class IngestService {
         degraded: outcome.degraded || detailOutcome.queued > 0 || detailOutcome.failed > 0,
         stagingChunkIds: keptStagingIds,
         messageIds: extraction.messageIds,
+        createdAt: extraction.createdAt,
+        receivedAt: extractionOriginAt,
+        ...(extraction.domain ? { domain: extraction.domain } : {}),
       });
       await this.linkExtractionToOutbox(keptStagingIds, updated.id);
       if (ledgerCtx) {
@@ -4671,7 +5131,7 @@ export class IngestService {
         .filter((id): id is string => typeof id === 'string'))];
       const requestId = this.detailRequestId(batch);
       if (!this.client) {
-        await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds);
+        await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds, context);
         continue;
       }
       try {
@@ -4770,11 +5230,18 @@ export class IngestService {
           await this.enqueueDetail(
             requestId, actor, batch, batchStagingIds, outcome,
             outcome.unknown ? batch.length : failedItems.length,
-            extractionIds,
+            extractionIds, context,
           );
         }
       } catch (error) {
         const code = error instanceof CapabilityClientError ? error.code : 'internal';
+        if (error instanceof CapabilityClientError
+          && error.code === 'deleted_tombstone_prevents_resurrection') {
+          this.deletedTargetSkipped += Math.max(1, batch.length);
+          appendWarnings(outcome.warnings, ['deleted_target_skipped']);
+          this.emitDeletionExcluded('detail-race', Math.max(1, batch.length), 'skipped', '/detail');
+          continue;
+        }
         if ((error instanceof CapabilityClientError
             && (error.code === 'capability_disabled' || error.code === 'mode_mismatch'))
           || (this.lifecycle && !this.lifecycle.acceptsWork())) {
@@ -4790,7 +5257,7 @@ export class IngestService {
         appendWarnings(outcome.warnings, [`detail_write_failed:${code}`]);
         outcome.failures.push({ code, retryable });
         if (retryable) {
-          await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds);
+          await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds, context);
         } else {
           outcome.failed += batch.length;
         }
@@ -4848,6 +5315,7 @@ export class IngestService {
     outcome: DetailSettlementOutcome,
     queuedCount = items.length,
     extractionIds: readonly string[] = [],
+    context: CandidateContext | null = null,
   ): Promise<void> {
     this.lifecycle?.assertAccepting('ingest.detail.outbox');
     const body = detailRequestBody(requestId, actor, items);
@@ -4867,9 +5335,37 @@ export class IngestService {
         ...(operationExpiresAt !== undefined ? { expiresAt: operationExpiresAt } : {}),
         meta: {
           kind: 'detail',
-          ...(items[0]?.domain ? { domain: items[0].domain } : {}),
+          ...((items[0]?.domain ?? context?.domain) ? { domain: items[0]?.domain ?? context?.domain } : {}),
+          ...(context?.threadId ? { threadId: context.threadId } : {}),
+          ...(context?.originCreatedAt !== undefined || context?.receivedAt !== undefined
+            ? { originCreatedAt: context.originCreatedAt ?? context.receivedAt } : {}),
+          originExplicit: false,
+          requestId,
+          ...(items[0]?.clientItemId ? { clientItemId: items[0].clientItemId } : {}),
+          ...(items.length > 0
+            ? { clientItemIds: items.map((item) => item.clientItemId).filter((id): id is string => typeof id === 'string' && id.length > 0) }
+            : {}),
           stagingChunkIds: [...stagingChunkIds],
           ...(extractionIds.length > 0 ? { extractionIds: [...new Set(extractionIds)] } : {}),
+          ...(context?.b1 ? {
+            b1: {
+              releaseGate: context.b1.releaseGate === true,
+              runtimeUnicodeSupported: context.b1.runtimeUnicodeSupported === true,
+              runtimeUnicodeVersion: context.b1.runtimeUnicodeVersion,
+              provenanceAvailable: context.b1.provenanceAvailable !== false,
+              active: context.b1.active === true,
+            },
+          } : {}),
+          ...(context?.b1Extraction ? {
+            b1Extraction: {
+              batchId: context.b1Extraction.batchId ?? null,
+              promptVersion: context.b1Extraction.promptVersion ?? null,
+              schemaVersion: context.b1Extraction.schemaVersion,
+              extractor: context.b1Extraction.extractor,
+              degraded: context.b1Extraction.degraded === true,
+              fallbackReason: context.b1Extraction.fallbackReason ?? null,
+            },
+          } : {}),
           ...(capabilityScopeFor(this.client, 'detail:write', requestId, body) ?? {}),
         },
       });
@@ -5016,6 +5512,21 @@ export class IngestService {
         );
       }
       if (error instanceof CapabilityClientError
+        && error.code === 'deleted_tombstone_prevents_resurrection') {
+        if (context.stagingChunkIds.length > 0) {
+          await this.clearStagingForDeletionStrict(context.stagingChunkIds).catch(() => undefined);
+        }
+        this.deletedTargetSkipped += Math.max(1, items.length);
+        appendWarnings(warnings, ['deleted_target_skipped']);
+        this.emitDeletionExcluded('write-race', Math.max(1, items.length), 'skipped', '/write');
+        return {
+          records: [], queued: false, failed: 0, permanentFailures: [], degraded: false,
+          warnings: [...warnings, 'deleted_target_skipped'],
+          status: 'completed',
+          skipped: true,
+        };
+      }
+      if (error instanceof CapabilityClientError
         && (error.code === 'capability_disabled' || error.code === 'mode_mismatch')) {
         throw new SidecarSettlementError(
           'mode_mismatch',
@@ -5098,6 +5609,8 @@ export class IngestService {
             agentId: context.agentId,
             ...(context.agentName ? { agentName: context.agentName } : {}),
             ...(context.threadId ? { threadId: context.threadId } : {}),
+            ...(context.domain ? { domain: context.domain } : {}),
+            ...(context.receivedAt !== undefined ? { createdAt: context.receivedAt, receivedAt: context.receivedAt } : {}),
             stagingChunkIds: context.stagingChunkIds,
             messageIds: context.messageIds,
           }).catch(() => undefined);
@@ -5160,6 +5673,10 @@ export class IngestService {
       }]))
       : undefined;
     const body = this.writeRequestBody(requestId, actor, items, context);
+    const itemDomain = typeof items[0]?.domain === 'string' && items[0].domain.length > 0
+      ? items[0].domain
+      : context.domain;
+    const originCreatedAt = context.originCreatedAt ?? context.receivedAt ?? this.now();
     await this.local.outbox.enqueue({
       id,
       requestId,
@@ -5169,10 +5686,19 @@ export class IngestService {
       createdAt: this.now(),
       meta: {
         kind: 'record',
+        ...(itemDomain ? { domain: itemDomain } : {}),
+        ...(context.threadId ? { threadId: context.threadId } : {}),
+        originCreatedAt,
+        originExplicit: false,
+        requestId,
+        ...(typeof items[0]?.clientItemId === 'string' ? { clientItemId: items[0].clientItemId } : {}),
         stagingChunkIds: [...context.stagingChunkIds],
         ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
         ...(evidence ? { evidence } : {}),
         ...(evidence ? { clientItemIds: Object.keys(evidence) } : {}),
+        ...(!evidence && items.length > 0
+          ? { clientItemIds: items.map((item) => item.clientItemId).filter((id): id is string => typeof id === 'string' && id.length > 0) }
+          : {}),
         ...(context.ledgerBatch ? {
           ledgerBatchId: context.ledgerBatch.batchId,
           ledgerRequestId: context.ledgerBatch.requestId,
@@ -5197,7 +5723,6 @@ export class IngestService {
             fallbackReason: context.b1Extraction.fallbackReason ?? null,
           },
         } : {}),
-        ...(context.threadId ? { domain: context.threadId } : {}),
         ...(capabilityScopeFor(this.client, 'write', requestId, body) ?? {}),
       },
     });
@@ -5332,6 +5857,8 @@ export class IngestService {
     permanentFailures?: readonly PermanentFailure[];
     extractionMeta?: B1CandidateExtractionMeta;
     ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
+    createdAt?: number;
+    receivedAt?: number;
   }): Promise<StoredExtraction> {
     // drain 后晚到的 ingest/finalize 流程不得再写 extraction cache。
     this.lifecycle?.assertAccepting('ingest.extraction.save');
@@ -5353,7 +5880,8 @@ export class IngestService {
         : {}),
       degraded: input.degraded,
       expiresAt: now + this.extractionTtlMs,
-      createdAt: now,
+      createdAt: input.createdAt ?? now,
+      receivedAt: input.receivedAt ?? input.createdAt ?? now,
       agentId: input.agentId,
       ...(input.agentName ? { agentName: input.agentName } : {}),
       ...(input.threadId ? { threadId: input.threadId } : {}),

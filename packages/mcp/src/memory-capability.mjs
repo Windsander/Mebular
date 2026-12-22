@@ -4038,6 +4038,7 @@ export function createMemoryCapabilityHandler({
         makeScopeHash: (keyToken) => options.scopeHash ?? l2ScopeHash(keyToken ?? 'none', route, key),
         l1CacheGet, getL2: () => l1State.l2, getStorage: () => appValue?.storage,
         ensureIndexesCurrent, lookupMarkers: (scopeHash) => markerIndex.lookupAll(scopeHash),
+        getReceiptCreatedAt: (requestId) => receiptRuntime.getReceiptCreatedAt?.(requestId) ?? null,
       });
       const run = receiptRuntime.wrapRun({ key, route, payload, requestAttestation, sha256Hex, canonicalJson, stripTimeFields: stripAttestationTimeFieldsForIdempotency, resolveRequestCreatedAt }, runInner);
       if (coordinator && route !== 'sync') {

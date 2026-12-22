@@ -21,6 +21,7 @@ export const DELETION_LEDGER_VERSION = 1;
 export const DELETION_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const DELETION_LEDGER_MIN_RETENTION_MS = DELETION_LEDGER_RETENTION_MS;
 export const DELETION_LEDGER_GENESIS_HASH = '0'.repeat(64);
+export const DELETION_HASH_KINDS = Object.freeze(['chunk_text', 'detail_text', 'record_semantic']);
 export const DELETION_LEDGER_REASONS = Object.freeze([
   'record_deleted',
   'detail_deleted',
@@ -127,6 +128,8 @@ export function validateDeletionLedgerRecord(record) {
     if (!['record', 'detail', 'domain', 'thread'].includes(record.scope)) return 'ledger_invalid_intent';
     if (typeof record.domain !== 'string' || record.domain.length === 0) return 'ledger_invalid_intent';
     if (!Array.isArray(record.targets)) return 'ledger_invalid_intent';
+    if (record.hashKind !== undefined && !DELETION_HASH_KINDS.includes(record.hashKind)) return 'ledger_invalid_intent';
+    if (record.recordIds !== undefined && !Array.isArray(record.recordIds)) return 'ledger_invalid_intent';
     if (record.deletionEpoch !== undefined && (!Number.isSafeInteger(record.deletionEpoch) || record.deletionEpoch < 0)) {
       return 'ledger_invalid_intent';
     }
@@ -151,6 +154,11 @@ export function validateDeletionLedgerRecord(record) {
   if (record.batchIds !== undefined && !Array.isArray(record.batchIds)) return 'ledger_invalid_tombstone';
   if (record.requestIds !== undefined && !Array.isArray(record.requestIds)) return 'ledger_invalid_tombstone';
   if (record.reason !== undefined && !DELETION_LEDGER_REASONS.includes(record.reason)) return 'ledger_invalid_tombstone';
+  if (record.hashKind !== undefined && !DELETION_HASH_KINDS.includes(record.hashKind)) return 'ledger_invalid_tombstone';
+  if (record.recordIds !== undefined && !Array.isArray(record.recordIds)) return 'ledger_invalid_tombstone';
+  if (record.targetType !== undefined && record.targetType !== 'record' && record.targetType !== 'detail') {
+    return 'ledger_invalid_tombstone';
+  }
   return null;
 }
 
@@ -158,20 +166,82 @@ function tombstoneIdFor(targetType, targetId, suffix = '') {
   return `del_${ledgerSha256Hex(ledgerCanonicalJson({ targetType, targetId, suffix })).slice(0, 32)}`;
 }
 
-function entryPrimaryKeys(entry) {
-  const keys = [];
-  if (typeof entry.recordId === 'string' && !(entry.targetType === 'detail' && typeof entry.detailId === 'string')) {
-    keys.push(['recordId', entry.recordId]);
+function safeNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function uniqueStrings(values) {
+  const out = [];
+  for (const value of values) {
+    if (typeof value === 'string' && value.length > 0 && !out.includes(value)) out.push(value);
   }
-  if (typeof entry.detailId === 'string') keys.push(['detailId', entry.detailId]);
-  if (typeof entry.clientItemId === 'string') keys.push(['clientItemId', entry.clientItemId]);
-  for (const value of entry.requestIds ?? []) keys.push(['requestId', value]);
-  if (typeof entry.requestId === 'string') keys.push(['requestId', entry.requestId]);
-  for (const value of entry.batchIds ?? []) keys.push(['batchId', value]);
-  if (typeof entry.batchId === 'string') keys.push(['batchId', entry.batchId]);
-  for (const value of entry.sourceChunkIds ?? []) keys.push(['sourceChunkId', value]);
-  if (typeof entry.sourceChunkId === 'string') keys.push(['sourceChunkId', entry.sourceChunkId]);
-  return keys;
+  return out;
+}
+
+export function normalizeDeletionOrigin(origin = {}) {
+  const value = isObject(origin) ? origin : {};
+  const createdAt = isSafeTime(value.createdAt) ? value.createdAt : undefined;
+  const hashKind = DELETION_HASH_KINDS.includes(value.hashKind) ? value.hashKind : undefined;
+  const requestIds = uniqueStrings([
+    ...(Array.isArray(value.requestIds) ? value.requestIds : []),
+    safeNonEmptyString(value.requestId),
+  ]);
+  const batchIds = uniqueStrings([
+    ...(Array.isArray(value.batchIds) ? value.batchIds : []),
+    safeNonEmptyString(value.batchId),
+  ]);
+  const sourceChunkIds = uniqueStrings([
+    ...(Array.isArray(value.sourceChunkIds) ? value.sourceChunkIds : []),
+    safeNonEmptyString(value.sourceChunkId),
+  ]);
+  return {
+    recordId: safeNonEmptyString(value.recordId),
+    detailId: safeNonEmptyString(value.detailId),
+    clientItemId: safeNonEmptyString(value.clientItemId),
+    requestIds,
+    batchIds,
+    sourceChunkIds,
+    domain: safeNonEmptyString(value.domain),
+    threadId: safeNonEmptyString(value.threadId),
+    createdAt,
+    contentHash: safeNonEmptyString(value.contentHash),
+    hashKind,
+    b1: value.b1 === true || value.isB1 === true || value.extraction === true || value.rebatch === true
+      || value.sourceKind === 'b1_extraction' || value.sourceKind === 'rebatch',
+    explicit: value.explicit === false ? false : true,
+  };
+}
+
+export function inferEntryHashKind(entry) {
+  if (!isObject(entry)) return undefined;
+  if (DELETION_HASH_KINDS.includes(entry.hashKind)) return entry.hashKind;
+  if (entry.scope === 'domain' || entry.scope === 'thread') return undefined;
+  if (entry.targetType === 'detail' || entry.scope === 'detail') return 'detail_text';
+  if (entry.targetType === 'record' || entry.scope === 'record') return 'record_semantic';
+  if (typeof entry.detailId === 'string' && entry.detailId.length > 0
+    && !(typeof entry.recordId === 'string' && entry.recordId.length > 0)) return 'detail_text';
+  if (typeof entry.recordId === 'string' && entry.recordId.length > 0) return 'record_semantic';
+  return undefined;
+}
+
+export function entryTargetType(entry) {
+  if (entry?.targetType === 'detail') return 'detail';
+  if (entry?.targetType === 'record') return 'record';
+  if (entry?.scope === 'detail') return 'detail';
+  if (entry?.scope === 'domain' || entry?.scope === 'thread') return 'record';
+  if (typeof entry?.detailId === 'string' && entry.detailId.length > 0
+    && !(typeof entry?.recordId === 'string' && entry.recordId.length > 0)) return 'detail';
+  return 'record';
+}
+
+export function typedHashRelation(entry, origin) {
+  const entryHash = safeNonEmptyString(entry?.contentHash);
+  const originHash = safeNonEmptyString(origin?.contentHash);
+  if (!entryHash || !originHash) return 'absent';
+  const entryKind = inferEntryHashKind(entry);
+  const originKind = DELETION_HASH_KINDS.includes(origin?.hashKind) ? origin.hashKind : undefined;
+  if (!entryKind || !originKind || entryKind !== originKind) return 'incomparable';
+  return entryHash === originHash ? 'equal' : 'mismatch';
 }
 
 function intentTargets(intent) {
@@ -198,98 +268,112 @@ function intentMatchesFilters(intent, filters) {
   if (filters.domain !== undefined && intent.domain !== filters.domain) return false;
   if (filters.threadId !== undefined && intent.threadId !== filters.threadId) return false;
   if (filters.clientItemId !== undefined && intent.clientItemId !== filters.clientItemId) return false;
-  if (filters.batchId !== undefined && !(intent.batchIds ?? []).includes(filters.batchId)) return false;
-  if (filters.requestId !== undefined && !(intent.requestIds ?? []).includes(filters.requestId)) return false;
-  if (filters.sourceChunkId !== undefined && !(intent.sourceChunkIds ?? []).includes(filters.sourceChunkId)) return false;
+  if (filters.batchId !== undefined
+    && !uniqueStrings([intent.batchId, ...(intent.batchIds ?? [])]).includes(filters.batchId)) return false;
+  if (filters.requestId !== undefined
+    && !uniqueStrings([intent.requestId, ...(intent.requestIds ?? [])]).includes(filters.requestId)) return false;
+  if (filters.sourceChunkId !== undefined
+    && !uniqueStrings([intent.sourceChunkId, ...(intent.sourceChunkIds ?? [])]).includes(filters.sourceChunkId)) return false;
   if (filters.contentHash !== undefined && intent.contentHash !== filters.contentHash) return false;
   return true;
 }
 
 function tombstoneMatchesFilters(entry, filters) {
-  if (filters.recordId !== undefined && entry.recordId !== filters.recordId) return false;
-  if (filters.detailId !== undefined && entry.detailId !== filters.detailId) return false;
+  const targetType = entryTargetType(entry);
+  if (filters.recordId !== undefined) {
+    const recordIds = uniqueStrings([
+      ...(Array.isArray(entry.recordIds) ? entry.recordIds : []),
+      safeNonEmptyString(entry.recordId),
+    ]);
+    if (targetType === 'detail' || !recordIds.includes(filters.recordId)) return false;
+  }
+  if (filters.detailId !== undefined
+    && (targetType !== 'detail' || safeNonEmptyString(entry.detailId) !== filters.detailId)) return false;
   if (filters.domain !== undefined && entry.domain !== filters.domain) return false;
   if (filters.threadId !== undefined && entry.threadId !== filters.threadId) return false;
   if (filters.clientItemId !== undefined && entry.clientItemId !== filters.clientItemId) return false;
-  if (filters.batchId !== undefined && !(entry.batchIds ?? []).includes(filters.batchId)) return false;
-  if (filters.requestId !== undefined && !(entry.requestIds ?? []).includes(filters.requestId)) return false;
-  if (filters.sourceChunkId !== undefined && !(entry.sourceChunkIds ?? []).includes(filters.sourceChunkId)) return false;
+  if (filters.batchId !== undefined
+    && !uniqueStrings([entry.batchId, ...(entry.batchIds ?? [])]).includes(filters.batchId)) return false;
+  if (filters.requestId !== undefined
+    && !uniqueStrings([entry.requestId, ...(entry.requestIds ?? [])]).includes(filters.requestId)) return false;
+  if (filters.sourceChunkId !== undefined
+    && !uniqueStrings([entry.sourceChunkId, ...(entry.sourceChunkIds ?? [])]).includes(filters.sourceChunkId)) return false;
   if (filters.contentHash !== undefined && entry.contentHash !== filters.contentHash) return false;
   return true;
 }
 
 function matchesEntry(entry, origin) {
-  const originClient = typeof origin.clientItemId === 'string' && origin.clientItemId.length > 0
-    ? origin.clientItemId
-    : null;
-  const originRequestIds = [
-    typeof origin.requestId === 'string' && origin.requestId.length > 0 ? origin.requestId : null,
-    ...(Array.isArray(origin.requestIds) ? origin.requestIds : []),
-  ].filter((value) => typeof value === 'string' && value.length > 0);
-  const entryClient = typeof entry.clientItemId === 'string' && entry.clientItemId.length > 0
-    ? entry.clientItemId
-    : null;
-  const entryRequestIds = [
+  const normalized = normalizeDeletionOrigin(origin);
+  const targetType = entryTargetType(entry);
+  const entryClient = safeNonEmptyString(entry.clientItemId);
+  const entryRequestIds = uniqueStrings([
     ...(Array.isArray(entry.requestIds) ? entry.requestIds : []),
-    typeof entry.requestId === 'string' ? entry.requestId : null,
-  ].filter((value) => typeof value === 'string' && value.length > 0);
-  const clientMatch = Boolean(originClient && entryClient && originClient === entryClient);
-  const requestMatch = originRequestIds.some((value) => entryRequestIds.includes(value));
+    safeNonEmptyString(entry.requestId),
+  ]);
+  const entryBatchIds = uniqueStrings([
+    ...(Array.isArray(entry.batchIds) ? entry.batchIds : []),
+    safeNonEmptyString(entry.batchId),
+  ]);
+  const entrySourceChunkIds = uniqueStrings([
+    ...(Array.isArray(entry.sourceChunkIds) ? entry.sourceChunkIds : []),
+    safeNonEmptyString(entry.sourceChunkId),
+  ]);
+  const entryRecordIds = uniqueStrings([
+    safeNonEmptyString(entry.recordId),
+    ...(Array.isArray(entry.recordIds) ? entry.recordIds : []),
+  ]);
+
   let targetMatch = false;
-  if (typeof origin.recordId === 'string' && origin.recordId.length > 0
-    && entry.recordId === origin.recordId && entry.targetType !== 'detail') targetMatch = true;
-  if (typeof origin.detailId === 'string' && origin.detailId.length > 0 && entry.detailId === origin.detailId) targetMatch = true;
-  // 新显式重写豁免（r12）：全新的 clientItemId+requestId 且未命中
-  // record/detail/client/request 主键，即使旧 batch/source 标识重叠也从
-  // batch/source-only 匹配中豁免（旧规则保持）。
-  const freshExplicit = Boolean(originClient && originRequestIds.length > 0
-    && !clientMatch && !requestMatch && !targetMatch);
+  if (targetType === 'detail') {
+    // detailId is the graph node id (never clientItemId); entry.recordId/recordIds
+    // are related records and must not match record or detail origins.
+    if (normalized.detailId && safeNonEmptyString(entry.detailId) === normalized.detailId) targetMatch = true;
+  } else if (normalized.recordId && entryRecordIds.includes(normalized.recordId)) {
+    targetMatch = true;
+  }
+  const clientMatch = Boolean(normalized.clientItemId && entryClient && normalized.clientItemId === entryClient);
+  const requestMatch = normalized.requestIds.some((value) => entryRequestIds.includes(value));
+  const batchMatch = normalized.batchIds.some((value) => entryBatchIds.includes(value));
+  const sourceMatch = normalized.sourceChunkIds.some((value) => entrySourceChunkIds.includes(value));
+  const primary = targetMatch || clientMatch || requestMatch || batchMatch || sourceMatch;
+  if (primary) return true;
+
+  const hasRecordTarget = Boolean(normalized.recordId);
+  const hasDetailTarget = Boolean(normalized.detailId);
+  const freshExplicit = Boolean(
+    normalized.explicit
+    && !normalized.b1
+    && normalized.clientItemId
+    && normalized.requestIds.length > 0
+    && !hasRecordTarget
+    && !hasDetailTarget
+    && !primary
+  );
+
   if (entry.scope === 'domain' || entry.scope === 'thread') {
-    if (entry.scope === 'domain' && origin.domain !== entry.domain) return false;
-    if (entry.scope === 'thread') {
-      if (entry.domain && origin.domain && origin.domain !== entry.domain) return false;
-      if (entry.threadId && origin.threadId !== entry.threadId) return false;
+    if (entry.scope === 'domain') {
+      if (!normalized.domain || normalized.domain !== entry.domain) return false;
+    } else {
+      if (entry.domain && normalized.domain !== entry.domain) return false;
+      if (!entry.threadId || normalized.threadId !== entry.threadId) return false;
     }
-    const deletedAt = entry.deletedAt ?? entry.requestedAt ?? null;
-    const createdAt = isSafeTime(origin.createdAt) ? origin.createdAt : null;
-    if (deletedAt !== null && createdAt !== null) {
-      // 同毫秒边界：旧请求（非 fresh explicit）仍阻断，fresh explicit 重写放行。
-      if (createdAt < deletedAt || (createdAt === deletedAt && !freshExplicit)) return true;
-    }
+    const deletedAt = isSafeTime(entry.deletedAt)
+      ? entry.deletedAt
+      : (isSafeTime(entry.requestedAt) ? entry.requestedAt : null);
+    if (deletedAt === null) return true;
+    // scope missing/untrusted createdAt => treat as old and fail closed.
+    if (!isSafeTime(normalized.createdAt)) return true;
+    if (normalized.createdAt < deletedAt) return true;
+    if (normalized.createdAt === deletedAt) return !freshExplicit;
+    // createdAt > T: explicit writes are new; B1 extraction/rebatch must prove
+    // fresh batchId + requestId + all sourceChunkIds (no primary overlap).
+    if (normalized.explicit && !normalized.b1) return false;
+    const provenNew = normalized.batchIds.length > 0
+      && normalized.requestIds.length > 0
+      && normalized.sourceChunkIds.length > 0;
+    return !provenNew;
   }
-  if (freshExplicit) {
-    // New explicit rewrite (fresh clientItemId + fresh requestId, no
-    // record/detail/client/request match) is exempt from batch/source matches.
-    return false;
-  }
-  if (targetMatch || clientMatch || requestMatch) {
-    if (entry.contentHash && entry.contentHash.length > 0
-      && typeof origin.contentHash === 'string' && origin.contentHash.length > 0
-      && origin.contentHash !== entry.contentHash) {
-      return false;
-    }
-    return true;
-  }
-  const primaryKeys = entryPrimaryKeys(entry);
-  let primaryMatched = false;
-  for (const [kind, value] of primaryKeys) {
-    if (kind === 'recordId' && origin.recordId === value) primaryMatched = true;
-    if (kind === 'detailId' && origin.detailId === value) primaryMatched = true;
-    if (kind === 'clientItemId' && origin.clientItemId === value) primaryMatched = true;
-    if (kind === 'requestId' && (origin.requestId === value || (origin.requestIds ?? []).includes(value))) primaryMatched = true;
-    if (kind === 'batchId' && (origin.batchId === value || (origin.batchIds ?? []).includes(value))) primaryMatched = true;
-    if (kind === 'sourceChunkId' && (origin.sourceChunkIds ?? []).includes(value)) primaryMatched = true;
-  }
-  if (primaryMatched) {
-    if (entry.contentHash && entry.contentHash.length > 0) {
-      if (typeof origin.contentHash === 'string' && origin.contentHash.length > 0
-        && origin.contentHash !== entry.contentHash) {
-        return false;
-      }
-    }
-    return true;
-  }
-  // contentHash alone is never a primary match.
+  // Non-scope: primary match is the only block; hash/text never independently matches.
   return false;
 }
 
@@ -316,6 +400,7 @@ export class DeletionLedger {
     this.lastPurgeAt = null;
     this.purgedTotal = 0;
     this.forcedUnavailableReason = null;
+    this._indexCache = null;
   }
 
   markUnavailable(reason = 'ledger_unavailable') {
@@ -377,6 +462,11 @@ export class DeletionLedger {
       if (this.ledger.available && this.ledger.fileBytes > this.rotateBytes) {
         try { await this.rotate(); } catch { /* keep healthy; compaction can retry later */ }
       }
+      if (this.ledger.available) {
+        // Warm the primary/scope index once at startup so write guards are O(1)
+        // per origin instead of rebuilding on the first request after boot.
+        try { this._getIndex(); } catch { /* read-only guard will retry/fail closed */ }
+      }
       return this.available
         ? { ok: true, state: 'healthy', unavailableReason: null }
         : { ok: false, state: 'unavailable', unavailableReason: this.unavailableReason };
@@ -391,7 +481,9 @@ export class DeletionLedger {
     // P2: rotating/rewriting the full ledger on every append past the threshold is
     // O(n^2) and does not shrink the file without a proven purge window. Only
     // rotate on explicit maintenance/init; appends stay O(1) and fail-closed.
-    return this.ledger.append(fields);
+    const appended = await this.ledger.append(fields);
+    this._indexCache = null;
+    return appended;
   }
 
   async _ensureReady() {
@@ -402,30 +494,163 @@ export class DeletionLedger {
     if (!this.ledger.meta) await this.ledger.rewrite({ records: this.ledger.records, meta: this._meta() });
   }
 
+  _getIndex() {
+    const records = this.ledger.records;
+    const length = records.length;
+    const lastChecksum = length > 0 ? records[length - 1]?.checksum ?? null : null;
+    const cached = this._indexCache;
+    if (cached && cached.recordsRef === records && cached.length === length && cached.lastChecksum === lastChecksum) {
+      return cached;
+    }
+    const deletions = [];
+    const committed = [];
+    const committedByTombstone = new Set();
+    const abortedOperations = new Set();
+    const latestByOperation = new Map();
+    let scopedCount = 0;
+    for (const record of records) {
+      if (record.recordType !== 'deletion') continue;
+      deletions.push(record);
+      if (record.event === 'committed') {
+        committed.push(record);
+        if (record.tombstoneId) committedByTombstone.add(record.tombstoneId);
+      } else if (record.event === 'aborted') {
+        if (record.operationId) abortedOperations.add(record.operationId);
+      } else if (record.event === 'delete_intent') {
+        latestByOperation.set(record.operationId, record);
+      }
+      if ((record.event === 'committed' || record.event === 'delete_intent')
+        && (record.scope === 'domain' || record.scope === 'thread')) {
+        scopedCount += 1;
+      }
+    }
+    const pendingIntents = [];
+    const pendingViews = [];
+    for (const intent of latestByOperation.values()) {
+      if (abortedOperations.has(intent.operationId)) continue;
+      const targets = intentTargets(intent);
+      const missing = targets.filter((target) => !committedByTombstone.has(target.tombstoneId));
+      if (!(targets.length === 0 || missing.length > 0)) continue;
+      pendingIntents.push({ ...intent, targets, missing });
+      const baseView = { ...intent, scope: intent.scope, deletedAt: intent.requestedAt };
+      pendingViews.push({
+        entry: baseView,
+        intent,
+        tombstoneId: intent.tombstoneId ?? null,
+        order: Number.isSafeInteger(intent.seq) ? intent.seq : 0,
+      });
+      for (const target of (missing.length > 0 ? missing : targets)) {
+        const targetView = {
+          ...intent,
+          recordId: target.targetType === 'record' ? target.targetId : intent.recordId,
+          detailId: target.targetType === 'detail' ? target.targetId : intent.detailId,
+          deletedAt: intent.requestedAt,
+        };
+        pendingViews.push({
+          entry: targetView,
+          intent,
+          tombstoneId: target.tombstoneId ?? target.tombstoneId ?? null,
+          order: Number.isSafeInteger(intent.seq) ? intent.seq : 0,
+        });
+      }
+    }
+    const byRecordId = new Map();
+    const byDetailId = new Map();
+    const byClientItemId = new Map();
+    const byRequestId = new Map();
+    const byBatchId = new Map();
+    const bySourceChunkId = new Map();
+    const byDomain = new Map();
+    const byThreadId = new Map();
+    const addRef = (map, key, ref) => {
+      const existing = map.get(key);
+      if (existing === undefined) map.set(key, ref);
+      else if (Array.isArray(existing)) existing.push(ref);
+      else map.set(key, [existing, ref]);
+    };
+    const addKeys = (entry, ref) => {
+      const targetType = entryTargetType(entry);
+      if (targetType === 'record') {
+        if (typeof entry.recordId === 'string' && entry.recordId.length > 0) addRef(byRecordId, entry.recordId, ref);
+        if (Array.isArray(entry.recordIds)) {
+          for (const value of entry.recordIds) {
+            if (typeof value === 'string' && value.length > 0) addRef(byRecordId, value, ref);
+          }
+        }
+      } else if (typeof entry.detailId === 'string' && entry.detailId.length > 0) {
+        addRef(byDetailId, entry.detailId, ref);
+      }
+      if (typeof entry.clientItemId === 'string' && entry.clientItemId.length > 0) addRef(byClientItemId, entry.clientItemId, ref);
+      if (Array.isArray(entry.requestIds)) {
+        for (const value of entry.requestIds) if (typeof value === 'string' && value.length > 0) addRef(byRequestId, value, ref);
+      }
+      if (typeof entry.requestId === 'string' && entry.requestId.length > 0) addRef(byRequestId, entry.requestId, ref);
+      if (Array.isArray(entry.batchIds)) {
+        for (const value of entry.batchIds) if (typeof value === 'string' && value.length > 0) addRef(byBatchId, value, ref);
+      }
+      if (typeof entry.batchId === 'string' && entry.batchId.length > 0) addRef(byBatchId, entry.batchId, ref);
+      if (Array.isArray(entry.sourceChunkIds)) {
+        for (const value of entry.sourceChunkIds) if (typeof value === 'string' && value.length > 0) addRef(bySourceChunkId, value, ref);
+      }
+      if (typeof entry.sourceChunkId === 'string' && entry.sourceChunkId.length > 0) addRef(bySourceChunkId, entry.sourceChunkId, ref);
+      if (entry.scope === 'domain' && typeof entry.domain === 'string' && entry.domain.length > 0) {
+        addRef(byDomain, entry.domain, ref);
+      }
+      if (entry.scope === 'thread' && typeof entry.threadId === 'string' && entry.threadId.length > 0) {
+        addRef(byThreadId, entry.threadId, ref);
+      }
+    };
+    for (const record of committed) {
+      const ref = {
+        entry: record,
+        intent: null,
+        tombstoneId: record.tombstoneId ?? null,
+        state: 'committed',
+        order: Number.isSafeInteger(record.seq) ? record.seq : 0,
+      };
+      addKeys(record, ref);
+    }
+    for (const view of pendingViews) {
+      const ref = {
+        entry: view.entry,
+        intent: view.intent,
+        tombstoneId: view.tombstoneId,
+        state: 'pending_intent',
+        order: view.order,
+      };
+      addKeys(view.entry, ref);
+    }
+    const index = {
+      recordsRef: records,
+      length,
+      lastChecksum,
+      deletions,
+      committed,
+      pendingIntents,
+      byRecordId,
+      byDetailId,
+      byClientItemId,
+      byRequestId,
+      byBatchId,
+      bySourceChunkId,
+      byDomain,
+      byThreadId,
+      scopedCount,
+    };
+    this._indexCache = index;
+    return index;
+  }
+
   _deletions() {
-    return this.ledger.records.filter((record) => record.recordType === 'deletion');
+    return this._getIndex().deletions;
   }
 
   _committed() {
-    return this._deletions().filter((record) => record.event === 'committed');
+    return this._getIndex().committed;
   }
 
   _pendingIntents() {
-    const records = this._deletions();
-    const committedByTombstone = new Set(this._committed().map((record) => record.tombstoneId));
-    const abortedOperations = new Set(records.filter((record) => record.event === 'aborted').map((record) => record.operationId));
-    const intents = records.filter((record) => record.event === 'delete_intent');
-    const latestByOperation = new Map();
-    for (const intent of intents) latestByOperation.set(intent.operationId, intent);
-    return [...latestByOperation.values()]
-      .filter((intent) => !abortedOperations.has(intent.operationId))
-      .map((intent) => {
-        const targets = intentTargets(intent);
-        const missing = targets.filter((target) => !committedByTombstone.has(target.tombstoneId));
-        return { intent, targets, missing };
-      })
-      .filter(({ targets, missing }) => targets.length === 0 || missing.length > 0)
-      .map(({ intent, targets, missing }) => ({ ...intent, targets, missing }));
+    return this._getIndex().pendingIntents;
   }
 
   _epochOf(domain) {
@@ -458,10 +683,7 @@ export class DeletionLedger {
   /** 是否有 domain/thread 范围墓碑/意图（用于按需解析请求原始创建时间）。 */
   hasScopedTombstones() {
     if (!this.available) return true;
-    return this._deletions().some((record) => (
-      (record.event === 'committed' || record.event === 'delete_intent')
-      && (record.scope === 'domain' || record.scope === 'thread')
-    ));
+    return this._getIndex().scopedCount > 0;
   }
 
   async appendIntent(input = {}) {
@@ -475,24 +697,31 @@ export class DeletionLedger {
     const recordIds = normalizeStringList(input.recordIds, 'recordIds');
     const detailIds = normalizeStringList(input.detailIds, 'detailIds');
     const targetList = [];
-    if (Array.isArray(input.targets)) {
+    const hasExplicitTargets = Array.isArray(input.targets) && input.targets.length > 0;
+    if (hasExplicitTargets) {
       for (const target of input.targets) {
         if (!isObject(target) || typeof target.targetId !== 'string' || target.targetId.length === 0) continue;
         const targetType = target.targetType === 'detail' ? 'detail' : 'record';
         const tombstoneId = typeof target.tombstoneId === 'string' && target.tombstoneId.length > 0
           ? target.tombstoneId
           : tombstoneIdFor(targetType, target.targetId);
-        targetList.push({ targetType, targetId: target.targetId, tombstoneId });
+        if (!targetList.some((entry) => entry.targetType === targetType && entry.targetId === target.targetId)) {
+          targetList.push({ targetType, targetId: target.targetId, tombstoneId });
+        }
       }
     }
-    for (const id of recordIds) {
-      if (!targetList.some((entry) => entry.targetType === 'record' && entry.targetId === id)) {
-        targetList.push({ targetType: 'record', targetId: id, tombstoneId: tombstoneIdFor('record', id) });
+    // recordIds on a detail intent carry the related parent records for tombstone
+    // provenance; they must not become deletion targets when explicit targets exist.
+    if (!hasExplicitTargets) {
+      for (const id of recordIds) {
+        if (!targetList.some((entry) => entry.targetType === 'record' && entry.targetId === id)) {
+          targetList.push({ targetType: 'record', targetId: id, tombstoneId: tombstoneIdFor('record', id) });
+        }
       }
-    }
-    for (const id of detailIds) {
-      if (!targetList.some((entry) => entry.targetType === 'detail' && entry.targetId === id)) {
-        targetList.push({ targetType: 'detail', targetId: id, tombstoneId: tombstoneIdFor('detail', id) });
+      for (const id of detailIds) {
+        if (!targetList.some((entry) => entry.targetType === 'detail' && entry.targetId === id)) {
+          targetList.push({ targetType: 'detail', targetId: id, tombstoneId: tombstoneIdFor('detail', id) });
+        }
       }
     }
     const record = {
@@ -510,6 +739,7 @@ export class DeletionLedger {
       targets: targetList,
       ...(typeof input.clientItemId === 'string' && input.clientItemId.length > 0 ? { clientItemId: input.clientItemId.slice(0, 256) } : {}),
       ...(typeof input.contentHash === 'string' ? { contentHash: input.contentHash.slice(0, 256) } : {}),
+      ...(DELETION_HASH_KINDS.includes(input.hashKind) ? { hashKind: input.hashKind } : {}),
       ...(normalizeStringList(input.sourceChunkIds, 'sourceChunkIds').length > 0
         ? { sourceChunkIds: normalizeStringList(input.sourceChunkIds, 'sourceChunkIds') } : {}),
       ...(normalizeStringList(input.batchIds, 'batchIds').length > 0
@@ -566,12 +796,18 @@ export class DeletionLedger {
         scope,
         targetType,
         ...(targetType === 'record' ? { recordId: targetId } : { detailId: targetId }),
-        ...(typeof raw.recordId === 'string' && targetType === 'detail' ? { recordId: raw.recordId } : {}),
         domain: typeof raw.domain === 'string' && raw.domain.length > 0 ? raw.domain.slice(0, 256) : operationDomain,
         ...(typeof raw.threadId === 'string' && raw.threadId.length > 0 ? { threadId: raw.threadId.slice(0, 160) } : {}),
         ...(normalizeStringList(raw.sourceChunkIds, 'sourceChunkIds').length > 0
           ? { sourceChunkIds: normalizeStringList(raw.sourceChunkIds, 'sourceChunkIds') } : {}),
         ...(typeof raw.contentHash === 'string' ? { contentHash: raw.contentHash.slice(0, 256) } : {}),
+        ...(DELETION_HASH_KINDS.includes(raw.hashKind)
+          ? { hashKind: raw.hashKind }
+          : (scope === 'domain' || scope === 'thread'
+            ? {}
+            : (targetType === 'detail' ? { hashKind: 'detail_text' } : { hashKind: 'record_semantic' }))),
+        ...(Array.isArray(raw.recordIds) && raw.recordIds.length > 0
+          ? { recordIds: normalizeStringList(raw.recordIds, 'recordIds') } : {}),
         ...(typeof raw.clientItemId === 'string' && raw.clientItemId.length > 0 ? { clientItemId: raw.clientItemId.slice(0, 256) } : {}),
         ...(normalizeStringList(raw.batchIds, 'batchIds').length > 0
           ? { batchIds: normalizeStringList(raw.batchIds, 'batchIds') } : {}),
@@ -628,29 +864,59 @@ export class DeletionLedger {
       return { blocked: true, unavailable: true, reason: this.unavailableReason ?? 'ledger_unavailable', entry: null };
     }
     const normalized = isObject(origin) ? origin : {};
-    const committed = this._committed();
-    for (const entry of committed) {
-      if (matchesEntry(entry, normalized)) {
-        return { blocked: true, state: 'committed', tombstoneId: entry.tombstoneId, operationId: entry.operationId, entry };
+    const index = this._getIndex();
+    const committedCandidates = new Set();
+    const pendingCandidates = new Set();
+    const addBucket = (bucket) => {
+      if (bucket === undefined) return;
+      if (Array.isArray(bucket)) {
+        for (const ref of bucket) {
+          if (ref.state === 'committed') committedCandidates.add(ref);
+          else pendingCandidates.add(ref);
+        }
+      } else if (bucket.state === 'committed') {
+        committedCandidates.add(bucket);
+      } else {
+        pendingCandidates.add(bucket);
+      }
+    };
+    if (typeof normalized.recordId === 'string' && normalized.recordId.length > 0) addBucket(index.byRecordId.get(normalized.recordId));
+    if (typeof normalized.detailId === 'string' && normalized.detailId.length > 0) addBucket(index.byDetailId.get(normalized.detailId));
+    if (typeof normalized.clientItemId === 'string' && normalized.clientItemId.length > 0) addBucket(index.byClientItemId.get(normalized.clientItemId));
+    if (typeof normalized.requestId === 'string' && normalized.requestId.length > 0) addBucket(index.byRequestId.get(normalized.requestId));
+    if (typeof normalized.batchId === 'string' && normalized.batchId.length > 0) addBucket(index.byBatchId.get(normalized.batchId));
+    if (typeof normalized.sourceChunkId === 'string' && normalized.sourceChunkId.length > 0) addBucket(index.bySourceChunkId.get(normalized.sourceChunkId));
+    if (Array.isArray(normalized.requestIds)) {
+      for (const value of normalized.requestIds) if (typeof value === 'string' && value.length > 0) addBucket(index.byRequestId.get(value));
+    }
+    if (Array.isArray(normalized.batchIds)) {
+      for (const value of normalized.batchIds) if (typeof value === 'string' && value.length > 0) addBucket(index.byBatchId.get(value));
+    }
+    if (Array.isArray(normalized.sourceChunkIds)) {
+      for (const value of normalized.sourceChunkIds) if (typeof value === 'string' && value.length > 0) addBucket(index.bySourceChunkId.get(value));
+    }
+    if (typeof normalized.domain === 'string' && normalized.domain.length > 0) addBucket(index.byDomain.get(normalized.domain));
+    if (typeof normalized.threadId === 'string' && normalized.threadId.length > 0) addBucket(index.byThreadId.get(normalized.threadId));
+    const orderedCommitted = committedCandidates.size > 1
+      ? [...committedCandidates].sort((a, b) => a.order - b.order)
+      : [...committedCandidates];
+    for (const ref of orderedCommitted) {
+      if (matchesEntry(ref.entry, normalized)) {
+        return { blocked: true, state: 'committed', tombstoneId: ref.tombstoneId, operationId: ref.entry.operationId, entry: ref.entry };
       }
     }
-    for (const intent of this._pendingIntents()) {
-      const view = { ...intent, scope: intent.scope, deletedAt: intent.requestedAt };
-      if (matchesEntry(view, normalized)) {
-        return { blocked: true, state: 'pending_intent', tombstoneId: intent.tombstoneId ?? null, operationId: intent.operationId, entry: intent };
-      }
-      if (Array.isArray(intent.missing)) {
-        for (const target of intent.missing) {
-          const targetView = {
-            ...intent,
-            recordId: target.targetType === 'record' ? target.targetId : intent.recordId,
-            detailId: target.targetType === 'detail' ? target.targetId : intent.detailId,
-            deletedAt: intent.requestedAt,
-          };
-          if (matchesEntry(targetView, normalized)) {
-            return { blocked: true, state: 'pending_intent', tombstoneId: target.tombstoneId, operationId: intent.operationId, entry: intent };
-          }
-        }
+    const orderedPending = pendingCandidates.size > 1
+      ? [...pendingCandidates].sort((a, b) => a.order - b.order)
+      : [...pendingCandidates];
+    for (const ref of orderedPending) {
+      if (matchesEntry(ref.entry, normalized)) {
+        return {
+          blocked: true,
+          state: 'pending_intent',
+          tombstoneId: ref.tombstoneId,
+          operationId: ref.intent.operationId,
+          entry: ref.intent,
+        };
       }
     }
     return { blocked: false, state: 'none', entry: null };
@@ -722,6 +988,8 @@ export class DeletionLedger {
           threadId: entry.threadId ?? null,
           sourceChunkIds: entry.sourceChunkIds ?? [],
           contentHash: entry.contentHash ?? null,
+          hashKind: entry.hashKind ?? inferEntryHashKind(entry) ?? null,
+          recordIds: Array.isArray(entry.recordIds) ? entry.recordIds : [],
           clientItemId: entry.clientItemId ?? null,
           batchIds: entry.batchIds ?? [],
           requestIds: entry.requestIds ?? [],
@@ -770,6 +1038,8 @@ export class DeletionLedger {
         threadId: entry.threadId ?? null,
         sourceChunkIds: entry.sourceChunkIds ?? [],
         contentHash: entry.contentHash ?? null,
+        hashKind: entry.hashKind ?? inferEntryHashKind(entry) ?? null,
+        recordIds: Array.isArray(entry.recordIds) ? entry.recordIds : [],
         clientItemId: entry.clientItemId ?? null,
         batchIds: entry.batchIds ?? [],
         requestIds: entry.requestIds ?? [],
@@ -792,7 +1062,9 @@ export class DeletionLedger {
         state: 'pending_intent',
         blocked: true,
         scope: intent.scope,
-        targetType: intent.scope === 'detail' ? 'detail' : 'record',
+        targetType: intent.detailId
+          || ((intent.targets ?? []).length > 0 && (intent.targets ?? []).every((t) => t.targetType === 'detail'))
+          ? 'detail' : 'record',
         recordId: intent.recordId ?? (intent.targets ?? []).find((t) => t.targetType === 'record')?.targetId ?? null,
         detailId: intent.detailId ?? (intent.targets ?? []).find((t) => t.targetType === 'detail')?.targetId ?? null,
         targets: intent.targets ?? [],
@@ -801,6 +1073,8 @@ export class DeletionLedger {
         threadId: intent.threadId ?? null,
         sourceChunkIds: intent.sourceChunkIds ?? [],
         contentHash: intent.contentHash ?? null,
+        hashKind: intent.hashKind ?? null,
+        recordIds: Array.isArray(intent.recordIds) ? intent.recordIds : [],
         clientItemId: intent.clientItemId ?? null,
         batchIds: intent.batchIds ?? [],
         requestIds: intent.requestIds ?? [],
@@ -867,7 +1141,9 @@ export class DeletionLedger {
     let appended = 0;
     for (const node of nodes) {
       if (!isObject(node) || typeof node.id !== 'string' || !isSafeTime(node.deletedAt)) continue;
-      const targetType = node.type === 'detail_record' ? 'detail' : 'record';
+      const targetType = node.type === 'detail_record'
+        || (isObject(node.metadata?.internalObject) && node.metadata.internalObject.kind === 'detail_record')
+        ? 'detail' : 'record';
       if (covered.has(`${targetType}:${node.id}`)) continue;
       const namespace = typeof node.namespace === 'string' && node.namespace.length > 0 ? node.namespace : 'default';
       const content = isObject(node.content) ? node.content : {};
@@ -894,6 +1170,9 @@ export class DeletionLedger {
       const requestIds = [];
       if (typeof identity.requestId === 'string' && identity.requestId.length > 0) requestIds.push(identity.requestId);
       const sourceChunkIds = [];
+      if (typeof provenance.sourceChunkId === 'string' && provenance.sourceChunkId.length > 0) {
+        sourceChunkIds.push(provenance.sourceChunkId);
+      }
       if (Array.isArray(provenance.sourceChunkIds)) {
         for (const value of provenance.sourceChunkIds) {
           if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
@@ -907,6 +1186,9 @@ export class DeletionLedger {
           }
         }
       }
+      const detailRecordIds = targetType === 'detail' && Array.isArray(content.recordIds)
+        ? content.recordIds.filter((id) => typeof id === 'string' && id.length > 0)
+        : [];
       const tombstone = {
         tombstoneId: `del_graph_${ledgerSha256Hex(node.id).slice(0, 24)}`,
         targetType,
@@ -914,7 +1196,8 @@ export class DeletionLedger {
         scope: targetType === 'detail' ? 'detail' : 'record',
         domain: namespace,
         ...(threadId ? { threadId } : {}),
-        ...(contentHash ? { contentHash } : {}),
+        ...(contentHash ? { contentHash, hashKind: targetType === 'detail' ? 'detail_text' : 'record_semantic' } : {}),
+        ...(detailRecordIds.length > 0 ? { recordIds: [...new Set(detailRecordIds)] } : {}),
         ...(clientItemId ? { clientItemId } : {}),
         ...(batchIds.length > 0 ? { batchIds: [...new Set(batchIds)] } : {}),
         ...(requestIds.length > 0 ? { requestIds: [...new Set(requestIds)] } : {}),

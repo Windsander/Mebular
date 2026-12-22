@@ -2652,10 +2652,12 @@ export class MemoryService {
    * 与写生命周期共享 namespace 写锁：锁内重新读取目标再判定，删除优先于并发
    * supersede/retire/update；已删除项幂等返回，但只有 `newlyDeleted` 参与详情级联。
    */
-  private coreDeletionOrigin(node: Node | null | undefined): {
+  private coreDeletionOrigin(node: Node | null | undefined, targetType?: 'record' | 'detail'): {
     domain?: string;
     clientItemId?: string;
     contentHash?: string;
+    hashKind?: 'detail_text' | 'record_semantic';
+    recordIds?: string[];
     batchIds: string[];
     requestIds: string[];
     sourceChunkIds: string[];
@@ -2685,6 +2687,7 @@ export class MemoryService {
     if (typeof identity.requestId === 'string') requestIds.push(identity.requestId);
     if (typeof metadata.requestId === 'string') requestIds.push(metadata.requestId);
     const sourceChunkIds: string[] = [];
+    if (typeof provenance.sourceChunkId === 'string') sourceChunkIds.push(provenance.sourceChunkId);
     if (Array.isArray(provenance.sourceChunkIds)) {
       for (const value of provenance.sourceChunkIds) {
         if (typeof value === 'string') sourceChunkIds.push(value);
@@ -2701,10 +2704,15 @@ export class MemoryService {
       : (typeof internalObject.threadId === 'string'
         ? internalObject.threadId
         : (typeof provenance.threadId === 'string' ? provenance.threadId : undefined));
+    const isDetail = targetType === 'detail' || node.type === 'detail_record';
+    const recordIds = isDetail && isRecord(node.content) && Array.isArray(node.content.recordIds)
+      ? node.content.recordIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
     return {
       domain: domainOfNamespace(node.namespace) || undefined,
       ...(clientItemId ? { clientItemId } : {}),
-      ...(contentHash ? { contentHash } : {}),
+      ...(contentHash ? { contentHash, hashKind: isDetail ? 'detail_text' : 'record_semantic' } : {}),
+      ...(isDetail && recordIds.length > 0 ? { recordIds: [...new Set(recordIds)] } : {}),
       batchIds: [...new Set(batchIds)],
       requestIds: [...new Set(requestIds)],
       sourceChunkIds: [...new Set(sourceChunkIds)].slice(0, 128),
@@ -2756,12 +2764,14 @@ export class MemoryService {
     if (ledger.available === false) {
       throw new MebularError('deletion ledger unavailable', 'deletion_ledger_unavailable');
     }
-    const origins = targets.map((target) => this.coreDeletionOrigin(target.node));
+    const origins = targets.map((target) => this.coreDeletionOrigin(target.node, target.targetType));
     const batchIds = [...new Set(origins.flatMap((origin) => origin.batchIds))];
     const requestIds = [...new Set(origins.flatMap((origin) => origin.requestIds))];
     const sourceChunkIds = [...new Set(origins.flatMap((origin) => origin.sourceChunkIds))].slice(0, 128);
     const clientItemId = origins.find((origin) => origin.clientItemId)?.clientItemId;
     const contentHash = origins.find((origin) => origin.contentHash)?.contentHash;
+    const hashKind = origins.find((origin) => origin.hashKind)?.hashKind;
+    const recordIds = [...new Set(origins.flatMap((origin) => origin.recordIds ?? []))];
     const threadId = origins.find((origin) => origin.threadId)?.threadId;
     const intent: Record<string, unknown> = {
       scope: options.scope ?? (targets[0]?.targetType === 'detail' ? 'detail' : 'record'),
@@ -2770,6 +2780,8 @@ export class MemoryService {
       targets: targets.map((target) => ({ targetType: target.targetType, targetId: target.node.id })),
       ...(clientItemId ? { clientItemId } : {}),
       ...(contentHash ? { contentHash } : {}),
+      ...(hashKind ? { hashKind } : {}),
+      ...(recordIds.length > 0 ? { recordIds } : {}),
       ...(batchIds.length > 0 ? { batchIds } : {}),
       ...(requestIds.length > 0 ? { requestIds } : {}),
       ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
@@ -2804,16 +2816,19 @@ export class MemoryService {
   ): Promise<void> {
     if (!handle) return;
     const tombstones = handle.targets.map((target) => {
-      const origin = this.coreDeletionOrigin(target.node);
+      const origin = this.coreDeletionOrigin(target.node, target.targetType);
       return {
         targetType: target.targetType,
         targetId: target.node.id,
         ...(target.targetType === 'detail' ? { detailId: target.node.id } : { recordId: target.node.id }),
+        ...(target.targetType === 'detail' && origin.recordIds && origin.recordIds.length > 0
+          ? { recordIds: origin.recordIds } : {}),
         scope: target.targetType === 'detail' ? 'detail' : 'record',
         domain: origin.domain ?? (domainOfNamespace(target.node.namespace) || handle.domain),
         ...(origin.threadId ? { threadId: origin.threadId } : {}),
         ...(origin.clientItemId ? { clientItemId: origin.clientItemId } : {}),
         ...(origin.contentHash ? { contentHash: origin.contentHash } : {}),
+        ...(origin.hashKind ? { hashKind: origin.hashKind } : {}),
         ...(origin.batchIds.length > 0 ? { batchIds: origin.batchIds } : {}),
         ...(origin.requestIds.length > 0 ? { requestIds: origin.requestIds } : {}),
         ...(origin.sourceChunkIds.length > 0 ? { sourceChunkIds: origin.sourceChunkIds } : {}),

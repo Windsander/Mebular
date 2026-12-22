@@ -307,6 +307,37 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     return ids;
   }
 
+  function earliestTrustedTime(...values) {
+    let earliest = null;
+    for (const value of values) {
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+        if (earliest === null || value < earliest) earliest = value;
+      }
+    }
+    return earliest;
+  }
+
+  function entryOriginCreatedAt(entry, chunks = null) {
+    const list = Array.isArray(chunks)
+      ? chunks
+      : (Array.isArray(entry?.chunks) && entry.chunks.length > 0 ? entry.chunks : []);
+    const chunkTimes = list
+      .map((chunk) => (chunk && typeof chunk.at === 'number' && Number.isSafeInteger(chunk.at) && chunk.at >= 0 ? chunk.at : undefined));
+    return earliestTrustedTime(entry?.originCreatedAt, ...chunkTimes, entry?.createdAt);
+  }
+
+  function entryDomainsOf(entry) {
+    const out = new Set();
+    if (typeof entry?.domain === 'string' && entry.domain.length > 0) out.add(entry.domain);
+    for (const field of ['candidateDomains', 'domains']) {
+      if (!Array.isArray(entry?.[field])) continue;
+      for (const domain of entry[field]) {
+        if (typeof domain === 'string' && domain.length > 0) out.add(domain);
+      }
+    }
+    return out;
+  }
+
   async function applyDeletionFilter(entry, pass) {
     const current = loadEntry(entry.batchId) ?? entry;
     if (!current) return { action: 'done' };
@@ -354,54 +385,92 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       ? current.threadId
       : (typeof current.sessionKey === 'string' && current.sessionKey.length > 0 ? current.sessionKey : null);
     if (threadId) await addQuery({ threadId }, 'thread');
-    const domain = typeof current.domain === 'string' && current.domain.length > 0
-      ? current.domain
-      : (typeof current.agentId === 'string' && current.agentId.length > 0 ? `agent:${current.agentId}` : null);
-    if (domain) await addQuery({ domain }, 'domain');
+    const domains = entryDomainsOf(current);
+    for (const domain of domains) await addQuery({ domain }, 'domain');
     if (matches.length === 0) return { action: 'proceed' };
     const matchedSourceChunkIds = new Set();
     const matchedClientItemIds = new Set();
     let wholeBatch = false;
+    const created = entryOriginCreatedAt(current, allChunks);
+    const entryRequestIds = new Set([current.requestIdH, current.requestIdFb].filter((id) => typeof id === 'string' && id.length > 0));
+    const entryBatchId = typeof current.batchId === 'string' && current.batchId.length > 0 ? current.batchId : null;
     for (const { match, scope, filters } of matches) {
-      if (scope === 'request' || scope === 'clientItem') wholeBatch = wholeBatch || !Array.isArray(match.sourceChunkIds) || match.sourceChunkIds.length === 0;
-      if ((scope === 'thread' || scope === 'domain') && (match.scope === 'thread' || match.scope === 'domain')) {
-        const deletedAt = Number.isFinite(match.deletedAt) ? match.deletedAt
-          : (Number.isFinite(match.requestedAt) ? match.requestedAt : null);
-        const createdAt = Number.isFinite(current.createdAt) ? current.createdAt : null;
-        if (deletedAt !== null && createdAt !== null && createdAt > deletedAt) {
-          continue;
+      if (!isObject(match)) continue;
+      const matchRequestIds = [
+        ...(Array.isArray(match.requestIds) ? match.requestIds : []),
+        typeof match.requestId === 'string' ? match.requestId : null,
+      ].filter((id) => typeof id === 'string' && id.length > 0);
+      const matchBatchIds = [
+        ...(Array.isArray(match.batchIds) ? match.batchIds : []),
+        typeof match.batchId === 'string' ? match.batchId : null,
+      ].filter((id) => typeof id === 'string' && id.length > 0);
+      const matchSourceIds = [
+        ...(Array.isArray(match.sourceChunkIds) ? match.sourceChunkIds : []),
+        typeof match.sourceChunkId === 'string' ? match.sourceChunkId : null,
+      ].filter((id) => typeof id === 'string' && id.length > 0);
+      const clientMatch = typeof match.clientItemId === 'string' && match.clientItemId.length > 0
+        && (candidateClientIds.has(match.clientItemId)
+          || (scope === 'clientItem' && filters.clientItemId === match.clientItemId));
+      const sourceOverlap = matchSourceIds.filter((id) => sourceChunkIds.has(id));
+      const requestMatch = matchRequestIds.some((id) => entryRequestIds.has(id));
+      const batchMatch = Boolean(entryBatchId && matchBatchIds.includes(entryBatchId));
+      const sourceMatch = sourceOverlap.length > 0;
+      let legacyPrimary = false;
+      if (!clientMatch && !requestMatch && !batchMatch && !sourceMatch) {
+        // Old sidecars return simplified tombstones under a primary query scope
+        // without echoing batchIds/requestIds/clientItemId. Accept only when the
+        // match does not explicitly carry a conflicting value.
+        if (scope === 'batch' && entryBatchId) {
+          legacyPrimary = matchBatchIds.length === 0 && !match.requestIds?.length && !match.requestId;
+        } else if (scope === 'request' && entryRequestIds.size > 0) {
+          legacyPrimary = matchRequestIds.length === 0 && matchBatchIds.length === 0;
+        } else if (scope === 'sourceChunk' && sourceChunkIds.has(filters.sourceChunkId)) {
+          legacyPrimary = matchSourceIds.length === 0 && matchBatchIds.length === 0 && !match.clientItemId;
+        } else if (scope === 'clientItem' && candidateClientIds.has(filters.clientItemId)) {
+          legacyPrimary = !match.clientItemId;
         }
-        const hasExplicit = (Array.isArray(match.sourceChunkIds) && match.sourceChunkIds.length > 0)
-          || (typeof match.clientItemId === 'string' && match.clientItemId.length > 0);
-        if (!hasExplicit) {
+      }
+      const primary = clientMatch || requestMatch || batchMatch || sourceMatch || legacyPrimary;
+      if (primary) {
+        if (sourceMatch) for (const id of sourceOverlap) matchedSourceChunkIds.add(id);
+        if (clientMatch) matchedClientItemIds.add(match.clientItemId);
+        if ((requestMatch || batchMatch || legacyPrimary) && !sourceMatch && !clientMatch
+          && matchSourceIds.length === 0 && !match.clientItemId) {
           wholeBatch = true;
-          continue;
         }
-      }
-      if (Array.isArray(match.sourceChunkIds)) {
-        for (const id of match.sourceChunkIds) {
-          if (typeof id === 'string' && id.length > 0) matchedSourceChunkIds.add(id);
-        }
-      }
-      if (typeof match.clientItemId === 'string' && match.clientItemId.length > 0) {
-        matchedClientItemIds.add(match.clientItemId);
-      }
-      if (scope === 'sourceChunk' && typeof filters.sourceChunkId === 'string') {
-        matchedSourceChunkIds.add(filters.sourceChunkId);
-      }
-      if (scope === 'clientItem' && typeof filters.clientItemId === 'string') {
-        matchedClientItemIds.add(filters.clientItemId);
-      }
-      if ((scope === 'batch' || scope === 'request') && matchedSourceChunkIds.size === 0 && matchedClientItemIds.size === 0) {
-        wholeBatch = true;
-      }
-      if (Array.isArray(match.targets)) {
-        for (const target of match.targets) {
-          if (isObject(target) && target.targetType === 'detail' && typeof target.targetId === 'string') {
-            matchedClientItemIds.add(target.targetId);
+        if (Array.isArray(match.targets)) {
+          for (const target of match.targets) {
+            if (isObject(target) && target.targetType === 'detail' && typeof target.targetId === 'string'
+              && candidateClientIds.has(target.targetId)) {
+              matchedClientItemIds.add(target.targetId);
+            }
           }
         }
+        continue;
       }
+      const matchScope = match.scope === 'domain' || match.scope === 'thread'
+        ? match.scope
+        : (scope === 'domain' || scope === 'thread' ? scope : null);
+      if (!matchScope) continue;
+      if (matchScope === 'domain') {
+        if (typeof match.domain !== 'string' || !domains.has(match.domain)) continue;
+      } else {
+        if (!threadId || typeof match.threadId !== 'string' || match.threadId !== threadId) continue;
+        if (typeof match.domain === 'string' && match.domain.length > 0 && domains.size > 0 && !domains.has(match.domain)) continue;
+      }
+      const deletedAt = Number.isFinite(match.deletedAt) ? match.deletedAt
+        : (Number.isFinite(match.requestedAt) ? match.requestedAt : null);
+      let blocked = false;
+      if (deletedAt === null || created === null) blocked = true;
+      else if (created < deletedAt) blocked = true;
+      else if (created === deletedAt) blocked = true; // B1 spool has no fresh explicit exemption
+      else {
+        const provenNew = Boolean(entryBatchId
+          && entryRequestIds.size > 0
+          && sourceChunkIds.size > 0);
+        blocked = !provenNew;
+      }
+      if (blocked) wholeBatch = true;
     }
     const postSend = entryHasHostSendHistory(current)
       || current.fbSent === true || current.fbTimedOut === true || current.fbUnknown === true || current.fbRetried === true
@@ -519,8 +588,10 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       cycleDeadlineAt: Math.min(nowMs + B1_SPOOL_TTL_MS, nowMs + cycleDeadlineMs),
       cycleAttempts: 0,
       totalCycles: 0,
-      createdAt: nowMs,
-      expiresAt: nowMs + B1_SPOOL_TTL_MS,
+      createdAt: Number.isFinite(current.createdAt) ? current.createdAt : nowMs,
+      expiresAt: Number.isFinite(current.expiresAt) ? current.expiresAt : nowMs + B1_SPOOL_TTL_MS,
+      originCreatedAt: created ?? (Number.isFinite(current.createdAt) ? current.createdAt : nowMs),
+      originExplicit: false,
       updatedAt: nowMs,
       tombstoned: false,
       cancelled: false,

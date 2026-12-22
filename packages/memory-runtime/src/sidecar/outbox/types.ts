@@ -165,6 +165,13 @@ export interface OutboxItem {
     stagingChunkIds?: string[];
     detailIds?: string[];
     domain?: string;
+    threadId?: string;
+    originCreatedAt?: number;
+    originExplicit?: boolean;
+    rebatch?: boolean;
+    requestId?: string;
+    clientItemId?: string;
+    clientItemIds?: string[];
     /** B1 extraction batch ledger linkage (IDs only, never body text). */
     batchId?: string;
     ledgerBatchId?: string;

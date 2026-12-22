@@ -3963,6 +3963,13 @@ export function createController(dependencies = {}) {
 
   function makeB1SpoolEntry({ session, identity, chunks, state, nowMs }) {
     const expiresAt = nowMs + 24 * 60 * 60 * 1000;
+    const chunkTimes = (Array.isArray(chunks) ? chunks : [])
+      .map((chunk) => (chunk && typeof chunk.at === 'number' && Number.isSafeInteger(chunk.at) && chunk.at >= 0 ? chunk.at : null))
+      .filter((value) => value !== null);
+    const originCreatedAt = chunkTimes.length > 0 ? Math.min(...chunkTimes) : nowMs;
+    const candidateDomains = (Array.isArray(config.domains) ? config.domains : [])
+      .filter((domain) => typeof domain === 'string' && domain.length > 0);
+    const configuredDomain = candidateDomains.length === 1 ? candidateDomains[0] : undefined;
     return {
       schema: 1,
       batchId: identity.batchId,
@@ -3971,6 +3978,10 @@ export function createController(dependencies = {}) {
       sessionKey: session,
       agentId: config.agentId,
       threadId: session,
+      originCreatedAt,
+      originExplicit: false,
+      ...(configuredDomain ? { domain: configuredDomain } : {}),
+      ...(candidateDomains.length > 0 ? { candidateDomains: [...new Set(candidateDomains)] } : {}),
       promptVersion: 'b1-prompt-v1',
       schemaVersion: 'b1',
       inputPolicyVersion: 'b1-input-v1',

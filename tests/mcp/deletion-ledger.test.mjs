@@ -21,6 +21,11 @@ import {
   DeletionLedger,
   DeletionLedgerError,
 } from '../../packages/mcp/src/deletion-ledger.mjs';
+import {
+  LocalDeletionMirror,
+  deletionEntryMatches,
+  typedHashRelation,
+} from '../../packages/memory-runtime/src/sidecar/deletion-mirror.ts';
 
 const T0 = 1_700_000_000_000;
 const dirs = [];
@@ -150,10 +155,11 @@ describe('DeletionLedger direct contract', () => {
       },
     ];
     await ledger.appendCommitted({ operationId: 'delop_seed', tombstones });
-    // Explicit primary origins match; contentHash must match when both present.
+    // Explicit primary origins match; typed hash never vetoes a primary match
+    // (same-kind mismatch is audit-only per deletion-origin-v1).
     expect(ledger.matchesDeletion({ recordId: 'rec_old' }).blocked).toBe(true);
-    expect(ledger.matchesDeletion({ clientItemId: 'ci_old', contentHash: 'a'.repeat(64) }).blocked).toBe(true);
-    expect(ledger.matchesDeletion({ clientItemId: 'ci_old', contentHash: 'b'.repeat(64) }).blocked).toBe(false);
+    expect(ledger.matchesDeletion({ clientItemId: 'ci_old', contentHash: 'a'.repeat(64), hashKind: 'record_semantic' }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({ clientItemId: 'ci_old', contentHash: 'b'.repeat(64), hashKind: 'record_semantic' }).blocked).toBe(true);
     expect(ledger.matchesDeletion({ requestIds: ['req_old'] }).blocked).toBe(true);
     expect(ledger.matchesDeletion({ batchId: 'b_old' }).blocked).toBe(true);
     expect(ledger.matchesDeletion({ sourceChunkIds: ['c_old'] }).blocked).toBe(true);
@@ -304,5 +310,92 @@ describe('DeletionLedger direct contract', () => {
       { id: 'rec_graph_1', type: 'fact', namespace: 'user', deletedAt: T0 + 10, content: {}, metadata: {} },
     ]);
     expect(again.appended).toBe(0);
+  });
+
+
+  it('MJS ledger and sidecar TS mirror parity matrix over deletion-origin-v1 origins x tombstones', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir);
+    await ledger.init();
+    const hash = 'c'.repeat(64);
+    await ledger.appendCommitted({
+      operationId: 'delop_parity',
+      tombstones: [
+        {
+          targetType: 'record', targetId: 'rec_p', recordId: 'rec_p', scope: 'record', domain: 'agent:opencode',
+          recordIds: ['rec_p_alias'], clientItemId: 'ci_rec_p', requestIds: ['req_rec_p', 'req_rec_p_2'],
+          batchIds: ['b_rec_p'], sourceChunkIds: ['c_rec_p'], contentHash: `sha256:${hash}`, hashKind: 'record_semantic',
+          threadId: 'th_rec', origin: { source: 'local' }, deletedAt: 100, reason: 'record_deleted',
+        },
+        {
+          targetType: 'detail', targetId: 'det_p', detailId: 'det_p', scope: 'detail', domain: 'agent:opencode',
+          recordIds: ['rec_parent_p'], clientItemId: 'ci_det_p', clientItemId2: undefined,
+          requestIds: ['req_det_p'], batchIds: ['b_det_p'], sourceChunkIds: ['c_det_p'],
+          contentHash: `sha256:${'d'.repeat(64)}`, hashKind: 'detail_text', threadId: 'th_rec',
+          origin: { source: 'local' }, deletedAt: 100, reason: 'detail_deleted',
+        },
+        {
+          targetType: 'record', targetId: 'rec_domain', recordId: 'rec_domain', scope: 'domain', domain: 'agent:scoped',
+          requestIds: ['req_domain_old'], batchIds: ['b_domain_old'], sourceChunkIds: ['c_domain_old'],
+          origin: { source: 'local' }, deletedAt: 1_000, reason: 'domain_delete',
+        },
+        {
+          targetType: 'record', targetId: 'rec_thread', recordId: 'rec_thread', scope: 'thread', domain: 'agent:scoped',
+          threadId: 'th_scoped', requestIds: ['req_thread_old'], batchIds: ['b_thread_old'], sourceChunkIds: ['c_thread_old'],
+          origin: { source: 'local' }, deletedAt: 2_000, reason: 'thread_delete',
+        },
+        {
+          targetType: 'record', targetId: 'rec_thread_other', recordId: 'rec_thread_other', scope: 'thread', domain: 'agent:other',
+          threadId: 'th_scoped', origin: { source: 'local' }, deletedAt: 2_000, reason: 'thread_delete',
+        },
+        {
+          targetType: 'record', targetId: 'rec_legacy', recordId: 'rec_legacy', scope: 'record', domain: 'agent:opencode',
+          clientItemId: 'ci_legacy', contentHash: 'e'.repeat(64), origin: { source: 'local' }, deletedAt: 50, reason: 'record_deleted',
+        },
+      ],
+    });
+    const mirror = new LocalDeletionMirror(dir);
+    const loaded = mirror.load();
+    expect(loaded.available).toBe(true);
+    expect(loaded.entries).toHaveLength(6);
+    expect(loaded.entries.some((entry) => entry.hashKind === 'record_semantic')).toBe(true);
+    expect(loaded.entries.some((entry) => entry.hashKind === 'detail_text')).toBe(true);
+    const origins = [
+      { recordId: 'rec_p' }, { recordId: 'rec_p_alias' }, { recordId: 'rec_parent_p' },
+      { detailId: 'det_p' }, { detailId: 'ci_det_p' }, { detailId: 'rec_parent_p' },
+      { clientItemId: 'ci_rec_p' }, { clientItemId: 'ci_det_p' }, { clientItemId: 'ci_legacy' },
+      { clientItemId: 'ci_rec_p', contentHash: `sha256:${'f'.repeat(64)}`, hashKind: 'record_semantic' },
+      { contentHash: `sha256:${hash}`, hashKind: 'record_semantic' },
+      { contentHash: 'e'.repeat(64), hashKind: 'chunk_text' },
+      { requestIds: ['req_rec_p'] }, { requestId: 'req_rec_p_2' },
+      { batchId: 'b_rec_p' }, { batchIds: ['b_det_p'] }, { sourceChunkId: 'c_rec_p' }, { sourceChunkIds: ['c_det_p'] },
+      { domain: 'agent:scoped', createdAt: 999 }, { domain: 'agent:scoped', createdAt: 1_000 },
+      { domain: 'agent:scoped', createdAt: 1_000, clientItemId: 'ci_new', requestIds: ['req_new'] },
+      { domain: 'agent:scoped', createdAt: 1_001 },
+      { domain: 'agent:scoped', createdAt: 1_001, clientItemId: 'ci_new', requestIds: ['req_new'] },
+      { domain: 'agent:scoped', createdAt: 1_001, clientItemId: 'ci_new', requestIds: ['req_domain_old'] },
+      { domain: 'agent:scoped', createdAt: 1_001, batchId: 'b_domain_old', clientItemId: 'ci_new', requestIds: ['req_new'] },
+      { domain: 'agent:scoped', createdAt: 1_001, batchId: 'b_new', requestIds: ['req_new'], sourceChunkIds: ['c_new'], b1: true, explicit: false },
+      { domain: 'agent:scoped', createdAt: 1_001, batchId: 'b_new', requestIds: ['req_new'], b1: true, explicit: false },
+      { domain: 'agent:scoped', createdAt: 1_001, batchId: 'b_new', requestIds: ['req_new'], sourceChunkIds: ['c_domain_old'], b1: true, explicit: false },
+      { domain: 'agent:scoped' },
+      { domain: 'agent:scoped', threadId: 'th_scoped', createdAt: 1_999 },
+      { domain: 'agent:scoped', threadId: 'th_scoped', createdAt: 2_000 },
+      { domain: 'agent:scoped', threadId: 'th_scoped', createdAt: 2_000, clientItemId: 'ci_new2', requestIds: ['req_new2'] },
+      { domain: 'agent:scoped', threadId: 'th_scoped', createdAt: 2_001, batchId: 'b_new2', requestIds: ['req_new2'], sourceChunkIds: ['c_new2'], b1: true, explicit: false },
+      { domain: 'agent:scoped', threadId: 'th_other', createdAt: 2_001, batchId: 'b_new3', requestIds: ['req_new3'], sourceChunkIds: ['c_new3'], b1: true, explicit: false },
+      { domain: 'agent:other', threadId: 'th_scoped', createdAt: 1, batchId: 'b_old_other' },
+      { domain: 'agent:opencode', threadId: 'th_scoped', createdAt: 1 },
+    ];
+    for (const origin of origins) {
+      const ledgerBlocked = ledger.matchesDeletion(origin).blocked;
+      const mirrorBlocked = loaded.entries.some((entry) => deletionEntryMatches(entry, origin));
+      expect({ origin, blocked: mirrorBlocked }).toEqual({ origin, blocked: ledgerBlocked });
+    }
+    // Typed hash relation parity for legacy (no hashKind) inference.
+    const legacyEntry = loaded.entries.find((entry) => entry.recordId === 'rec_legacy');
+    expect(typedHashRelation(legacyEntry, { contentHash: 'e'.repeat(64), hashKind: 'record_semantic' })).toBe('equal');
+    expect(typedHashRelation(legacyEntry, { contentHash: 'f'.repeat(64), hashKind: 'record_semantic' })).toBe('mismatch');
+    expect(typedHashRelation(legacyEntry, { contentHash: 'e'.repeat(64), hashKind: 'chunk_text' })).toBe('incomparable');
   });
 });

@@ -1671,12 +1671,20 @@ describe('B1 PR-2 review fixes: capability authority, roles, gate, Windows secre
   });
 
   it('updates shared-detail survivor node atomically across all four reference fields on capability delete', async () => {
+    const survItem = (clientItemId) => {
+      const item = preferenceItem({
+        clientItemId,
+        evidence: [evidenceMeta({ text: `I use VS Code survivor ${clientItemId}`, quote: 'VS Code' })],
+      });
+      item.provenance.extraction.batchId = 'b1_surv_batch';
+      return item;
+    };
     const r1 = await attestedCall(handler, {
-      payload: clone({ actor: ACTOR, requestId: 'surv_r1', batchId: 'b1_batch', items: [preferenceItem({ clientItemId: 'ci_surv_r1' })] }),
+      payload: clone({ actor: ACTOR, requestId: 'surv_r1', batchId: 'b1_surv_batch', items: [survItem('ci_surv_r1')] }),
       requestId: 'surv_r1', nonce: 'n_surv_r1_000001', secretValue: secret,
     });
     const r2 = await attestedCall(handler, {
-      payload: clone({ actor: ACTOR, requestId: 'surv_r2', batchId: 'b1_batch', items: [preferenceItem({ clientItemId: 'ci_surv_r2' })] }),
+      payload: clone({ actor: ACTOR, requestId: 'surv_r2', batchId: 'b1_surv_batch', items: [survItem('ci_surv_r2')] }),
       requestId: 'surv_r2', nonce: 'n_surv_r2_000001', secretValue: secret,
     });
     expect(r1.status).toBe(200);

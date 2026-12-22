@@ -896,10 +896,15 @@ describe('P2 domain/thread semantics, precommit recovery abort and detail proven
       domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 + 1,
       clientItemId: 'ci_fresh2', requestIds: ['req_fresh2'],
     }).blocked).toBe(false);
-    // Fresh explicit rewrite exempts batch/source-only overlap (old rule kept).
+    // deletion-origin-v1: fresh explicit rewrite must NOT reuse a listed old
+    // batch/source/request; batchId overlap remains primary-blocked.
     expect(ledger.matchesDeletion({
       domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 + 1,
       clientItemId: 'ci_fresh3', requestIds: ['req_fresh3'], batchId: 'b_listed',
+    }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 + 1,
+      clientItemId: 'ci_fresh4', requestIds: ['req_fresh4'], batchId: 'b_new',
     }).blocked).toBe(false);
     // Listed old batch remains blocked even after deletedAt without fresh explicit rewrite.
     expect(ledger.matchesDeletion({
@@ -1032,3 +1037,186 @@ describe('P2 domain/thread semantics, precommit recovery abort and detail proven
     expect(query.body.data.committed[0].sourceChunkIds).toEqual(expect.arrayContaining([spanChunk, evidenceChunk]));
   });
 });
+
+describe('deletion-origin-v1 third-round contract (P1-C/P1-D)', () => {
+  it('detail/record tombstones carry frozen fields, typed hash never independently matches, and guards block write-path resurrection', async () => {
+    const record = await writeRecord({ object: `origin-shape-${nextId('m')}` });
+    const detailClientId = nextId('ci_detail_origin');
+    const detailText = `detail-origin-text-${nextId('t')}`;
+    const detail = await writeDetail({ recordId: record.recordId, clientItemId: detailClientId, text: detailText });
+    expect(detail.detailId).not.toBe(detailClientId);
+    const deletedDetail = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: { requestId: nextId('req_dd'), actor: { type: 'user' }, op: 'delete', ids: [detail.detailId] },
+    });
+    expect(deletedDetail.status).toBe(200);
+    const detailQuery = await queryDeletions({ detailId: detail.detailId });
+    expect(detailQuery.status).toBe(200);
+    const detailTombstone = detailQuery.body.data.committed[0];
+    expect(detailTombstone).toMatchObject({
+      targetType: 'detail',
+      detailId: detail.detailId,
+      recordId: null,
+      clientItemId: detailClientId,
+      scope: 'detail',
+      domain: 'agent:opencode',
+      hashKind: 'detail_text',
+    });
+    expect(detailTombstone.detailId).not.toBe(detailTombstone.clientItemId);
+    expect(detailTombstone.recordIds).toEqual(expect.arrayContaining([record.recordId]));
+    expect(detailTombstone.contentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const ledger = handler.getDeletionLedger();
+    expect(ledger.matchesDeletion({ detailId: detail.detailId }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({ clientItemId: detailClientId }).blocked).toBe(true);
+    // Detail parent recordIds must not match record targets.
+    expect(ledger.matchesDeletion({ recordId: record.recordId }).blocked).toBe(false);
+    expect(ledger.matchesDeletion({ detailId: detailClientId }).blocked).toBe(false);
+    // Same text (same typed detail hash) with new client/request is not independently blocked.
+    const sameTextNew = await writeDetail({
+      recordId: record.recordId,
+      clientItemId: nextId('ci_detail_fresh'),
+      text: detailText,
+    });
+    expect(sameTextNew.detailId).toBeTruthy();
+    // Reusing old clientItemId is a primary hit → 409 even with different text.
+    const replay = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: {
+        requestId: nextId('req_dw_replay'),
+        actor: { type: 'agent', agentId: 'opencode' },
+        op: 'write',
+        items: [detailItem({ clientItemId: detailClientId, recordId: record.recordId, text: `replay ${nextId('t')}` })],
+      },
+      headers: { 'idempotency-key': nextId('idem_detail_replay') },
+    });
+    expect(replay.status).toBe(409);
+    expect(replay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    // contentHash-only query returns candidates, never proof.
+    const byHash = await queryDeletions({ contentHash: detailTombstone.contentHash });
+    expect(byHash.body.data.committed).toHaveLength(0);
+    expect(byHash.body.data.matches).toHaveLength(0);
+    expect(byHash.body.data.contentHashOnly).toBe(true);
+    expect(byHash.body.data.contentHashCandidates.length).toBeGreaterThanOrEqual(1);
+    expect(byHash.body.data.contentHashCandidates[0]).toMatchObject({ hashKind: 'detail_text', contentHashOnly: true });
+
+    // Record tombstone shape + write-path guards (update/retire/internal-object; archive no-op allowed).
+    const recordDeleted = await deleteRecords([record.recordId]);
+    expect(recordDeleted.status).toBe(200);
+    const recordQuery = await queryDeletions({ recordId: record.recordId });
+    const recordTombstone = recordQuery.body.data.committed[0];
+    expect(recordTombstone).toMatchObject({
+      targetType: 'record', recordId: record.recordId, detailId: null,
+      clientItemId: record.clientItemId, hashKind: 'record_semantic',
+    });
+    expect(recordTombstone.contentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(ledger.matchesDeletion({ recordId: record.recordId }).blocked).toBe(true);
+
+    const updateRes = await callCapability(handler, {
+      path: '/internal/memory/v1/update',
+      payload: { actor: { type: 'user' }, items: [{ id: record.recordId, patch: { tags: ['resurrect'] } }] },
+      headers: { 'idempotency-key': nextId('idem_update_res') },
+    });
+    expect(updateRes.status).toBe(409);
+    expect(updateRes.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    const retireRes = await callCapability(handler, {
+      path: '/internal/memory/v1/retire',
+      payload: { actor: { type: 'user' }, ids: [record.recordId], reason: 'user_requested' },
+      headers: { 'idempotency-key': nextId('idem_retire_res') },
+    });
+    expect(retireRes.status).toBe(409);
+    expect(retireRes.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    const compactRes = await callCapability(handler, {
+      path: '/internal/memory/v1/internal-object',
+      payload: {
+        actor: { type: 'user' }, op: 'upsert', kind: 'compact', domain: 'agent:opencode',
+        sourceIds: [record.recordId], summary: 'resurrect compact',
+      },
+      headers: { 'idempotency-key': nextId('idem_compact_res') },
+    });
+    expect(compactRes.status).toBe(409);
+    expect(compactRes.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    const archiveRes = await callCapability(handler, {
+      path: '/internal/memory/v1/archive',
+      payload: { actor: { type: 'user' }, ids: [record.recordId], archived: true },
+      headers: { 'idempotency-key': nextId('idem_archive_res') },
+    });
+    expect(archiveRes.status).toBe(200);
+    expect(archiveRes.body.data.skipped).toContain(record.recordId);
+    // Detail write referencing deleted record is blocked.
+    const detailOnDeleted = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: {
+        requestId: nextId('req_dw_deadrec'),
+        actor: { type: 'agent', agentId: 'opencode' },
+        op: 'write',
+        items: [detailItem({ clientItemId: nextId('ci_d_deadrec'), recordId: record.recordId, text: `dead rec ${nextId('t')}` })],
+      },
+      headers: { 'idempotency-key': nextId('idem_dw_deadrec') },
+    });
+    expect(detailOnDeleted.status).toBe(409);
+    expect(detailOnDeleted.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+  });
+
+  it('sync apply records detail tombstone origins and blocks remote resurrection of deleted nodes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sync-deletion-origin-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const ledger = new DeletionLedger({ dataDir: dir });
+    await ledger.init();
+    const record = await writeRecord({ object: `sync-origin-rec-${nextId('m')}` });
+    const detail = await writeDetail({ recordId: record.recordId, clientItemId: nextId('ci_sync_detail'), text: `sync-detail-${nextId('t')}` });
+    const detailNode = await app.graph.getNode(detail.detailId);
+    const deleteEvent = {
+      id: `evt_sync_detail_del_${detail.detailId}`,
+      type: 'node_deleted',
+      author: 'device-remote-detail',
+      namespace: detailNode.namespace,
+      vectorClock: { ...(detailNode.vectorClock ?? {}), 'device-remote-detail': 1 },
+      timestamp: Date.now(),
+      data: { nodeId: detail.detailId, deletionTime: Date.now() },
+    };
+    const applied = await app.storage.getCoordinator().withWriteLock(async (session) => (
+      applyRemoteEvent(app.storage, deleteEvent, session.permit, {
+        trustedPeerDeviceId: 'device-remote-detail',
+        deletionLedger: ledger,
+      })
+    ), { mode: 'default' });
+    expect(applied.status).toBe('applied');
+    const committed = (await ledger.query({ detailId: detail.detailId })).committed;
+    expect(committed).toHaveLength(1);
+    expect(committed[0]).toMatchObject({
+      targetType: 'detail', detailId: detail.detailId, recordId: null,
+      hashKind: 'detail_text', domain: 'agent:opencode',
+    });
+    expect(committed[0].recordIds).toEqual(expect.arrayContaining([record.recordId]));
+    expect(committed[0].contentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
+    // Remote node_updated with a greater clock must not resurrect a tombstoned node.
+    const deletedNode = await app.graph.getNode(detail.detailId);
+    const resurrectEvent = {
+      id: `evt_sync_detail_resurrect_${detail.detailId}`,
+      type: 'node_updated',
+      author: 'device-remote-detail',
+      namespace: detailNode.namespace,
+      vectorClock: { ...(deletedNode.vectorClock ?? {}), 'device-remote-detail': 99 },
+      timestamp: Date.now(),
+      data: {
+        nodeId: detail.detailId,
+        newVersion: {
+          ...deletedNode,
+          deletedAt: undefined,
+          content: { ...deletedNode.content, text: 'resurrected' },
+        },
+      },
+    };
+    const resurrected = await app.storage.getCoordinator().withWriteLock(async (session) => (
+      applyRemoteEvent(app.storage, resurrectEvent, session.permit, {
+        trustedPeerDeviceId: 'device-remote-detail',
+        deletionLedger: ledger,
+      })
+    ), { mode: 'default' });
+    expect(resurrected.status).toBe('stale');
+    const after = await app.graph.getNode(detail.detailId);
+    expect(after.deletedAt).toEqual(expect.any(Number));
+    expect(after.content.text).toBe(detail.text);
+  });
+});
+

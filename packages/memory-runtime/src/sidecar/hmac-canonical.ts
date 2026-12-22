@@ -31,7 +31,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function compareUtf8Keys(left: string, right: string): number {
-  return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index += 1) {
+    const a = left.charCodeAt(index);
+    const b = right.charCodeAt(index);
+    if (a === b) continue;
+    if (a < 0x80 && b < 0x80) return a - b;
+    return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
+  }
+  return left.length - right.length;
 }
 
 export function canonicalJsonV1(value: unknown): string {
@@ -48,26 +56,29 @@ export function canonicalJsonV1(value: unknown): string {
     return String(number);
   }
   if (Array.isArray(value)) {
-    const items: string[] = [];
+    let out = '[';
     for (let index = 0; index < value.length; index += 1) {
       if (!Object.prototype.hasOwnProperty.call(value, index)) {
         throw new TypeError('canonical:v1 rejects sparse arrays');
       }
       const entry = value[index];
       if (entry === undefined) throw new TypeError('canonical:v1 rejects undefined');
-      items.push(canonicalJsonV1(entry));
+      if (index > 0) out += ',';
+      out += canonicalJsonV1(entry);
     }
-    return `[${items.join(',')}]`;
+    return `${out}]`;
   }
   if (isPlainObject(value)) {
     const keys = Object.keys(value).sort(compareUtf8Keys);
-    const parts: string[] = [];
-    for (const key of keys) {
+    let out = '{';
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
       const entry = value[key];
       if (entry === undefined) throw new TypeError('canonical:v1 rejects undefined');
-      parts.push(`${JSON.stringify(assertString(key))}:${canonicalJsonV1(entry)}`);
+      if (index > 0) out += ',';
+      out += `${JSON.stringify(assertString(key))}:${canonicalJsonV1(entry)}`;
     }
-    return `{${parts.join(',')}}`;
+    return `${out}}`;
   }
   throw new TypeError(`canonical:v1 rejects type ${type}`);
 }

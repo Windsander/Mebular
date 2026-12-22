@@ -24,6 +24,18 @@ export function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function compareUtf8Keys(a, b) {
+  const length = Math.min(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const ca = a.charCodeAt(index);
+    const cb = b.charCodeAt(index);
+    if (ca === cb) continue;
+    if (ca < 0x80 && cb < 0x80) return ca - cb;
+    return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  }
+  return a.length - b.length;
+}
+
 export function canonicalJsonStrict(value) {
   if (value === null) return 'null';
   const type = typeof value;
@@ -36,14 +48,25 @@ export function canonicalJsonStrict(value) {
     return String(value);
   }
   if (Array.isArray(value)) {
-    if (value.some((entry) => entry === undefined)) throw new TypeError('undefined array entry');
-    return `[${value.map((entry) => canonicalJsonStrict(entry)).join(',')}]`;
+    let out = '[';
+    for (let index = 0; index < value.length; index += 1) {
+      const entry = value[index];
+      if (entry === undefined) throw new TypeError('undefined array entry');
+      if (index > 0) out += ',';
+      out += canonicalJsonStrict(entry);
+    }
+    return `${out}]`;
   }
   if (isPlainObject(value)) {
-    const keys = Object.keys(value)
-      .filter((key) => value[key] !== undefined)
-      .sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJsonStrict(value[key])}`).join(',')}}`;
+    const keys = Object.keys(value).filter((key) => value[key] !== undefined);
+    keys.sort(compareUtf8Keys);
+    let out = '{';
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index];
+      if (index > 0) out += ',';
+      out += `${JSON.stringify(key)}:${canonicalJsonStrict(value[key])}`;
+    }
+    return `${out}}`;
   }
   throw new TypeError(`unsupported type ${type}`);
 }
@@ -130,14 +153,17 @@ export class DurableJsonlLedger {
       return { ok: false, reason: 'ledger_invalid_json' };
     }
     if (!isPlainObject(parsed)) return { ok: false, reason: 'ledger_invalid_record' };
-    const { checksum, ...rest } = parsed;
+    const checksum = parsed.checksum;
     if (typeof checksum !== 'string' || !HASH_RE.test(checksum)) {
       return { ok: false, reason: 'ledger_checksum_missing' };
     }
     let expected;
+    delete parsed.checksum;
     try {
-      expected = ledgerSha256Hex(canonicalJsonStrict(rest));
+      expected = ledgerSha256Hex(canonicalJsonStrict(parsed));
+      parsed.checksum = checksum;
     } catch {
+      parsed.checksum = checksum;
       return { ok: false, reason: 'ledger_invalid_record' };
     }
     if (expected !== checksum) return { ok: false, reason: 'ledger_checksum_mismatch' };

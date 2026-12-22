@@ -66,7 +66,9 @@ export interface OutboxReplayerOptions {
   /** 一次 replay 尝试最终以 retry/dead 结束时通知；成功由 onSettled 自行收口。 */
   onComplete?: (item: OutboxItem, outcome: OutboxReplayCompletion) => void | boolean | Promise<void | boolean>;
   /** Pre-flight deletion filter ran after lease acquisition and before any capability POST. */
-  onBeforeReplay?: (item: OutboxItem) => Promise<{ action: 'allow' | 'settled' }> | { action: 'allow' | 'settled' };
+  onBeforeReplay?: (item: OutboxItem) => Promise<{ action: 'allow' | 'settled' | 'dead'; reason?: string }> | { action: 'allow' | 'settled' | 'dead'; reason?: string };
+  /** Capability 409 deleted_tombstone_prevents_resurrection after preflight race. */
+  onDeletionRace?: (item: OutboxItem) => Promise<void> | void;
   /** 跨 WP 门闩：drain 后晚到的响应只能 skipped，不得写 outbox/staging/cache。 */
   lifecycle?: LifecycleGate | null;
 }
@@ -244,7 +246,8 @@ export class OutboxReplayer {
   ) => void | boolean | Promise<void | boolean>;
   private readonly onBeforeReplay?: (
     item: OutboxItem,
-  ) => Promise<{ action: 'allow' | 'settled' }> | { action: 'allow' | 'settled' };
+  ) => Promise<{ action: 'allow' | 'settled' | 'dead'; reason?: string }> | { action: 'allow' | 'settled' | 'dead'; reason?: string };
+  private readonly onDeletionRace?: (item: OutboxItem) => Promise<void> | void;
   private readonly lifecycle: LifecycleGate | null;
   private readonly readerInstanceBase = `reader_${randomUUID()}`;
   private readerInstanceId = this.readerInstanceBase;
@@ -276,6 +279,7 @@ export class OutboxReplayer {
     this.onSettled = options.onSettled;
     this.onComplete = options.onComplete;
     this.onBeforeReplay = options.onBeforeReplay;
+    this.onDeletionRace = options.onDeletionRace;
     this.lifecycle = options.lifecycle ?? null;
   }
 
@@ -862,6 +866,35 @@ export class OutboxReplayer {
           });
           return { outcome: completion === 'skipped' ? 'skipped' : 'settled', count: 0 };
         }
+        if (decision?.action === 'dead') {
+          const code = typeof decision.reason === 'string' && decision.reason.length > 0
+            ? decision.reason : 'partial_rebatch_provenance_invalid';
+          const failure = {
+            code,
+            message: '删除重排后的 provenance 无效，原项终态 dead',
+            at: this.now(),
+            retryable: false,
+            disposition: 'permanent' as const,
+            stage: 'replay' as const,
+          };
+          const completion = await this.outbox.completeReplay(leased.id, {
+            outcome: 'dead',
+            owner,
+            now: this.now(),
+            error: code,
+            failure,
+          });
+          await this.notifyComplete(leased.id, completion, { item: leased });
+          const error: ReplayErrorView = {
+            ...failure,
+            message: failure.message,
+            at: failure.at,
+          };
+          return {
+            outcome: completion === 'skipped' ? 'skipped' : 'dead',
+            error,
+          };
+        }
       }
       const envelope = await this.client!.post(leased.endpoint, leased.body, {
         idempotencyKey: leased.requestId,
@@ -943,6 +976,20 @@ export class OutboxReplayer {
       if (completion === 'skipped') return { outcome: 'skipped' };
       return { outcome: 'settled', count: settledCount(envelope.data) };
     } catch (error) {
+      if (error instanceof CapabilityClientError
+        && error.code === 'deleted_tombstone_prevents_resurrection'
+        && (!this.lifecycle || this.lifecycle.acceptsWork())) {
+        if (this.onDeletionRace) {
+          try { await this.onDeletionRace(leased); } catch { /* best-effort cleanup/audit */ }
+        }
+        const done = await this.outbox.completeReplay(leased.id, {
+          outcome: 'settled',
+          owner,
+          now: this.now(),
+        });
+        await this.notifyComplete(leased.id, done, { includeSettled: true, item: leased });
+        return { outcome: done === 'skipped' ? 'skipped' : 'settled', count: 0 };
+      }
       if (revoked(error)) {
         // 撤销后晚到的失败/晚到的成功都不得改写 pending：不重试、不死信、不删除。
         // 旧 lease generation 的晚到结果（含 CapabilityClient 抛出的 mode_mismatch 晚到成功）

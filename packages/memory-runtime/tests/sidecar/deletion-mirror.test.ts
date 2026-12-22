@@ -7,7 +7,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { LocalDeletionMirror, findDeletionMatch } from '../../src/sidecar/deletion-mirror.js';
+import {
+  LocalDeletionMirror,
+  buildDeletionIndex,
+  deletionEntryMatches,
+  findDeletionMatch,
+  findDeletionMatchIndexed,
+  typedHashRelation,
+} from '../../src/sidecar/deletion-mirror.js';
 import { canonicalJsonV1 } from '../../src/sidecar/hmac-canonical.js';
 
 const dirs: string[] = [];
@@ -110,9 +117,9 @@ describe('LocalDeletionMirror', () => {
     expect(findDeletionMatch(loaded.entries, { sourceChunkIds: ['c_1'] })).toBeTruthy();
     expect(findDeletionMatch(loaded.entries, { detailId: 'det_1' })?.state).toBe('pending_intent');
     expect(findDeletionMatch(loaded.entries, { clientItemId: 'ci_pending' })?.state).toBe('pending_intent');
-    // contentHash alone is never a primary match; different contentHash exempts a primary match.
+    // contentHash alone is never a primary match; typed hash never vetoes a primary match.
     expect(findDeletionMatch(loaded.entries, { contentHash: 'a'.repeat(64) })).toBeNull();
-    expect(findDeletionMatch(loaded.entries, { clientItemId: 'ci_1', contentHash: 'b'.repeat(64) })).toBeNull();
+    expect(findDeletionMatch(loaded.entries, { clientItemId: 'ci_1', contentHash: 'b'.repeat(64) })).toBeTruthy();
   });
 
   it('fails closed for missing/corrupt/tampered canonical chains', () => {
@@ -184,5 +191,136 @@ describe('LocalDeletionMirror', () => {
       event: 'delete_intent', operationId: 'op_bad', scope: 'detail', domain: 'agent:opencode', requestedAt: 200,
     }]);
     expectUnavailable('invalid_intent');
+  });
+
+  it('deletion-origin-v1 matching: targetType/recordIds isolation, alias, scope createdAt fail-closed, same-ms fresh explicit, B1 proof, typed hash', () => {
+    const dir = tempDir();
+    const hashCode = 'a'.repeat(64);
+    writeLedger(dir, [
+      {
+        event: 'committed', operationId: 'op_detail', tombstoneId: 'del_detail',
+        targetType: 'detail', detailId: 'det_1', scope: 'detail', domain: 'agent:opencode',
+        recordIds: ['rec_1'], clientItemId: 'ci_detail_1', contentHash: `sha256:${hashCode}`,
+        hashKind: 'detail_text', sourceChunkIds: ['c_detail_1'], requestIds: ['req_detail_1'],
+        batchIds: ['b_detail_1'], deletedAt: 100, reason: 'detail_deleted',
+      },
+      {
+        event: 'committed', operationId: 'op_record', tombstoneId: 'del_record',
+        targetType: 'record', recordId: 'rec_1', recordIds: ['rec_2'], scope: 'record', domain: 'agent:opencode',
+        clientItemId: 'ci_record_1', contentHash: `sha256:${hashCode}`,
+        hashKind: 'record_semantic', sourceChunkIds: ['c_record_1'], requestIds: ['req_record_1'],
+        batchIds: ['b_record_1'], deletedAt: 100, reason: 'record_deleted',
+      },
+      {
+        event: 'committed', operationId: 'op_thread', tombstoneId: 'del_thread', targetType: 'record',
+        recordId: 'rec_thread', scope: 'thread', domain: 'agent:opencode', threadId: 'th_1',
+        batchIds: ['b_thread_old'], deletedAt: 1_000, reason: 'thread_delete',
+      },
+      {
+        event: 'committed', operationId: 'op_domain', tombstoneId: 'del_domain', targetType: 'record',
+        recordId: 'rec_domain', scope: 'domain', domain: 'agent:opencode',
+        deletedAt: 1_000, reason: 'domain_delete',
+      },
+      {
+        event: 'delete_intent', operationId: 'op_pending', tombstoneId: 'del_pending',
+        scope: 'record', targetType: 'record', recordId: 'rec_pending', domain: 'agent:opencode',
+        targets: [{ targetType: 'record', targetId: 'rec_pending', tombstoneId: 'del_pending' }],
+        requestedAt: 2_000, reason: 'record_deleted',
+      },
+    ], );
+    const loaded = new LocalDeletionMirror(dir).load();
+    expect(loaded.available).toBe(true);
+    expect(loaded.entries.find((entry) => entry.detailId === 'det_1')).toMatchObject({
+      targetType: 'detail', detailId: 'det_1', recordId: null, recordIds: ['rec_1'],
+      clientItemId: 'ci_detail_1', hashKind: 'detail_text',
+    });
+    expect(loaded.entries.find((entry) => entry.recordId === 'rec_pending')).toMatchObject({
+      state: 'pending_intent', deletedAt: 2_000, scope: 'record', recordId: 'rec_pending',
+    });
+    // Detail/record isolation: detail tombstone recordIds never match record origins,
+    // and legacy detailId-as-clientItemId never matches the graph detailId.
+    expect(deletionEntryMatches(loaded.entries[0]!, { recordId: 'rec_1' })).toBe(false);
+    expect(deletionEntryMatches(loaded.entries[0]!, { detailId: 'ci_detail_1' })).toBe(false);
+    expect(deletionEntryMatches(loaded.entries[0]!, { detailId: 'det_1' })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[0]!, { clientItemId: 'ci_detail_1' })).toBe(true);
+    // Record tombstone recordIds alias matches.
+    expect(deletionEntryMatches(loaded.entries[1]!, { recordId: 'rec_2' })).toBe(true);
+    // Single/plural aliases.
+    expect(deletionEntryMatches(loaded.entries[0]!, { sourceChunkId: 'c_detail_1' })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[0]!, { batchId: 'b_detail_1' })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[0]!, { requestId: 'req_detail_1' })).toBe(true);
+    // Typed hash never independently matches and never vetoes primary.
+    expect(deletionEntryMatches(loaded.entries[1]!, { contentHash: `sha256:${hashCode}`, hashKind: 'record_semantic' })).toBe(false);
+    expect(deletionEntryMatches(loaded.entries[1]!, { clientItemId: 'ci_record_1', contentHash: `sha256:${'b'.repeat(64)}`, hashKind: 'record_semantic' })).toBe(true);
+    expect(typedHashRelation(loaded.entries[1]!, { contentHash: 'sha256:' + hashCode, hashKind: 'record_semantic' })).toBe('equal');
+    expect(typedHashRelation(loaded.entries[1]!, { contentHash: 'sha256:' + 'b'.repeat(64), hashKind: 'record_semantic' })).toBe('mismatch');
+    expect(typedHashRelation(loaded.entries[1]!, { contentHash: hashCode, hashKind: 'chunk_text' })).toBe('incomparable');
+    // Domain strict equality (other domain not matched) and missing createdAt fail-closed.
+    expect(deletionEntryMatches(loaded.entries[3]!, { domain: 'agent:other', createdAt: 5_000 })).toBe(false);
+    expect(deletionEntryMatches(loaded.entries[3]!, { domain: 'agent:opencode' })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[3]!, { domain: 'agent:opencode', createdAt: 999 })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[3]!, { domain: 'agent:opencode', createdAt: 1_000 })).toBe(true);
+    // Fresh explicit same-ms passes when new client+request and no old origin overlap.
+    expect(deletionEntryMatches(loaded.entries[3]!, {
+      domain: 'agent:opencode', createdAt: 1_000, clientItemId: 'ci_new', requestIds: ['req_new'],
+    })).toBe(false);
+    // Thread requires exact threadId equality; other thread is unrelated.
+    expect(deletionEntryMatches(loaded.entries[2]!, { domain: 'agent:opencode', threadId: 'th_other', createdAt: 1 })).toBe(false);
+    expect(deletionEntryMatches(loaded.entries[2]!, { domain: 'agent:opencode', threadId: 'th_1' })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[2]!, { domain: 'agent:opencode', threadId: 'th_1', createdAt: 1_001, batchId: 'b_thread_old' })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[2]!, {
+      domain: 'agent:opencode', threadId: 'th_1', createdAt: 1_001, batchId: 'b_thread_new', requestIds: ['req_new'], sourceChunkIds: ['c_new'],
+      b1: true, explicit: false,
+    })).toBe(false);
+    expect(deletionEntryMatches(loaded.entries[2]!, {
+      domain: 'agent:opencode', threadId: 'th_1', createdAt: 1_000, batchId: 'b_thread_new', requestIds: ['req_new'], sourceChunkIds: ['c_new'],
+      b1: true, explicit: false,
+    })).toBe(true);
+    expect(deletionEntryMatches(loaded.entries[2]!, {
+      domain: 'agent:opencode', threadId: 'th_1', createdAt: 1_001, batchId: 'b_thread_new', requestIds: ['req_new'],
+      b1: true, explicit: false,
+    })).toBe(true);
+    // Indexed lookup equals linear lookup across origins.
+    const index = buildDeletionIndex(loaded.entries);
+    const origins = [
+      { recordId: 'rec_1' }, { recordId: 'rec_2' }, { detailId: 'det_1' },
+      { clientItemId: 'ci_detail_1' }, { sourceChunkId: 'c_detail_1' },
+      { domain: 'agent:opencode', threadId: 'th_1', createdAt: 1_001, batchId: 'b_new', requestIds: ['q_new'], sourceChunkIds: ['c_new'], b1: true },
+      { domain: 'agent:opencode', threadId: 'th_other', createdAt: 1_001 },
+      { recordId: 'rec_pending' },
+    ];
+    for (const origin of origins) {
+      const linear = findDeletionMatch(loaded.entries, origin);
+      const indexed = findDeletionMatchIndexed(index, origin);
+      expect(indexed).toBe(linear);
+    }
+  });
+
+  it('caches by stat snapshot and invalidates when the ledger changes', () => {
+    const dir = tempDir();
+    writeLedger(dir, [{
+      event: 'committed', operationId: 'op_cache_1', tombstoneId: 'del_cache_1',
+      targetType: 'record', recordId: 'rec_cache_1', scope: 'record', domain: 'agent:opencode',
+      deletedAt: 100, reason: 'record_deleted',
+    }]);
+    const mirror = new LocalDeletionMirror(dir);
+    const first = mirror.load();
+    expect(first.entries).toHaveLength(1);
+    expect(mirror.load()).toBe(first);
+    writeLedger(dir, [
+      {
+        event: 'committed', operationId: 'op_cache_1', tombstoneId: 'del_cache_1',
+        targetType: 'record', recordId: 'rec_cache_1', scope: 'record', domain: 'agent:opencode',
+        deletedAt: 100, reason: 'record_deleted',
+      },
+      {
+        event: 'committed', operationId: 'op_cache_2', tombstoneId: 'del_cache_2',
+        targetType: 'record', recordId: 'rec_cache_2', scope: 'record', domain: 'agent:opencode',
+        deletedAt: 200, reason: 'record_deleted',
+      },
+    ]);
+    const second = mirror.load();
+    expect(second.entries).toHaveLength(2);
+    expect(second).not.toBe(first);
   });
 });

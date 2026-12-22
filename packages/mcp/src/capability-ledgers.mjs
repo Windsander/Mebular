@@ -11,7 +11,7 @@ import {
   ReceiptLedgerError,
   validateReceiptLedgerRecord,
 } from './capability-receipt-ledger.mjs';
-import { DELETION_LEDGER_REASONS, DeletionLedger, DeletionLedgerError } from './deletion-ledger.mjs';
+import { DELETION_LEDGER_REASONS, DeletionLedger, DeletionLedgerError, normalizeDeletionOrigin } from './deletion-ledger.mjs';
 import { LEDGER_GENESIS_HASH, canonicalJsonStrict, ledgerSha256Hex } from './ledger-jsonl.mjs';
 
 const MAX_INTERNAL_COMMIT_OPS = 500;
@@ -45,20 +45,21 @@ function domainOfNode(node) {
     : 'default';
 }
 
-function collectNodeDeletionOrigin(node) {
+function collectNodeDeletionOrigin(node, targetTypeHint = null) {
   const metadata = isObject(node?.metadata) ? node.metadata : {};
   const provenance = isObject(metadata.provenance) ? metadata.provenance : {};
   const identity = isObject(metadata.idempotency) ? metadata.idempotency : {};
   const internalObject = isObject(metadata.internalObject) ? metadata.internalObject : {};
   const content = isObject(node?.content) ? node.content : {};
-  const clientItemId = typeof metadata.clientItemId === 'string'
+  const isDetail = targetTypeHint === 'detail' || node?.type === 'detail_record';
+  const clientItemId = typeof metadata.clientItemId === 'string' && metadata.clientItemId.length > 0
     ? metadata.clientItemId
-    : (typeof identity.clientItemId === 'string' ? identity.clientItemId : undefined);
-  const contentHash = typeof metadata.contentHash === 'string'
+    : (typeof identity.clientItemId === 'string' && identity.clientItemId.length > 0 ? identity.clientItemId : undefined);
+  const contentHash = typeof metadata.contentHash === 'string' && metadata.contentHash.length > 0
     ? metadata.contentHash
-    : (typeof internalObject.contentHash === 'string'
+    : (typeof internalObject.contentHash === 'string' && internalObject.contentHash.length > 0
       ? internalObject.contentHash
-      : (typeof content.contentHash === 'string' ? content.contentHash : undefined));
+      : (typeof content.contentHash === 'string' && content.contentHash.length > 0 ? content.contentHash : undefined));
   const batchIds = [];
   if (isObject(provenance.extraction) && typeof provenance.extraction.batchId === 'string' && provenance.extraction.batchId.length > 0) {
     batchIds.push(provenance.extraction.batchId);
@@ -70,6 +71,9 @@ function collectNodeDeletionOrigin(node) {
   if (typeof identity.requestId === 'string' && identity.requestId.length > 0) requestIds.push(identity.requestId);
   if (typeof metadata.requestId === 'string' && metadata.requestId.length > 0) requestIds.push(metadata.requestId);
   const sourceChunkIds = [];
+  if (typeof provenance.sourceChunkId === 'string' && provenance.sourceChunkId.length > 0) {
+    sourceChunkIds.push(provenance.sourceChunkId);
+  }
   if (Array.isArray(provenance.sourceChunkIds)) {
     for (const value of provenance.sourceChunkIds) {
       if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
@@ -83,19 +87,24 @@ function collectNodeDeletionOrigin(node) {
       }
     }
   }
-  const threadId = typeof content.threadId === 'string'
+  const threadId = typeof content.threadId === 'string' && content.threadId.length > 0
     ? content.threadId
-    : (typeof internalObject.threadId === 'string'
+    : (typeof internalObject.threadId === 'string' && internalObject.threadId.length > 0
       ? internalObject.threadId
-      : (typeof provenance.threadId === 'string' ? provenance.threadId : undefined));
+      : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0 ? provenance.threadId : undefined));
   const recordIds = Array.isArray(content.recordIds)
     ? content.recordIds.filter((value) => typeof value === 'string' && value.length > 0)
     : [];
+  const recordId = !isDetail && typeof node?.id === 'string' && node.id.length > 0 ? node.id : undefined;
+  const detailId = isDetail && typeof node?.id === 'string' && node.id.length > 0 ? node.id : undefined;
+  const hashKind = contentHash ? (isDetail ? 'detail_text' : 'record_semantic') : undefined;
   return {
     ...(node ? { domain: domainOfNode(node) } : {}),
-    ...(recordIds.length === 1 ? { recordId: recordIds[0] } : {}),
+    ...(recordId ? { recordId } : {}),
+    ...(detailId ? { detailId } : {}),
+    ...(isDetail && recordIds.length > 0 ? { recordIds: [...new Set(recordIds)] } : {}),
     ...(clientItemId ? { clientItemId } : {}),
-    ...(contentHash ? { contentHash } : {}),
+    ...(contentHash ? { contentHash, ...(hashKind ? { hashKind } : {}) } : {}),
     ...(batchIds.length > 0 ? { batchIds: [...new Set(batchIds)] } : {}),
     ...(requestIds.length > 0 ? { requestIds: [...new Set(requestIds)] } : {}),
     ...(sourceChunkIds.length > 0 ? { sourceChunkIds: [...new Set(sourceChunkIds)].slice(0, 128) } : {}),
@@ -119,8 +128,12 @@ function collectItemOrigin(route, item, key, requestId, payload = null) {
       if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
     }
   }
-  if (Array.isArray(provenance.evidence)) {
-    for (const entry of provenance.evidence) {
+  if (typeof provenance.sourceChunkId === 'string' && provenance.sourceChunkId.length > 0) {
+    sourceChunkIds.push(provenance.sourceChunkId);
+  }
+  for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+    if (!Array.isArray(provenance[field])) continue;
+    for (const entry of provenance[field]) {
       if (isObject(entry) && typeof entry.sourceChunkId === 'string' && entry.sourceChunkId.length > 0) {
         sourceChunkIds.push(entry.sourceChunkId);
       }
@@ -156,13 +169,11 @@ function collectItemOrigin(route, item, key, requestId, payload = null) {
       ? item.recordIds.filter((value) => typeof value === 'string' && value.length > 0)
       : [];
     const hasClientItemId = typeof item.clientItemId === 'string' && item.clientItemId.length > 0;
-    const contentHash = typeof item.text === 'string'
-      ? detailContentHashOf(item.text)
-      : (typeof item.contentHash === 'string' && item.contentHash.length > 0 ? item.contentHash : undefined);
+    const contentHash = typeof item.text === 'string' ? detailContentHashOf(item.text) : undefined;
     return {
       ...common,
-      ...(hasClientItemId ? { detailId: item.clientItemId, clientItemId: item.clientItemId } : {}),
-      ...(contentHash ? { contentHash } : {}),
+      ...(hasClientItemId ? { clientItemId: item.clientItemId } : {}),
+      ...(contentHash ? { contentHash, hashKind: 'detail_text' } : {}),
       recordIds,
     };
   }
@@ -170,7 +181,6 @@ function collectItemOrigin(route, item, key, requestId, payload = null) {
   return {
     ...common,
     ...(hasClientItemId ? { clientItemId: item.clientItemId } : {}),
-    ...(typeof item.contentHash === 'string' && item.contentHash.length > 0 ? { contentHash: item.contentHash } : {}),
   };
 }
 
@@ -275,10 +285,12 @@ function parseCanonicalLedgerJsonl(path, { validateRecord, allowLeadingMeta = fa
     let parsed;
     try { parsed = JSON.parse(line); } catch { return { ok: false, records: [] }; }
     if (!isObject(parsed)) return { ok: false, records: [] };
-    const { checksum, ...rest } = parsed;
+    const checksum = parsed.checksum;
     if (typeof checksum !== 'string' || !LEDGER_HASH_RE.test(checksum)) return { ok: false, records: [] };
     let expected;
-    try { expected = ledgerSha256Hex(canonicalJsonStrict(rest)); } catch { return { ok: false, records: [] }; }
+    delete parsed.checksum;
+    try { expected = ledgerSha256Hex(canonicalJsonStrict(parsed)); } catch { return { ok: false, records: [] }; }
+    parsed.checksum = checksum;
     if (expected !== checksum) return { ok: false, records: [] };
     if (typeof parsed.seq !== 'number' || !Number.isSafeInteger(parsed.seq) || parsed.seq < 0) return { ok: false, records: [] };
     if (typeof parsed.prevHash !== 'string' || !LEDGER_HASH_RE.test(parsed.prevHash)) return { ok: false, records: [] };
@@ -382,6 +394,7 @@ export async function resolveCapabilityRequestCreatedAt({
   getStorage,
   ensureIndexesCurrent,
   lookupMarkers,
+  getReceiptCreatedAt,
 }) {
   if (key === null) return null;
   const scopeHash = await makeScopeHash(tokenId);
@@ -419,6 +432,14 @@ export async function resolveCapabilityRequestCreatedAt({
       if (earliest !== null) return earliest;
     } catch {
       // Keep requestStartedAt fallback; permission/limit checks still follow.
+    }
+  }
+  if (typeof getReceiptCreatedAt === 'function') {
+    try {
+      const receiptAt = await getReceiptCreatedAt(key);
+      if (typeof receiptAt === 'number' && Number.isSafeInteger(receiptAt) && receiptAt >= 0) return receiptAt;
+    } catch {
+      // Fall through to requestStartedAt fallback.
     }
   }
   return null;
@@ -626,6 +647,7 @@ export function createCapabilityReceiptRuntime({
     enabled,
     ledger,
     getLedger() { return ledger; },
+    getReceiptCreatedAt(requestId) { return ledger?.requestCreatedAt?.(requestId) ?? null; },
     status() { return ledger?.status() ?? null; },
     compact(options = {}) { return ledger?.compact(options); },
     async init() {
@@ -699,13 +721,13 @@ export function createCapabilityReceiptRuntime({
       for (const id of recordIds) {
         if (typeof id !== 'string' || id.length === 0) continue;
         targets.push({ targetType: 'record', targetId: id });
-        targetMeta.set(`record:${id}`, collectNodeDeletionOrigin(nodeMap.get(id)));
+        targetMeta.set(`record:${id}`, collectNodeDeletionOrigin(nodeMap.get(id), 'record'));
       }
       for (const id of detailIds) {
         if (typeof id !== 'string' || id.length === 0) continue;
         if (targets.some((entry) => entry.targetId === id)) continue;
         targets.push({ targetType: 'detail', targetId: id });
-        targetMeta.set(`detail:${id}`, collectNodeDeletionOrigin(nodeMap.get(id)));
+        targetMeta.set(`detail:${id}`, collectNodeDeletionOrigin(nodeMap.get(id), 'detail'));
       }
       if (targets.length === 0) return null;
       const orderedMeta = targets.map((entry) => targetMeta.get(`${entry.targetType}:${entry.targetId}`) ?? {});
@@ -764,6 +786,9 @@ export function createCapabilityReceiptRuntime({
         targets,
         ...(clientItemId ? { clientItemId } : {}),
         ...(contentHash ? { contentHash } : {}),
+        ...(firstMeta.hashKind ? { hashKind: firstMeta.hashKind } : {}),
+        ...(orderedMeta.some((m) => Array.isArray(m.recordIds) && m.recordIds.length > 0)
+          ? { recordIds: [...new Set(orderedMeta.flatMap((m) => m.recordIds ?? []))] } : {}),
         ...(batchIds.length > 0 ? { batchIds } : {}),
         ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
         ...(requestIds.length > 0 ? { requestIds } : {}),
@@ -804,10 +829,16 @@ export function createCapabilityReceiptRuntime({
             ? (plan.scope === 'domain' || plan.scope === 'thread' ? plan.scope : 'detail')
             : (plan.scope === 'domain' || plan.scope === 'thread' ? plan.scope : 'record'),
           domain: typeof meta.domain === 'string' && meta.domain.length > 0 ? meta.domain : plan.domain,
-          ...(meta.recordId ? { recordId: meta.recordId } : {}),
+          ...(target.targetType === 'record' && meta.recordId ? { recordId: meta.recordId } : {}),
+          ...(target.targetType === 'detail' && Array.isArray(meta.recordIds) && meta.recordIds.length > 0
+            ? { recordIds: [...new Set(meta.recordIds)] } : {}),
           ...(plan.threadId || meta.threadId ? { threadId: meta.threadId ?? plan.threadId } : {}),
           ...(meta.clientItemId ? { clientItemId: meta.clientItemId } : {}),
           ...(meta.contentHash ? { contentHash: meta.contentHash } : {}),
+          ...(meta.hashKind ? { hashKind: meta.hashKind }
+            : (target.targetType === 'detail'
+              ? { hashKind: 'detail_text' }
+              : { hashKind: 'record_semantic' })),
           ...(meta.batchIds?.length ? { batchIds: meta.batchIds } : {}),
           ...(meta.sourceChunkIds?.length ? { sourceChunkIds: meta.sourceChunkIds } : {}),
           ...(meta.requestIds?.length || plan.intent.requestIds?.length
@@ -953,7 +984,7 @@ export function createCapabilityReceiptRuntime({
       if (!coordinator || !storage) return { recovered: 0, deferred: true };
       const detailReasons = new Set(['user_requested', 'record_deleted', 'retention_expired', 'quota_evicted', 'checkpoint_deleted']);
       const tombstoneFor = (intent, target, node) => {
-        const meta = node ? collectNodeDeletionOrigin(node) : {};
+        const meta = node ? collectNodeDeletionOrigin(node, target.targetType) : {};
         const domain = typeof meta.domain === 'string' && meta.domain.length > 0
           ? meta.domain
           : (typeof node?.namespace === 'string' && node.namespace.length > 0 ? node.namespace : (intent.domain ?? 'default'));
@@ -970,13 +1001,14 @@ export function createCapabilityReceiptRuntime({
           targetType: target.targetType,
           targetId: target.targetId,
           ...(target.targetType === 'detail' ? { detailId: target.targetId } : { recordId: target.targetId }),
-          ...(target.targetType === 'detail' && meta.recordId ? { recordId: meta.recordId } : {}),
+          ...(target.targetType === 'detail' && Array.isArray(meta.recordIds) && meta.recordIds.length > 0
+            ? { recordIds: [...new Set(meta.recordIds)] } : {}),
           scope: target.targetType === 'detail'
             ? (intent.scope === 'domain' || intent.scope === 'thread' ? intent.scope : 'detail')
             : (intent.scope === 'domain' || intent.scope === 'thread' ? intent.scope : 'record'),
           domain,
           ...(threadId ? { threadId } : {}),
-          ...(contentHash ? { contentHash } : {}),
+          ...(contentHash ? { contentHash, hashKind: target.targetType === 'detail' ? 'detail_text' : 'record_semantic' } : {}),
           ...(clientItemId ? { clientItemId } : {}),
           ...(batchIds.length > 0 ? { batchIds } : {}),
           ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
@@ -1130,8 +1162,86 @@ export function createCapabilityReceiptRuntime({
         if (!deletionLedger.available) {
           throw deletionFail503('DeletionLedger 不可用，写入 fail-closed');
         }
-        if (route !== 'write' && route !== 'detail:write') return;
         const items = isObject(payload) && Array.isArray(payload.items) ? payload.items : [];
+        const requestId = key ?? (isObject(payload) && typeof payload.requestId === 'string' ? payload.requestId : null);
+        let originCreatedAt = requestStartedAt;
+        if (deletionLedger.hasScopedTombstones?.() === true
+          && (route === 'write' || route === 'detail:write' || route === 'internal-object')
+          && typeof context.resolveRequestCreatedAt === 'function') {
+          try {
+            const resolved = await context.resolveRequestCreatedAt();
+            if (typeof resolved === 'number' && Number.isSafeInteger(resolved) && resolved >= 0) {
+              originCreatedAt = resolved;
+            }
+          } catch {
+            // Keep requestStartedAt; later idempotency reads fail closed if storage is broken.
+          }
+        }
+        if (route !== 'write' && route !== 'detail:write') {
+          const guardedRoutes = new Set(['update', 'retire', 'internal-object']);
+          if (!guardedRoutes.has(route)) return;
+          const isInternal = route === 'internal-object';
+          const op = isInternal && isObject(payload) && typeof payload.op === 'string' ? payload.op : null;
+          const internalWrite = !isInternal || op === 'upsert' || op === 'delete';
+          const internalKind = isInternal && isObject(payload) && typeof payload.kind === 'string' ? payload.kind : '';
+          const ids = new Set();
+          const addId = (value) => {
+            if (typeof value === 'string' && value.length > 0) ids.add(value);
+          };
+          if (isObject(payload)) {
+            if (typeof payload.id === 'string') addId(payload.id);
+            for (const field of ['ids', 'recordIds', 'detailIds', 'sourceIds']) {
+              if (Array.isArray(payload[field])) for (const value of payload[field]) addId(value);
+            }
+            if (Array.isArray(payload.items)) {
+              for (const item of payload.items) if (isObject(item) && typeof item.id === 'string') addId(item.id);
+            }
+          }
+          // context_checkpoint validates live/type/domain references itself and returns
+          // the established 404 not_found contract for tombstoned references; scope
+          // origin guard below still blocks old-scope replays.
+          if (internalWrite && internalKind !== 'context_checkpoint') {
+            for (const id of ids) {
+              for (const query of [{ recordId: id }, { detailId: id }]) {
+                const match = deletionLedger.matchesDeletion(query);
+                if (match.blocked) {
+                  throw makeError(409, 'deleted_tombstone_prevents_resurrection', '目标记录/详情已被删除或处于删除中，拒绝写入', {
+                    state: match.state, operationId: match.operationId ?? null, tombstoneId: match.tombstoneId ?? null, id,
+                  }, false);
+                }
+              }
+            }
+          }
+          if (isInternal && internalWrite) {
+            const kind = typeof payload?.kind === 'string' ? payload.kind : '';
+            const payloadDomain = typeof payload?.domain === 'string' && payload.domain.length > 0
+              ? payload.domain
+              : (kind === 'self_record' && typeof payload?.agentId === 'string' && payload.agentId.length > 0
+                ? `agent:${payload.agentId}` : undefined);
+            const origin = normalizeDeletionOrigin({
+              requestIds: [key, payload?.requestId].filter((value) => typeof value === 'string' && value.length > 0),
+              batchIds: [
+                payload?.batchId,
+                isObject(payload?.extraction) ? payload.extraction.batchId : null,
+                isObject(payload?.provenance) && isObject(payload.provenance.extraction)
+                  ? payload.provenance.extraction.batchId : null,
+              ].filter((value) => typeof value === 'string' && value.length > 0),
+              clientItemId: typeof payload?.clientItemId === 'string' ? payload.clientItemId : undefined,
+              domain: payloadDomain,
+              threadId: typeof payload?.threadId === 'string' ? payload.threadId : undefined,
+              createdAt: originCreatedAt,
+              b1: false,
+              explicit: true,
+            });
+            const match = deletionLedger.matchesDeletion(origin);
+            if (match.blocked) {
+              throw makeError(409, 'deleted_tombstone_prevents_resurrection', '旧 internal-object 写入命中删除墓碑', {
+                state: match.state, operationId: match.operationId ?? null, tombstoneId: match.tombstoneId ?? null,
+              }, false);
+            }
+          }
+          return;
+        }
         if (requestEpochs !== null) {
           const currentEpochs = deletionLedger.epochs() ?? {};
           const targetDomains = new Set();
@@ -1149,31 +1259,20 @@ export function createCapabilityReceiptRuntime({
             }
           }
         }
-        const requestId = key ?? (isObject(payload) && typeof payload.requestId === 'string' ? payload.requestId : null);
-        let originCreatedAt = requestStartedAt;
-        if (deletionLedger.hasScopedTombstones?.() === true
-          && typeof context.resolveRequestCreatedAt === 'function') {
-          try {
-            const resolved = await context.resolveRequestCreatedAt();
-            if (typeof resolved === 'number' && Number.isSafeInteger(resolved) && resolved >= 0) {
-              originCreatedAt = resolved;
-            }
-          } catch {
-            // Keep requestStartedAt; later idempotency reads fail closed if storage is broken.
-          }
-        }
         for (const item of items) {
           const origin = collectItemOrigin(route, item, key, requestId, payload);
           if (!origin) continue;
           const baseMatch = {
             ...(origin.clientItemId ? { clientItemId: origin.clientItemId } : {}),
             ...(origin.contentHash ? { contentHash: origin.contentHash } : {}),
+            ...(origin.hashKind ? { hashKind: origin.hashKind } : {}),
             ...(origin.requestIds?.length ? { requestIds: origin.requestIds, requestId: origin.requestIds[0] } : {}),
             ...(origin.batchIds?.length ? { batchIds: origin.batchIds, batchId: origin.batchIds[0] } : {}),
             ...(origin.sourceChunkIds?.length ? { sourceChunkIds: origin.sourceChunkIds } : {}),
             ...(origin.domain ? { domain: origin.domain } : {}),
             ...(origin.threadId ? { threadId: origin.threadId } : {}),
             createdAt: originCreatedAt,
+            b1: requestAttestation?.attested === true || isObject(payload?.extraction),
           };
           if (route === 'detail:write') {
             const recordIds = Array.isArray(origin.recordIds) ? origin.recordIds : [];

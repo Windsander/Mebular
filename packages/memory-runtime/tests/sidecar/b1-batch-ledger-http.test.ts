@@ -861,6 +861,67 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
     expect(diagText).toContain('settled');
   });
 
+  it('P1-C typed hash namespace keeps staging chunks with matching contentHash and true-shape detail recordIds never matches record targets', async () => {
+    const harness = await setup();
+    const text = `typed-hash-keep ${'k'.repeat(8)}`;
+    const hex = canonicalSha256(text);
+    await writeCanonicalDeletionLedger(harness.dataDir, [
+      {
+        event: 'committed', operationId: 'delop_hash_record', tombstoneId: 'del_hash_record',
+        scope: 'record', targetType: 'record', recordId: 'rec_hash_other', domain: 'agent:opencode',
+        clientItemId: 'ci_hash_other', sourceChunkIds: ['c_hash_other'],
+        contentHash: hex, hashKind: 'record_semantic',
+        deletedAt: 1_700_000_000_000, reason: 'record_deleted',
+      },
+      {
+        event: 'committed', operationId: 'delop_hash_detail', tombstoneId: 'del_hash_detail',
+        scope: 'detail', targetType: 'detail', detailId: 'det_hash_other', recordIds: ['rec_parent_only'],
+        domain: 'agent:opencode', clientItemId: 'ci_hash_detail_other',
+        contentHash: `sha256:${hex}`, hashKind: 'detail_text',
+        deletedAt: 1_700_000_000_000, reason: 'detail_deleted',
+      },
+    ]);
+    const sourceChunkId = `c_${'1'.repeat(40)}`;
+    const response = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({
+        batchId: 'b_typed_hash_keep', requestId: 'req_typed_hash_keep', extractor: 'host',
+        chunks: [{ role: 'user', text, messageId: 'm_hash_keep', chunkIndex: 0, sourceChunkId }],
+      }),
+      authHeaders({ 'idempotency-key': 'req_typed_hash_keep' }),
+    );
+    expect(response.status).toBe(202);
+    expect(response.body.data.warnings).not.toContain('deleted_target_skipped');
+    expect(response.body.data.stagingChunkIds).toHaveLength(1);
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(1);
+    const stagingText = await readFile(join(harness.dataDir, 'staging', 'chunks.jsonl'), 'utf8');
+    expect(stagingText).toContain(text);
+    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBe(0);
+    // True-shape detail tombstone recordIds parent must not filter a record tombstone target
+    // or detail item referencing parentId: enqueue detail item with recordIds [rec_hash_other]
+    // but a new clientItemId/sourceChunkId; preflight allow must not treat recordIds as target.
+    const detailBody = {
+      requestId: 'req_detail_parent_alive',
+      actor: { type: 'agent', agentId: 'opencode' },
+      op: 'write',
+      items: [{
+        clientItemId: 'ci_detail_parent_new', domain: 'agent:opencode', detailKind: 'raw_chunk',
+        threadId: 'th_parent_alive', recordIds: ['rec_parent_only'], role: 'user', messageId: 'm_parent',
+        chunkIndex: 0, text: 'parent reference body', contentHash: `sha256:${canonicalSha256('parent reference body')}`,
+        retentionClass: 'conversation',
+        provenance: { source: 'runtime', writerType: 'agent', writerId: 'opencode', at: 1_700_000_000_000 },
+      }],
+    };
+    await harness.local.outbox.enqueue({
+      id: 'ob_detail_parent_alive', requestId: 'req_detail_parent_alive', endpoint: '/detail', method: 'POST',
+      body: detailBody, createdAt: 1_700_000_000_000, expiresAt: 1_700_100_000_000,
+      meta: { kind: 'detail', domain: 'agent:opencode', originCreatedAt: 1_700_000_000_000 },
+    });
+    const items = await harness.local.outbox.list();
+    const decision = await harness.runtime.ingest.prepareOutboxReplayForDeletion(items[0]!);
+    expect(decision.action).toBe('allow');
+  });
+
   it('fails closed with unknown for corrupt ledger and 503 no side effects on new ingest', async () => {
     const harness = await setup({ corruptLedger: true });
     const batch = await fetch(`${harness.server.url}/batches/b_any?since=123`, { headers: authHeaders() });

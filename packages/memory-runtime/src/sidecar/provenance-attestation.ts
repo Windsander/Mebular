@@ -337,6 +337,7 @@ export function buildDetailAttestationBody(input: {
   requestId: string;
   actor: { type: string; agentId?: string; displayName?: string };
   items: Array<Record<string, unknown>>;
+  batchId?: string | null;
 }): Record<string, unknown> {
   const canonicalItems = buildDetailCanonicalItems(input.items);
   return {
@@ -344,6 +345,7 @@ export function buildDetailAttestationBody(input: {
     actor: input.actor,
     op: 'write',
     items: input.items,
+    ...(input.batchId ? { batchId: input.batchId } : {}),
     provenanceDigest: topLevelProvenanceDigest(
       canonicalItems.map((item) => ({
         clientItemId: String(item.clientItemId ?? ''),
@@ -386,7 +388,8 @@ export function signProvenanceAttestation(input: {
     serverDerivedActor: input.serverDerivedActor,
     requestId: input.requestId,
     idempotencyKeyHeader: input.idempotencyKeyHeader,
-    batchId: input.batchId ?? null,
+    batchId: input.batchId ?? (typeof input.payload?.batchId === 'string' && input.payload.batchId.length > 0
+      ? input.payload.batchId : null),
     rawBody: input.rawBody,
     payload: input.payload,
   });

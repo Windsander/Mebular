@@ -254,26 +254,23 @@ function parseDeletionLedgerText(text: string): { ok: true; records: Record<stri
       return { ok: false, reason: 'deletion_ledger_checksum_missing' };
     }
     let expected: string;
-    const checksumToken = `"checksum":"${checksum}"`;
-    const tokenStart = line.indexOf(checksumToken);
-    const simpleRaw = tokenStart >= 0 && !/[\\\s]/.test(line);
-    if (simpleRaw) {
-      const before = tokenStart > 0 ? line[tokenStart - 1] : '';
+    let canonicalLine: string;
+    try {
+      canonicalLine = canonicalJsonV1(parsed);
+      const checksumToken = `"checksum":"${checksum}"`;
+      const tokenStart = canonicalLine.indexOf(checksumToken);
+      if (tokenStart < 0) return { ok: false, reason: 'deletion_ledger_non_canonical' };
+      if (line !== canonicalLine) return { ok: false, reason: 'deletion_ledger_non_canonical' };
+      const before = tokenStart > 0 ? canonicalLine[tokenStart - 1] : '';
       const afterIndex = tokenStart + checksumToken.length;
-      const after = afterIndex < line.length ? line[afterIndex] : '';
-      let rawRest: string;
-      if (before === ',') rawRest = line.slice(0, tokenStart - 1) + line.slice(afterIndex);
-      else if (after === ',') rawRest = line.slice(0, tokenStart) + line.slice(afterIndex + 1);
-      else return { ok: false, reason: 'deletion_ledger_invalid_record' };
-      expected = cryptoHash('sha256', rawRest, 'hex');
-    } else {
-      delete parsed.checksum;
-      try {
-        expected = cryptoHash('sha256', canonicalJsonV1(parsed), 'hex');
-      } catch {
-        return { ok: false, reason: 'deletion_ledger_invalid_record' };
-      }
-      parsed.checksum = checksum;
+      const after = afterIndex < canonicalLine.length ? canonicalLine[afterIndex] : '';
+      let canonicalRest: string;
+      if (before === ',') canonicalRest = canonicalLine.slice(0, tokenStart - 1) + canonicalLine.slice(afterIndex);
+      else if (after === ',') canonicalRest = canonicalLine.slice(0, tokenStart) + canonicalLine.slice(afterIndex + 1);
+      else return { ok: false, reason: 'deletion_ledger_non_canonical' };
+      expected = cryptoHash('sha256', canonicalRest, 'hex');
+    } catch {
+      return { ok: false, reason: 'deletion_ledger_non_canonical' };
     }
     if (expected !== checksum) return { ok: false, reason: 'deletion_ledger_checksum_mismatch' };
     if (typeof parsed.seq !== 'number' || !Number.isSafeInteger(parsed.seq) || parsed.seq < 0) {
@@ -379,7 +376,9 @@ function addEntryToIndex(index: DeletionMirrorIndex, entry: DeletionMirrorEntry)
     indexPush(index.byDetailId, entry.detailId, entry);
   } else {
     indexPush(index.byRecordId, entry.recordId, entry);
-    for (const id of entry.recordIds) indexPush(index.byRecordId, id, entry);
+    if (entry.scope !== 'domain' && entry.scope !== 'thread') {
+      for (const id of entry.recordIds) indexPush(index.byRecordId, id, entry);
+    }
   }
   indexPush(index.byClientItemId, entry.clientItemId, entry);
   for (const id of entry.requestIds) indexPush(index.byRequestId, id, entry);
@@ -580,7 +579,8 @@ type NormalizedOrigin = ReturnType<typeof normalizeOrigin>;
 function entryMatchesNormalized(entry: DeletionMirrorEntry, origin: NormalizedOrigin): boolean {
   const targetMatch = entry.targetType === 'detail'
     ? Boolean(origin.detailId && entry.detailId === origin.detailId)
-    : Boolean(origin.recordId && (entry.recordId === origin.recordId || entry.recordIds.includes(origin.recordId)));
+    : Boolean(origin.recordId && (entry.recordId === origin.recordId
+      || ((entry.scope !== 'domain' && entry.scope !== 'thread') && entry.recordIds.includes(origin.recordId))));
   const clientMatch = Boolean(origin.clientItemId && entry.clientItemId && origin.clientItemId === entry.clientItemId);
   const requestMatch = origin.requestIds.some((value) => entry.requestIds.includes(value));
   const batchMatch = origin.batchIds.some((value) => entry.batchIds.includes(value));

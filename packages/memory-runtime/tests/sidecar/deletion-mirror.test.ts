@@ -323,4 +323,129 @@ describe('LocalDeletionMirror', () => {
     expect(second.entries).toHaveLength(2);
     expect(second).not.toBe(first);
   });
+
+
+  it('P2-A rejects non-canonical lines (key order/checksum move/space/escape/duplicate/float) and accepts real DeletionLedger output', async () => {
+    const dir = tempDir();
+    const path = join(dir, 'deletion-ledger.jsonl');
+    const meta = { recordType: 'meta', ledgerVersion: 1, schema: 1, createdAt: 100, seq: 0, prevHash: GENESIS };
+    const metaChecksum = sha256(canonicalJsonV1(meta));
+    const metaLine = canonicalJsonV1({ ...meta, checksum: metaChecksum });
+    const baseRecord = {
+      recordType: 'deletion', ledgerVersion: 1, event: 'committed', operationId: 'op_p2a',
+      tombstoneId: 'del_p2a', targetType: 'record', recordId: 'rec_p2a', scope: 'record',
+      domain: 'agent:opencode', deletedAt: 100, reason: 'record_deleted', seq: 1, prevHash: metaChecksum,
+    };
+    const canonicalRecord = canonicalJsonV1(baseRecord);
+    const checksum = sha256(canonicalRecord);
+    const validRecordLine = canonicalJsonV1({ ...baseRecord, checksum });
+    const writeRaw = (recordLine: string) => writeFileSync(path, `${metaLine}\n${recordLine}\n`);
+    const expectReason = (reason: string) => {
+      const loaded = new LocalDeletionMirror(dir).load();
+      expect(loaded.available).toBe(false);
+      expect(loaded.entries).toEqual([]);
+      expect(loaded.reason).toBe(reason);
+    };
+    writeRaw(validRecordLine);
+    expect(new LocalDeletionMirror(dir).load().available).toBe(true);
+
+    // Reordered keys, checksum recomputed over raw non-canonical rest (old simpleRaw bypass).
+    const reorderedRest = `{"ledgerVersion":1,"recordType":"deletion","event":"committed","operationId":"op_p2a","tombstoneId":"del_p2a","targetType":"record","recordId":"rec_p2a","scope":"record","domain":"agent:opencode","deletedAt":100,"reason":"record_deleted","seq":1,"prevHash":"${metaChecksum}"}`;
+    const rawChecksum = sha256(reorderedRest);
+    writeRaw(`{${reorderedRest.slice(1, -1)},"checksum":"${rawChecksum}"}`);
+    expectReason('deletion_ledger_non_canonical');
+
+    // checksum moved into the middle.
+    const parsed = JSON.parse(validRecordLine) as Record<string, unknown>;
+    const { checksum: c, ...without } = parsed;
+    const moved = JSON.stringify({ recordType: without.recordType, checksum: c, ...without });
+    writeRaw(moved);
+    expectReason('deletion_ledger_non_canonical');
+
+    // Whitespace around separators.
+    writeRaw(validRecordLine.replace('"seq":1', '"seq": 1'));
+    expectReason('deletion_ledger_non_canonical');
+
+    // Non-canonical unicode escape preserving the decoded value.
+    writeRaw(validRecordLine.replace('"agent:opencode"', '"agent:\\u006fpencode"'));
+    expectReason('deletion_ledger_non_canonical');
+
+    // Duplicate key.
+    writeRaw(validRecordLine.replace('"event":"committed"', '"event":"committed","event":"committed"'));
+    expectReason('deletion_ledger_non_canonical');
+
+    // Float literal preserving decoded integer value.
+    writeRaw(validRecordLine.replace('"deletedAt":100', '"deletedAt":100.0'));
+    expectReason('deletion_ledger_non_canonical');
+
+    // Canonical line with wrong checksum still reports checksum_mismatch.
+    writeRaw(validRecordLine.replace(checksum, 'f'.repeat(64)));
+    expectReason('deletion_ledger_checksum_mismatch');
+
+    // Real DeletionLedger positive fixture.
+    const liveDir = tempDir();
+    const ledgerModulePath = '../../../mcp/src/deletion-ledger.mjs';
+    const { DeletionLedger } = await import(ledgerModulePath);
+    const ledger = new DeletionLedger({ dataDir: liveDir, now: () => 1_000 });
+    await ledger.init();
+    await ledger.appendCommitted({
+      operationId: 'op_live_mirror',
+      tombstones: [{
+        targetType: 'record', recordId: 'rec_live', tombstoneId: 'del_live', scope: 'record',
+        domain: 'agent:opencode', deletedAt: 900, reason: 'record_deleted',
+      }],
+    });
+    const liveMirror = new LocalDeletionMirror(liveDir).load();
+    expect(liveMirror.available).toBe(true);
+    expect(liveMirror.entries.some((entry) => entry.recordId === 'rec_live')).toBe(true);
+  });
+
+  it('pending mixed record+detail targets have MJS matchesDeletion vs mirror indexed parity', async () => {
+    const dir = tempDir();
+    const ledgerModulePath = '../../../mcp/src/deletion-ledger.mjs';
+    const { DeletionLedger } = await import(ledgerModulePath);
+    const ledger = new DeletionLedger({ dataDir: dir, now: () => 2_000 });
+    await ledger.init();
+    await ledger.appendIntent({
+      operationId: 'op_mixed_pending',
+      scope: 'record',
+      domain: 'agent:opencode',
+      requestedAt: 1_500,
+      recordIds: ['rec_mix'],
+      detailIds: ['det_mix'],
+      targets: [
+        { targetType: 'record', targetId: 'rec_mix', tombstoneId: 'del_rec_mix' },
+        { targetType: 'detail', targetId: 'det_mix', tombstoneId: 'del_det_mix' },
+      ],
+    });
+    await ledger.appendCommitted({
+      operationId: 'op_mixed_pending',
+      tombstones: [{
+        targetType: 'record', targetId: 'rec_mix', tombstoneId: 'del_rec_mix', scope: 'record',
+        domain: 'agent:opencode', deletedAt: 1_500, reason: 'record_deleted',
+      }],
+    });
+    const mirror = new LocalDeletionMirror(dir);
+    const loaded = mirror.load();
+    expect(loaded.available).toBe(true);
+    const index = buildDeletionIndex(loaded.entries);
+    const origins = [
+      { recordId: 'rec_mix' },
+      { detailId: 'det_mix' },
+      { recordId: 'rec_other' },
+      { detailId: 'det_other' },
+      { clientItemId: 'ci_missing' },
+      { domain: 'agent:opencode', threadId: 'th_mix', createdAt: 9_000 },
+    ];
+    for (const origin of origins) {
+      const mjs = ledger.matchesDeletion(origin);
+      const indexed = findDeletionMatchIndexed(index, origin);
+      const linear = findDeletionMatch(loaded.entries, origin);
+      expect(Boolean(indexed)).toBe(mjs.blocked);
+      expect(indexed).toBe(linear);
+    }
+    const pending = loaded.entries.filter((entry) => entry.state === 'pending_intent');
+    expect(pending.some((entry) => entry.targetType === 'detail' && entry.detailId === 'det_mix' && entry.recordId === null)).toBe(true);
+  });
+
 });

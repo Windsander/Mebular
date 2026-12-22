@@ -25,6 +25,7 @@ import {
 } from './b1-ingest.js';
 import {
   B1_MAX_CANDIDATES_PER_BATCH,
+  computeB1SourceChunkId,
   type B1EvidenceChunk,
   type B1EvidenceMeta,
 } from './evidence.js';
@@ -75,6 +76,7 @@ import {
 import { SidecarSettlementError } from './errors.js';
 import {
   LocalDeletionMirror,
+  deletionEntryMatches,
   findDeletionMatchIndexed,
   type DeletionMirrorEntry,
   type DeletionMirrorIndex,
@@ -352,6 +354,9 @@ interface StoredExtraction {
   ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
   /** Earliest trusted request/chunk time and authoritative route domain. */
   receivedAt?: number;
+  requestId?: string;
+  batchId?: string;
+  originCreatedAt?: number;
 }
 
 interface IdempotencyEntry {
@@ -418,6 +423,12 @@ interface CandidateContext {
   threadId: string | null;
   messageIds: string[];
   stagingChunkIds: string[];
+  /** Resolved request identity for outgoing writes/details and deletion-origin proof. */
+  requestId?: string;
+  /** Resolved sidecar/B1 batch identity for deletion-origin proof and outbox meta. */
+  batchId?: string;
+  /** Per-candidate supporting sourceChunkIds (mapped from evidence staging ids). */
+  sourceChunkIdsByItem?: Map<string, string[]>;
   /** 本次沉降的稳定 extraction id；无 staging 的 candidate-only ingest 也用它关联 outbox。 */
   extractionId?: string;
   extractor: IngestExtractorKind;
@@ -949,13 +960,20 @@ export class IngestService {
   private async clearStagingForDeletionStrict(ids: readonly string[]): Promise<void> {
     const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
     if (unique.length === 0) return;
+    const fail = () => new SidecarSettlementError('staging_cleanup_failed', '删除命中目标后清理 staging 失败，保留重试', {
+      status: 503,
+      retryable: true,
+    });
     try {
       await this.local.clearStaging(unique);
-    } catch {
-      throw new SidecarSettlementError('staging_cleanup_failed', '删除命中目标后清理 staging 失败，保留重试', {
-        status: 503,
-        retryable: true,
-      });
+      const remaining = await this.local.store.listStagingChunks({ includeExpired: true });
+      const present = new Set(remaining.map((chunk) => chunk.id));
+      for (const id of unique) {
+        if (present.has(id)) throw fail();
+      }
+    } catch (error) {
+      if (error instanceof SidecarSettlementError && error.code === 'staging_cleanup_failed') throw error;
+      throw fail();
     }
   }
 
@@ -973,7 +991,12 @@ export class IngestService {
 
   private static recordTargetHit(index: DeletionMirrorIndex, recordIds: readonly string[]): boolean {
     for (const id of recordIds) {
-      if (index.byRecordId.get(id) !== undefined) return true;
+      const bucket = index.byRecordId.get(id);
+      if (bucket === undefined) continue;
+      const entries = Array.isArray(bucket) ? bucket : [bucket];
+      for (const entry of entries) {
+        if (deletionEntryMatches(entry, { recordId: id })) return true;
+      }
     }
     return false;
   }
@@ -986,6 +1009,63 @@ export class IngestService {
       }
     }
     return earliest;
+  }
+
+  private sourceChunkIdOfChunk(
+    chunk: RawChunk,
+    agentId?: string | null,
+    threadId?: string | null,
+  ): string {
+    const wire = (chunk as unknown as { sourceChunkId?: unknown }).sourceChunkId;
+    if (typeof wire === 'string' && wire.length > 0) return wire;
+    return computeB1SourceChunkId({
+      agentId: chunk.agentId || agentId || '',
+      threadId: chunk.threadId || threadId || '',
+      messageId: chunk.messageId ?? '',
+      role: chunk.role,
+      chunkIndex: chunk.chunkIndex ?? 0,
+      contentHash: chunk.contentHash,
+    });
+  }
+
+  private sourceChunkIdsByClientItem(
+    evidenceByClientItemId: Map<string, CandidateEvidence> | undefined,
+    chunks: readonly RawChunk[],
+    agentId: string,
+    threadId: string | null,
+  ): Map<string, string[]> {
+    const sourceByStaging = new Map<string, string>();
+    for (const chunk of chunks) {
+      sourceByStaging.set(chunk.id, this.sourceChunkIdOfChunk(chunk, agentId, threadId));
+    }
+    const out = new Map<string, string[]>();
+    if (!evidenceByClientItemId) return out;
+    for (const [clientItemId, evidence] of evidenceByClientItemId) {
+      const ids = new Set<string>();
+      for (const stagingId of evidence.stagingChunkIds ?? []) {
+        const sourceId = sourceByStaging.get(stagingId);
+        if (sourceId) ids.add(sourceId);
+      }
+      if (ids.size > 0) out.set(clientItemId, [...ids]);
+    }
+    return out;
+  }
+
+  private deletionOriginContextOf(context: CandidateContext): DeletionOriginContext {
+    const createdAt = this.earliestTrustedTime(context.originCreatedAt, context.receivedAt);
+    const batchId = context.batchId
+      ?? context.b1Extraction?.batchId
+      ?? context.ledgerBatch?.batchId
+      ?? null;
+    return {
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      ...(batchId ? { batchId } : {}),
+      ...(context.requestId ? { requestId: context.requestId } : {}),
+      ...(context.domain ? { domain: context.domain } : {}),
+      ...(context.threadId ? { threadId: context.threadId } : {}),
+      b1: true,
+      explicit: false,
+    };
   }
 
   private deletionOriginForChunk(
@@ -1017,7 +1097,7 @@ export class IngestService {
       ...(typeof extra.requestId === 'string' && extra.requestId.length > 0 ? [extra.requestId] : []),
     ];
     return {
-      sourceChunkIds: typeof chunk.sourceChunkId === 'string' ? [chunk.sourceChunkId] : [],
+      sourceChunkIds: [this.sourceChunkIdOfChunk(chunk, undefined, threadId ?? null)],
       batchIds: [...new Set(batchIds)],
       requestIds: [...new Set(requestIds)],
       contentHash: typeof chunk.contentHash === 'string' ? chunk.contentHash : undefined,
@@ -1072,7 +1152,9 @@ export class IngestService {
       : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0
         ? provenance.threadId
         : (typeof context.threadId === 'string' && context.threadId.length > 0 ? context.threadId : undefined));
-    const createdAt = this.earliestTrustedTime(context.createdAt);
+    const provenanceAt = typeof provenance.at === 'number' && Number.isSafeInteger(provenance.at) && provenance.at >= 0
+      ? provenance.at : undefined;
+    const createdAt = this.earliestTrustedTime(context.createdAt, provenanceAt);
     const contentHash = typeof raw.contentHash === 'string' && raw.contentHash.length > 0
       ? raw.contentHash
       : (typeof provenance.contentHash === 'string' && provenance.contentHash.length > 0
@@ -1100,6 +1182,9 @@ export class IngestService {
     const raw = item as unknown as Record<string, unknown>;
     const provenance = isObject(raw.provenance) ? raw.provenance : {};
     const sourceChunkIds: string[] = [];
+    if (Array.isArray(raw.sourceChunkIds)) {
+      for (const value of raw.sourceChunkIds) if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
+    }
     if (typeof provenance.sourceChunkId === 'string') sourceChunkIds.push(provenance.sourceChunkId);
     if (typeof provenance.sourceChunkIds === 'string') sourceChunkIds.push(provenance.sourceChunkIds);
     if (Array.isArray(provenance.sourceChunkIds)) {
@@ -1128,13 +1213,17 @@ export class IngestService {
       : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0
         ? provenance.threadId
         : (typeof context.threadId === 'string' && context.threadId.length > 0 ? context.threadId : undefined));
-    const createdAt = this.earliestTrustedTime(context.createdAt);
+    const provenanceAt = typeof provenance.at === 'number' && Number.isSafeInteger(provenance.at) && provenance.at >= 0
+      ? provenance.at : undefined;
+    const createdAt = this.earliestTrustedTime(context.createdAt, provenanceAt);
     const text = typeof raw.text === 'string' ? raw.text : null;
     const contentHash = text !== null
       ? `sha256:${sha256Hex(text)}`
       : (typeof raw.contentHash === 'string' && raw.contentHash.length > 0 ? raw.contentHash : undefined);
     const batchIds = [
       ...(typeof batchId === 'string' && batchId.length > 0 ? [batchId] : []),
+      ...(typeof raw.batchId === 'string' && raw.batchId.length > 0 ? [raw.batchId] : []),
+      ...(typeof provenance.batchId === 'string' && provenance.batchId.length > 0 ? [provenance.batchId] : []),
       ...(typeof context.batchId === 'string' && context.batchId.length > 0 ? [context.batchId] : []),
     ];
     return {
@@ -1228,21 +1317,16 @@ export class IngestService {
     items: CapabilityWriteItem[],
     context: CandidateContext,
     warnings: string[],
+    fallbackRequestId?: string | null,
   ): CapabilityWriteItem[] {
     if (items.length === 0) return items;
     const { index } = this.loadDeletionEntriesOrThrow();
-    const batchId = context.b1Extraction?.batchId ?? context.ledgerBatch?.batchId ?? null;
-    const originContext: DeletionOriginContext = {
-      ...(context.originCreatedAt !== undefined ? { createdAt: context.originCreatedAt } : {}),
-      ...(context.receivedAt !== undefined ? { createdAt: context.receivedAt } : {}),
-      ...(context.threadId ? { threadId: context.threadId } : {}),
-      b1: true,
-      explicit: false,
-    };
+    const batchId = context.batchId ?? context.b1Extraction?.batchId ?? context.ledgerBatch?.batchId ?? null;
+    const originContext = this.deletionOriginContextOf(context);
     let skipped = 0;
     const kept: CapabilityWriteItem[] = [];
     for (const item of items) {
-      const origin = this.deletionOriginForWriteItem(item, batchId, null, originContext);
+      const origin = this.deletionOriginForWriteItem(item, batchId, fallbackRequestId ?? null, originContext);
       const match = findDeletionMatchIndexed(index, origin);
       if (match) skipped += 1;
       else kept.push(item);
@@ -1259,21 +1343,16 @@ export class IngestService {
     items: CapabilityDetailWriteItem[],
     context: CandidateContext,
     warnings: string[],
+    fallbackRequestId?: string | null,
   ): CapabilityDetailWriteItem[] {
     if (items.length === 0) return items;
     const { index } = this.loadDeletionEntriesOrThrow();
-    const batchId = context.b1Extraction?.batchId ?? context.ledgerBatch?.batchId ?? null;
-    const originContext: DeletionOriginContext = {
-      ...(context.originCreatedAt !== undefined ? { createdAt: context.originCreatedAt } : {}),
-      ...(context.receivedAt !== undefined ? { createdAt: context.receivedAt } : {}),
-      ...(context.threadId ? { threadId: context.threadId } : {}),
-      b1: true,
-      explicit: false,
-    };
+    const batchId = context.batchId ?? context.b1Extraction?.batchId ?? context.ledgerBatch?.batchId ?? null;
+    const originContext = this.deletionOriginContextOf(context);
     let skipped = 0;
     const kept: CapabilityDetailWriteItem[] = [];
     for (const item of items) {
-      const origin = this.deletionOriginForDetailItem(item, batchId, null, originContext);
+      const origin = this.deletionOriginForDetailItem(item, batchId, fallbackRequestId ?? null, originContext);
       const recordMatched = IngestService.recordTargetHit(index, origin.recordIds ?? []);
       const match = recordMatched ? true : Boolean(findDeletionMatchIndexed(index, origin));
       if (match) skipped += 1;
@@ -1355,7 +1434,7 @@ export class IngestService {
         blocked = Boolean(findDeletionMatchIndexed(index, origin));
       }
       if (!blocked) return { action: 'allow' };
-      if (itemStagingIds.length > 0) await this.clearStagingForDeletionStrict(itemStagingIds).catch(() => undefined);
+      if (itemStagingIds.length > 0) await this.clearStagingForDeletionStrict(itemStagingIds);
       this.deletedTargetSkipped += 1;
       this.emitDeletionExcluded('outbox-internal-object', 1, 'skipped', item.endpoint, item.id);
       return { action: 'settled' };
@@ -1370,12 +1449,14 @@ export class IngestService {
     const bodyExtraction = isObject(body.extraction) ? body.extraction : null;
     const batchId = typeof b1Extraction?.batchId === 'string' && b1Extraction.batchId.length > 0
       ? b1Extraction.batchId
-      : (typeof meta.batchId === 'string' && meta.batchId.length > 0
-        ? meta.batchId
-        : (typeof meta.ledgerBatchId === 'string' && meta.ledgerBatchId.length > 0
-          ? meta.ledgerBatchId
-          : (typeof bodyExtraction?.batchId === 'string' && bodyExtraction.batchId.length > 0
-            ? bodyExtraction.batchId : null)));
+      : (typeof body.batchId === 'string' && body.batchId.length > 0
+        ? body.batchId
+        : (typeof meta.batchId === 'string' && meta.batchId.length > 0
+          ? meta.batchId
+          : (typeof meta.ledgerBatchId === 'string' && meta.ledgerBatchId.length > 0
+            ? meta.ledgerBatchId
+            : (typeof bodyExtraction?.batchId === 'string' && bodyExtraction.batchId.length > 0
+              ? bodyExtraction.batchId : null))));
     const metaThreadId = typeof meta.threadId === 'string' && meta.threadId.length > 0 ? meta.threadId : null;
     let metaDomain = typeof meta.domain === 'string' && meta.domain.length > 0 ? meta.domain : null;
     const bodyThreadId = typeof body.threadId === 'string' && body.threadId.length > 0 ? body.threadId : null;
@@ -1390,13 +1471,19 @@ export class IngestService {
     if (legacyDomainAsThread) metaDomain = null;
     const threadId = metaThreadId ?? bodyThreadId ?? recoveredLegacyThread;
     const domain = metaDomain ?? bodyDomain;
-    const originCreatedAt = this.earliestTrustedTime(
-      typeof meta.originCreatedAt === 'number' ? meta.originCreatedAt : undefined,
-      typeof body.createdAt === 'number' ? body.createdAt : undefined,
-      typeof item.createdAt === 'number' ? item.createdAt : undefined,
-    );
+    const metaOriginAt = typeof meta.originCreatedAt === 'number'
+      && Number.isSafeInteger(meta.originCreatedAt) && meta.originCreatedAt >= 0
+      ? meta.originCreatedAt : undefined;
+    const bodyCreatedAt = typeof body.createdAt === 'number'
+      && Number.isSafeInteger(body.createdAt) && body.createdAt >= 0 ? body.createdAt : undefined;
+    const itemCreatedAt = typeof item.createdAt === 'number'
+      && Number.isSafeInteger(item.createdAt) && item.createdAt >= 0 ? item.createdAt : undefined;
+    const originCreatedAt = metaOriginAt !== undefined
+      ? this.earliestTrustedTime(metaOriginAt, bodyCreatedAt, itemCreatedAt)
+      : bodyCreatedAt;
     const originContext: DeletionOriginContext = {
       ...(batchId ? { batchId } : {}),
+      ...(item.requestId ? { requestId: item.requestId } : {}),
       ...(domain ? { domain } : {}),
       ...(threadId ? { threadId } : {}),
       ...(originCreatedAt !== undefined ? { createdAt: originCreatedAt } : {}),
@@ -1404,24 +1491,29 @@ export class IngestService {
       explicit: false,
     };
     const isDetail = item.endpoint === '/detail';
-    const matchesItem = (raw: Record<string, unknown>): boolean => {
-      if (isDetail) {
-        const origin = this.deletionOriginForDetailItem(
-          raw as unknown as CapabilityDetailWriteItem, batchId, item.requestId, originContext,
-        );
-        return IngestService.recordTargetHit(index, origin.recordIds ?? [])
-          || Boolean(findDeletionMatchIndexed(index, origin));
-      }
-      const origin = this.deletionOriginForWriteItem(
-        raw as unknown as CapabilityWriteItem, batchId, item.requestId, originContext,
-      );
-      return Boolean(findDeletionMatchIndexed(index, origin));
-    };
     const kept: Record<string, unknown>[] = [];
     const removedClientIds = new Set<string>();
+    const removedOriginSourceIds = new Set<string>();
     for (const raw of items) {
-      if (matchesItem(raw)) {
+      const origin = isDetail
+        ? this.deletionOriginForDetailItem(
+          raw as unknown as CapabilityDetailWriteItem, batchId, item.requestId, originContext,
+        )
+        : this.deletionOriginForWriteItem(
+          raw as unknown as CapabilityWriteItem, batchId, item.requestId, originContext,
+        );
+      const originRecordIds = isDetail
+        ? ((origin as { recordIds?: string[] }).recordIds ?? [])
+        : [];
+      const matched = isDetail
+        ? (IngestService.recordTargetHit(index, originRecordIds)
+          || Boolean(findDeletionMatchIndexed(index, origin)))
+        : Boolean(findDeletionMatchIndexed(index, origin));
+      if (matched) {
         if (typeof raw.clientItemId === 'string' && raw.clientItemId.length > 0) removedClientIds.add(raw.clientItemId);
+        for (const id of origin.sourceChunkIds ?? []) {
+          if (typeof id === 'string' && id.length > 0) removedOriginSourceIds.add(id);
+        }
         continue;
       }
       kept.push(raw);
@@ -1436,16 +1528,28 @@ export class IngestService {
     const evidence = isObject(meta.evidence) ? meta.evidence : {};
     const removedEvidenceIds = new Set<string>();
     const keptEvidenceIds = new Set<string>();
+    const removedEvidenceMessageIds = new Set<string>();
     for (const [key, value] of Object.entries(evidence)) {
       if (!isObject(value) || !Array.isArray(value.stagingChunkIds)) continue;
-      const target = removedClientIds.has(key) ? removedEvidenceIds : keptEvidenceIds;
+      const removed = removedClientIds.has(key);
+      const target = removed ? removedEvidenceIds : keptEvidenceIds;
       for (const id of value.stagingChunkIds) {
         if (typeof id === 'string' && id.length > 0) target.add(id);
       }
+      if (removed && Array.isArray(value.messageIds)) {
+        for (const id of value.messageIds) {
+          if (typeof id === 'string' && id.length > 0) removedEvidenceMessageIds.add(id);
+        }
+      }
     }
     const chunks = allStagingIds.length > 0 ? await this.stagedChunksFor(allStagingIds) : [];
+    const chunkById = new Map(chunks.map((chunk) => [chunk.id, chunk]));
+    const sourceOfStaging = new Map<string, string>();
+    for (const chunk of chunks) {
+      sourceOfStaging.set(chunk.id, this.sourceChunkIdOfChunk(chunk, undefined, threadId ?? null));
+    }
     const matchedChunkIds = new Set<string>();
-    const matchedSourceChunkIds = new Set<string>();
+    const matchedSourceChunkIds = new Set<string>(removedOriginSourceIds);
     const chunkOriginCtx: DeletionOriginContext = {
       ...originContext,
       requestId: item.requestId,
@@ -1454,6 +1558,8 @@ export class IngestService {
       const origin = this.deletionOriginForChunk(chunk, chunkOriginCtx);
       if (findDeletionMatchIndexed(index, origin)) {
         matchedChunkIds.add(chunk.id);
+        const sourceId = this.sourceChunkIdOfChunk(chunk, undefined, threadId ?? null);
+        if (sourceId.length > 0) matchedSourceChunkIds.add(sourceId);
         if (typeof chunk.sourceChunkId === 'string' && chunk.sourceChunkId.length > 0) {
           matchedSourceChunkIds.add(chunk.sourceChunkId);
         }
@@ -1481,8 +1587,12 @@ export class IngestService {
       item.id,
     );
     if (kept.length === 0) return { action: 'settled' };
-    // Fresh requestId must not embed the old requestId (old-origin leakage).
+    // Fresh requestId/batchId must not embed the old requestId/batchId (old-origin leakage).
     const newRequestId = `req_reb_${sha256Hex(canonicalJson({ requestId: item.requestId, items: kept })).slice(0, 32)}`;
+    const keptOldClientIds = kept
+      .map((raw) => (typeof raw.clientItemId === 'string' ? raw.clientItemId : ''))
+      .filter((id) => id.length > 0);
+    const newBatchId = `b_rb_${sha256Hex(`${newRequestId}\u0000${keptOldClientIds.join('\u0000')}`).slice(0, 32)}`;
     const clientIdMap = new Map<number, string>();
     const isWriteB1 = !isDetail && items.some((raw) => (
       isObject(raw.provenance) && raw.provenance.evidenceVersion === 1
@@ -1494,20 +1604,72 @@ export class IngestService {
       .filter((entry) => entry.targetType === 'record' && entry.recordId)
       .map((entry) => entry.recordId as string));
     const rebatchInvalid = async (reason: string) => {
-      // Dead outcome keeps no staging body residue.
-      await this.clearStagingForDeletionStrict(allStagingIds).catch(() => undefined);
+      // Dead outcome keeps no staging body residue; cleanup failure must surface (retry/dead stays blocked).
+      await this.clearStagingForDeletionStrict(allStagingIds);
       this.emitDeletionExcluded('outbox', kept.length, `dead:${reason}`, item.endpoint, item.id);
       return { action: 'dead' as const, reason };
     };
+    const deletedChunkMessageIds = new Set<string>(removedEvidenceMessageIds);
+    for (const id of deleteStagingIds) {
+      const chunk = chunkById.get(id);
+      if (chunk && typeof chunk.messageId === 'string' && chunk.messageId.length > 0) {
+        deletedChunkMessageIds.add(chunk.messageId);
+      }
+    }
+    const keptMessageIds = new Set<string>();
+    for (const chunk of chunks) {
+      if (deleteStagingIds.has(chunk.id)) continue;
+      const sourceId = sourceOfStaging.get(chunk.id) ?? '';
+      if (matchedSourceChunkIds.has(sourceId)) continue;
+      if (typeof chunk.messageId === 'string' && chunk.messageId.length > 0) {
+        keptMessageIds.add(chunk.messageId);
+      }
+    }
+    const evidencePlan = kept.map((raw) => {
+      const oldKey = typeof raw.clientItemId === 'string' ? raw.clientItemId : null;
+      const value = oldKey && isObject(evidence[oldKey]) ? evidence[oldKey] as Record<string, unknown> : null;
+      const rawStaging = Array.isArray(value?.stagingChunkIds)
+        ? (value!.stagingChunkIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      const rawMessages = Array.isArray(value?.messageIds)
+        ? (value!.messageIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      const rawB1 = Array.isArray(value?.b1Evidence) ? value!.b1Evidence as unknown[] : [];
+      const retainedStaging = rawStaging.filter((id) => {
+        if (deleteStagingIds.has(id)) return false;
+        const sourceId = sourceOfStaging.get(id);
+        return !(sourceId && matchedSourceChunkIds.has(sourceId));
+      });
+      const retainedB1 = rawB1.filter((entry) => {
+        if (!isObject(entry)) return true;
+        const sourceChunkId = entry.sourceChunkId;
+        return !(typeof sourceChunkId === 'string' && matchedSourceChunkIds.has(sourceChunkId));
+      });
+      for (const entry of retainedB1) {
+        if (isObject(entry) && typeof entry.messageId === 'string' && entry.messageId.length > 0) {
+          keptMessageIds.add(entry.messageId);
+        }
+      }
+      return { oldKey, value, rawMessages, retainedStaging, retainedB1 };
+    });
+    const shouldKeepMessageId = (id: string): boolean => (
+      !deletedChunkMessageIds.has(id) || keptMessageIds.has(id)
+    );
+    const preservedOriginAt = metaOriginAt ?? originCreatedAt ?? itemCreatedAt ?? this.now();
     const normalizedKept: Record<string, unknown>[] = [];
     for (let index = 0; index < kept.length; index += 1) {
       const raw = kept[index]!;
       const newClientItemId = `ci_${sha256Hex(`${newRequestId}:${index}:${String(raw.clientItemId ?? '')}`).slice(0, 24)}`;
       clientIdMap.set(index, newClientItemId);
-      const copy: Record<string, unknown> = { ...raw, clientItemId: newClientItemId };
+      const copy: Record<string, unknown> = { ...raw, clientItemId: newClientItemId, batchId: newBatchId };
       delete copy.requestId;
-      delete copy.batchId;
-      delete copy.sourceChunkIds;
+      if (Array.isArray(copy.sourceChunkIds)) {
+        const remaining = [...new Set(copy.sourceChunkIds.filter((id): id is string => (
+          typeof id === 'string' && id.length > 0 && !matchedSourceChunkIds.has(id)
+        )))];
+        if (remaining.length > 0) copy.sourceChunkIds = remaining;
+        else delete copy.sourceChunkIds;
+      }
       if (isObject(copy.extraction)) {
         const nextExtraction = { ...copy.extraction };
         delete nextExtraction.batchId;
@@ -1515,11 +1677,32 @@ export class IngestService {
         copy.extraction = nextExtraction;
       }
       const provenance = isObject(copy.provenance) ? { ...copy.provenance } : null;
+      let filteredMessageIds: string[] = [];
+      let filteredRawChunkIds: string[] = [];
       if (provenance) {
         if (isObject(provenance.extraction)) {
-          provenance.extraction = { ...provenance.extraction, batchId: null };
+          const nextProvExtraction: Record<string, unknown> = {
+            ...(provenance.extraction as Record<string, unknown>),
+            batchId: newBatchId,
+          };
+          delete nextProvExtraction.requestId;
+          provenance.extraction = nextProvExtraction;
         }
         delete provenance.requestId;
+        if (Array.isArray(provenance.messageIds)) {
+          filteredMessageIds = provenance.messageIds.filter((id): id is string => (
+            typeof id === 'string' && shouldKeepMessageId(id)
+          ));
+          provenance.messageIds = filteredMessageIds;
+        }
+        if (Array.isArray(provenance.rawChunkIds)) {
+          filteredRawChunkIds = provenance.rawChunkIds.filter((id): id is string => (
+            typeof id === 'string'
+            && !deleteStagingIds.has(id)
+            && !matchedSourceChunkIds.has(id)
+          ));
+          provenance.rawChunkIds = filteredRawChunkIds;
+        }
         if (Array.isArray(provenance.sourceChunkIds)) {
           provenance.sourceChunkIds = provenance.sourceChunkIds.filter((id) => (
             typeof id !== 'string' || !matchedSourceChunkIds.has(id)
@@ -1563,7 +1746,7 @@ export class IngestService {
               ? provenance.evidenceStatus : 'legacy_unverified') as never,
             trustScore: typeof provenance.trustScore === 'string' ? provenance.trustScore : '0.0000',
             extraction: {
-              batchId: null,
+              batchId: newBatchId,
               promptVersion: typeof extraction.promptVersion === 'string' ? extraction.promptVersion : null,
               schemaVersion: 'b1',
               extractor: typeof extraction.extractor === 'string'
@@ -1579,11 +1762,9 @@ export class IngestService {
               : (typeof provenance.agentId === 'string' ? provenance.agentId : 'opencode'),
             agentName: typeof provenance.agentName === 'string' ? provenance.agentName : null,
             threadId: typeof provenance.threadId === 'string' ? provenance.threadId : null,
-            messageIds: Array.isArray(provenance.messageIds)
-              ? provenance.messageIds.filter((id): id is string => typeof id === 'string') : [],
-            rawChunkIds: Array.isArray(provenance.rawChunkIds)
-              ? provenance.rawChunkIds.filter((id): id is string => typeof id === 'string') : [],
-            at: typeof provenance.at === 'number' ? provenance.at : this.now(),
+            messageIds: filteredMessageIds,
+            rawChunkIds: filteredRawChunkIds,
+            at: typeof provenance.at === 'number' ? provenance.at : preservedOriginAt,
             identity: {
               hostId: typeof provenance.hostId === 'string' ? provenance.hostId : null,
               userId: null,
@@ -1596,6 +1777,10 @@ export class IngestService {
           provenance.evidenceStatus = finalized.evidenceStatus;
           provenance.trustScore = finalized.trustScore;
           provenance.trustPolicyVersion = finalized.trustPolicyVersion;
+          provenance.extraction = {
+            ...(isObject(provenance.extraction) ? provenance.extraction : {}),
+            batchId: newBatchId,
+          };
           if (finalized.validFrom !== undefined) copy.validFrom = finalized.validFrom;
         } catch {
           return await rebatchInvalid('partial_rebatch_provenance_invalid');
@@ -1622,7 +1807,7 @@ export class IngestService {
             spans: Array.isArray(provenance.spans) ? provenance.spans as Array<Record<string, unknown>> : [],
             evidenceRefs: Array.isArray(provenance.evidenceRefs)
               ? provenance.evidenceRefs as Array<Record<string, unknown>> : [],
-            at: typeof provenance.at === 'number' ? provenance.at : this.now(),
+            at: typeof provenance.at === 'number' ? provenance.at : preservedOriginAt,
             identity: {
               hostId: typeof provenance.hostId === 'string' ? provenance.hostId : null,
               userId: null,
@@ -1632,6 +1817,9 @@ export class IngestService {
           });
           provenance.spans = finalized.spans;
           provenance.evidenceRefs = finalized.evidenceRefs;
+          if (isObject(provenance.extraction)) {
+            provenance.extraction = { ...provenance.extraction, batchId: newBatchId };
+          }
         } catch {
           return await rebatchInvalid('partial_rebatch_provenance_invalid');
         }
@@ -1644,16 +1832,18 @@ export class IngestService {
       }
       normalizedKept.push(copy);
     }
+    const actor = isObject(body.actor) ? body.actor as { type: string; agentId?: string; displayName?: string } : { type: 'agent' };
     let newBody: Record<string, unknown>;
     if (!isDetail && isWriteB1) {
-      const actor = isObject(body.actor) ? body.actor as { type: string; agentId?: string; displayName?: string } : { type: 'agent' };
-      newBody = buildWriteAttestationBody({ requestId: newRequestId, actor, items: normalizedKept, batchId: null });
+      newBody = buildWriteAttestationBody({
+        requestId: newRequestId, actor, items: normalizedKept, batchId: newBatchId,
+      });
     } else if (isDetail && isDetailB1) {
-      const actor = isObject(body.actor) ? body.actor as { type: string; agentId?: string; displayName?: string } : { type: 'agent' };
-      newBody = buildDetailAttestationBody({ requestId: newRequestId, actor, items: normalizedKept });
+      newBody = buildDetailAttestationBody({
+        requestId: newRequestId, actor, items: normalizedKept, batchId: newBatchId,
+      });
     } else {
-      newBody = { ...body, items: normalizedKept, requestId: newRequestId };
-      delete newBody.batchId;
+      newBody = { ...body, items: normalizedKept, requestId: newRequestId, batchId: newBatchId };
       delete newBody.provenanceDigest;
       delete newBody.evidenceDigest;
     }
@@ -1674,9 +1864,10 @@ export class IngestService {
     delete nextMeta.extractionBatchId;
     delete nextMeta.capabilityScope;
     delete nextMeta.replacementOf;
-    nextMeta.originCreatedAt = originCreatedAt ?? item.createdAt;
+    nextMeta.originCreatedAt = preservedOriginAt;
     nextMeta.originExplicit = false;
     nextMeta.rebatch = true;
+    nextMeta.batchId = newBatchId;
     if (domain) nextMeta.domain = domain;
     if (threadId) nextMeta.threadId = threadId;
     nextMeta.clientItemIds = normalizedKept
@@ -1684,24 +1875,20 @@ export class IngestService {
       .filter((value): value is string => typeof value === 'string' && value.length > 0);
     const nextEvidence: Record<string, unknown> = {};
     for (let index = 0; index < kept.length; index += 1) {
-      const raw = kept[index]!;
-      const oldKey = typeof raw.clientItemId === 'string' ? raw.clientItemId : null;
-      const value = oldKey && isObject(evidence[oldKey]) ? evidence[oldKey] : null;
+      const plan = evidencePlan[index]!;
       const newClientItemId = clientIdMap.get(index)!;
-      if (!value) {
+      if (!plan.value) {
         nextEvidence[newClientItemId] = { stagingChunkIds: [], messageIds: [] };
         continue;
       }
-      const filteredStaging = Array.isArray(value.stagingChunkIds)
-        ? value.stagingChunkIds.filter((id): id is string => typeof id === 'string' && !deleteStagingIds.has(id))
-        : [];
-      const nextValue: Record<string, unknown> = { ...value, stagingChunkIds: filteredStaging };
-      if (Array.isArray(value.b1Evidence)) {
-        nextValue.b1Evidence = value.b1Evidence.filter((entry) => {
-          if (!isObject(entry)) return true;
-          const sourceChunkId = entry.sourceChunkId;
-          return !(typeof sourceChunkId === 'string' && matchedSourceChunkIds.has(sourceChunkId));
-        });
+      const filteredMessages = plan.rawMessages.filter((id) => shouldKeepMessageId(id));
+      const nextValue: Record<string, unknown> = {
+        ...plan.value,
+        stagingChunkIds: plan.retainedStaging,
+        messageIds: filteredMessages,
+      };
+      if (Array.isArray(plan.value.b1Evidence)) {
+        nextValue.b1Evidence = plan.retainedB1;
       }
       nextEvidence[newClientItemId] = nextValue;
     }
@@ -1715,7 +1902,7 @@ export class IngestService {
     if (keptStagingIds.length > 0) nextMeta.stagingChunkIds = keptStagingIds;
     else delete nextMeta.stagingChunkIds;
     if (isObject(nextMeta.b1Extraction)) {
-      nextMeta.b1Extraction = { ...nextMeta.b1Extraction, batchId: null };
+      nextMeta.b1Extraction = { ...nextMeta.b1Extraction, batchId: newBatchId };
     }
     Object.assign(
       nextMeta,
@@ -1728,7 +1915,7 @@ export class IngestService {
       endpoint: item.endpoint,
       method: item.method,
       body: newBody,
-      createdAt: this.now(),
+      createdAt: item.createdAt,
       ...(typeof item.expiresAt === 'number' ? { expiresAt: item.expiresAt } : {}),
       meta: nextMeta as OutboxItem['meta'],
     });
@@ -2694,11 +2881,34 @@ export class IngestService {
       ...builtChunks.map((chunk) => (typeof (chunk as unknown as { at?: unknown }).at === 'number'
         ? (chunk as unknown as { at: number }).at : undefined)),
     ) ?? receivedAt;
+    const builtSourceChunkIds = [...new Set(
+      builtChunks.map((chunk) => this.sourceChunkIdOfChunk(chunk, agentId, threadId)),
+    )].sort();
+    const resolvedRequestId = idempotencyKey
+      ?? (typeof input.requestId === 'string' && input.requestId.length > 0 ? input.requestId : null)
+      ?? ledgerCtx?.requestId
+      ?? `op_${sha256Hex(canonicalJson({
+        v: 1,
+        agentId,
+        threadId,
+        domain: requestDomain ?? null,
+        sourceChunkIds: builtSourceChunkIds,
+      })).slice(0, 40)}`;
+    const requestExtraction = isObject(input.extraction) ? input.extraction : null;
+    const requestBatchId = typeof requestExtraction?.batchId === 'string' && requestExtraction.batchId.length > 0
+      ? requestExtraction.batchId : null;
+    const resolvedBatchId = requestBatchId
+      ?? ledgerCtx?.batchId
+      ?? `b_sidecar_${sha256Hex(canonicalJson([
+        agentId, threadId ?? '', originCreatedAt, builtSourceChunkIds,
+      ])).slice(0, 32)}`;
     const deletionOriginCtx: DeletionOriginContext = {
       ...(ledgerCtx ?? {}),
       ...(requestDomain ? { domain: requestDomain } : {}),
       createdAt: originCreatedAt,
       threadId,
+      batchId: resolvedBatchId,
+      requestId: resolvedRequestId,
       b1: true,
       explicit: false,
     };
@@ -2771,9 +2981,9 @@ export class IngestService {
     }
     return {
       agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
-      receivedAt, originCreatedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
-      explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
-      deletionChunksSkipped,
+      receivedAt, originCreatedAt, resolvedRequestId, resolvedBatchId, b1, b1GateOn, chunks, threadId,
+      b1ChunkList, routedHost, explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid,
+      hostCandidatesProvided, deletionChunksSkipped,
     };
     })().catch(async (error) => {
       if (ledgerCtx) await this.notePrewriteRejected(ledgerCtx, error);
@@ -2781,9 +2991,9 @@ export class IngestService {
     });
     const {
       agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
-      receivedAt, originCreatedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
-      explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
-      deletionChunksSkipped,
+      receivedAt, originCreatedAt, resolvedRequestId, resolvedBatchId, b1, b1GateOn, chunks, threadId,
+      b1ChunkList, routedHost, explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid,
+      hostCandidatesProvided, deletionChunksSkipped,
     } = validatedInit;
 
     this.ingested += 1;
@@ -2859,6 +3069,9 @@ export class IngestService {
         ...(requestDomain ? { domain: requestDomain } : {}),
         createdAt: receivedAt,
         receivedAt,
+        requestId: resolvedRequestId,
+        batchId: resolvedBatchId,
+        originCreatedAt,
         stagingChunkIds,
         messageIds: this.messageIdsOf(chunks),
         ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
@@ -3174,6 +3387,9 @@ export class IngestService {
       messageIds: this.messageIdsOf(chunks),
       stagingChunkIds,
       extractionId,
+      requestId: resolvedRequestId,
+      batchId: resolvedBatchId,
+      sourceChunkIdsByItem: this.sourceChunkIdsByClientItem(evidenceByClientItemId, chunks, agentId, threadId),
       extractor: resolvedExtractor,
       model,
       source: resolvedExtractor === 'host' ? 'host' : 'runtime',
@@ -3384,6 +3600,16 @@ export class IngestService {
           ? (chunk as unknown as { at: number }).at : undefined)),
         extractionOriginAt,
       );
+      const extractionRequestId = extraction.requestId
+        ?? ledgerCtx?.requestId
+        ?? `op_ext_${sha256Hex(extraction.id).slice(0, 40)}`;
+      const extractionMetaBatchId = isObject(extraction.extractionMeta)
+        && typeof extraction.extractionMeta.batchId === 'string'
+        && extraction.extractionMeta.batchId.length > 0 ? extraction.extractionMeta.batchId : null;
+      const extractionBatchId = extraction.batchId
+        ?? ledgerCtx?.batchId
+        ?? extractionMetaBatchId
+        ?? `b_ext_${sha256Hex(extraction.id).slice(0, 32)}`;
       const extractionOriginCtx: DeletionOriginContext = {
         ...(ledgerCtx ?? {
           ...(extraction.ledgerBatch ? { batchId: extraction.ledgerBatch.batchId, requestId: extraction.ledgerBatch.requestId } : {}),
@@ -3391,6 +3617,8 @@ export class IngestService {
         ...(extraction.domain ? { domain: extraction.domain } : {}),
         ...(extraction.threadId ? { threadId: extraction.threadId } : {}),
         createdAt: stagedTrustedAt,
+        batchId: extractionBatchId,
+        requestId: extractionRequestId,
         b1: true,
         explicit: false,
       };
@@ -3488,6 +3716,14 @@ export class IngestService {
         messageIds: extraction.messageIds,
         stagingChunkIds: keptStagingIds,
         extractionId: extraction.id,
+        requestId: extractionRequestId,
+        batchId: extractionBatchId,
+        sourceChunkIdsByItem: this.sourceChunkIdsByClientItem(
+          evidenceByClientItemId,
+          staged,
+          extraction.agentId,
+          b1GateOn ? extractionThreadId : extraction.threadId ?? this.deriveThreadId(extraction.agentId, staged),
+        ),
         extractor: 'host',
         model: 'host-provided',
         source: 'host',
@@ -3768,6 +4004,18 @@ export class IngestService {
             ? { b1Evidence: value.b1Evidence as B1EvidenceMeta[] } : {}),
         }]),
       );
+      const replayMetaOriginAt = typeof item.meta?.originCreatedAt === 'number'
+        && Number.isSafeInteger(item.meta.originCreatedAt) && item.meta.originCreatedAt >= 0
+        ? item.meta.originCreatedAt : undefined;
+      const replayBatchId = typeof item.meta?.batchId === 'string' && item.meta.batchId.length > 0
+        ? item.meta.batchId
+        : (typeof item.meta?.b1Extraction?.batchId === 'string' && item.meta.b1Extraction.batchId.length > 0
+          ? item.meta.b1Extraction.batchId
+          : (typeof item.meta?.ledgerBatchId === 'string' && item.meta.ledgerBatchId.length > 0
+            ? item.meta.ledgerBatchId : undefined));
+      const replayRequestId = item.requestId
+        ?? (typeof item.meta?.requestId === 'string' && item.meta.requestId.length > 0 ? item.meta.requestId : undefined);
+      const replayThreadId = threadId ?? this.deriveThreadId(agentId, chunks);
       const storedB1 = isObject(item.meta?.b1)
         ? {
           releaseGate: item.meta.b1.releaseGate === true,
@@ -3792,18 +4040,28 @@ export class IngestService {
       detailOutcome = await this.settleDetails({
         chunks,
         records,
-        threadId: threadId ?? this.deriveThreadId(agentId, chunks),
+        threadId: replayThreadId,
         context: {
           agentId,
           ...(typeof actor.displayName === 'string' ? { agentName: actor.displayName } : {}),
           threadId,
           messageIds: this.messageIdsOf(chunks),
           stagingChunkIds,
+          ...(replayRequestId ? { requestId: replayRequestId } : {}),
+          ...(replayBatchId ? { batchId: replayBatchId } : {}),
+          sourceChunkIdsByItem: this.sourceChunkIdsByClientItem(
+            evidenceByClientItemId, chunks, agentId, replayThreadId,
+          ),
           extractor: provenance.extractor === 'local' || provenance.extractor === 'host'
             || provenance.extractor === 'api' ? provenance.extractor : 'heuristic',
           model: typeof provenance.model === 'string' ? provenance.model : null,
           source: provenance.source === 'host' ? 'host' : 'runtime',
           evidenceByClientItemId,
+          ...(typeof item.meta?.domain === 'string' && item.meta.domain.length > 0 ? { domain: item.meta.domain } : {}),
+          ...(replayMetaOriginAt !== undefined ? {
+            originCreatedAt: replayMetaOriginAt,
+            receivedAt: replayMetaOriginAt,
+          } : {}),
           ...(storedB1 ? { b1: storedB1 } : {}),
           ...(storedExtraction ? { b1Extraction: storedExtraction } : {}),
         },
@@ -3863,9 +4121,18 @@ export class IngestService {
           meta: {
             kind: 'record',
             ...(item.meta?.domain ? { domain: item.meta.domain } : {}),
+            ...(item.meta?.threadId ? { threadId: item.meta.threadId } : {}),
+            ...(typeof item.meta?.originCreatedAt === 'number'
+              ? { originCreatedAt: item.meta.originCreatedAt } : {}),
+            originExplicit: false,
+            requestId: retryRequestId,
+            ...(item.meta?.batchId ? { batchId: item.meta.batchId } : {}),
+            ...(item.meta?.ledgerBatchId ? { ledgerBatchId: item.meta.ledgerBatchId } : {}),
+            ...(item.meta?.ledgerRequestId ? { ledgerRequestId: item.meta.ledgerRequestId } : {}),
             stagingChunkIds: [...stagingChunkIds],
             ...(item.meta?.extractionIds ? { extractionIds: [...item.meta.extractionIds] } : {}),
             ...(item.meta?.evidence ? { evidence: item.meta.evidence } : {}),
+            ...(item.meta?.clientItemIds ? { clientItemIds: [...item.meta.clientItemIds] } : {}),
             ...(item.meta?.b1 ? { b1: item.meta.b1 } : {}),
             ...(item.meta?.b1Extraction ? { b1Extraction: item.meta.b1Extraction } : {}),
             ...(capabilityScopeFor(this.client, 'write', retryRequestId, retryBody) ?? {}),
@@ -5042,6 +5309,7 @@ export class IngestService {
           const finalDetail = finalizeB1DetailProvenance({
             provenance: {
               ...provenanceBase,
+              at: chunk.at,
               evidenceVersion: 1,
               sourceChunkId: chunk.sourceChunkId,
               messageId: chunk.messageId ?? '',
@@ -5074,6 +5342,7 @@ export class IngestService {
           detailKind,
           ...(threadId ? { threadId } : {}),
           recordIds: [...recordIds],
+          sourceChunkIds: [this.sourceChunkIdOfChunk(chunk, context.agentId, threadId)],
           role: chunk.role,
           text: redacted.text,
           mime: chunk.mime,
@@ -5087,6 +5356,7 @@ export class IngestService {
           provenance: {
             ...provenanceBase,
             ...(b1Detail ? {
+              at: chunk.at,
               evidenceVersion: 1,
               sourceChunkId: chunk.sourceChunkId,
               messageId: chunk.messageId ?? '',
@@ -5102,7 +5372,14 @@ export class IngestService {
       }
     }
 
-    const keptDetailItems = this.filterDetailItemsForDeletion(items, context, warnings);
+    const keptDetailItems: CapabilityDetailWriteItem[] = [];
+    for (let offset = 0; offset < items.length; offset += MAX_DETAIL_ITEMS_PER_WRITE) {
+      const preSlice = items.slice(offset, offset + MAX_DETAIL_ITEMS_PER_WRITE);
+      const preSliceRequestId = this.detailRequestId(preSlice);
+      keptDetailItems.push(...this.filterDetailItemsForDeletion(
+        preSlice, context, warnings, preSliceRequestId,
+      ));
+    }
     items.splice(0, items.length, ...keptDetailItems);
     const outcome: DetailSettlementOutcome = {
       ids: [],
@@ -5137,7 +5414,10 @@ export class IngestService {
       try {
         this.lifecycle?.assertAccepting('ingest.detail.request');
         await touchLease?.();
-        const detailBody = detailRequestBody(requestId, actor, batch);
+        const detailBody = detailRequestBody(
+          requestId, actor, batch,
+          context.b1Extraction?.batchId ?? context.batchId ?? context.ledgerBatch?.batchId ?? null,
+        );
         const response = await this.client.detailWrite(
           detailBody,
           { idempotencyKey: requestId },
@@ -5237,6 +5517,9 @@ export class IngestService {
         const code = error instanceof CapabilityClientError ? error.code : 'internal';
         if (error instanceof CapabilityClientError
           && error.code === 'deleted_tombstone_prevents_resurrection') {
+          if (batchStagingIds.length > 0) {
+            await this.clearStagingForDeletionStrict(batchStagingIds);
+          }
           this.deletedTargetSkipped += Math.max(1, batch.length);
           appendWarnings(outcome.warnings, ['deleted_target_skipped']);
           this.emitDeletionExcluded('detail-race', Math.max(1, batch.length), 'skipped', '/detail');
@@ -5318,7 +5601,11 @@ export class IngestService {
     context: CandidateContext | null = null,
   ): Promise<void> {
     this.lifecycle?.assertAccepting('ingest.detail.outbox');
-    const body = detailRequestBody(requestId, actor, items);
+    const detailBatchId = context?.b1Extraction?.batchId
+      ?? context?.batchId
+      ?? context?.ledgerBatch?.batchId
+      ?? null;
+    const body = detailRequestBody(requestId, actor, items, detailBatchId);
     const id = `ob_${sha256Hex(`${requestId}\u0000detail`).slice(0, 40)}`;
     const detailDeadlines = items
       .map((item) => item.expiresAt)
@@ -5337,10 +5624,10 @@ export class IngestService {
           kind: 'detail',
           ...((items[0]?.domain ?? context?.domain) ? { domain: items[0]?.domain ?? context?.domain } : {}),
           ...(context?.threadId ? { threadId: context.threadId } : {}),
-          ...(context?.originCreatedAt !== undefined || context?.receivedAt !== undefined
-            ? { originCreatedAt: context.originCreatedAt ?? context.receivedAt } : {}),
+          originCreatedAt: this.earliestTrustedTime(context?.originCreatedAt, context?.receivedAt) ?? this.now(),
           originExplicit: false,
           requestId,
+          ...(context?.batchId ? { batchId: context.batchId } : {}),
           ...(items[0]?.clientItemId ? { clientItemId: items[0].clientItemId } : {}),
           ...(items.length > 0
             ? { clientItemIds: items.map((item) => item.clientItemId).filter((id): id is string => typeof id === 'string' && id.length > 0) }
@@ -5358,7 +5645,7 @@ export class IngestService {
           } : {}),
           ...(context?.b1Extraction ? {
             b1Extraction: {
-              batchId: context.b1Extraction.batchId ?? null,
+              batchId: context.b1Extraction.batchId ?? context.batchId ?? null,
               promptVersion: context.b1Extraction.promptVersion ?? null,
               schemaVersion: context.b1Extraction.schemaVersion,
               extractor: context.b1Extraction.extractor,
@@ -5434,6 +5721,7 @@ export class IngestService {
     }
     this.lifecycle?.assertAccepting('ingest.write');
     const b1FinalizeWarnings: string[] = [];
+    const itemBuiltAt = this.now();
     const b1Identity = context.b1?.releaseGate ? await this.resolveB1WriteIdentity() : null;
     const initialItems = candidates.map((candidate) => toWriteItem(candidate, {
       agentId: context.agentId,
@@ -5449,11 +5737,23 @@ export class IngestService {
       ...(b1Identity ? {
         b1Finalize: {
           identity: b1Identity,
-          at: this.now(),
+          at: itemBuiltAt,
           warnings: b1FinalizeWarnings,
         },
       } : {}),
     }));
+    for (const item of initialItems) {
+      const provenance = (item.provenance ?? {}) as unknown as Record<string, unknown>;
+      const isB1Item = provenance.evidenceVersion === 1;
+      if (isB1Item) {
+        provenance.at = itemBuiltAt;
+      } else {
+        const sourceIds = context.sourceChunkIdsByItem?.get(item.clientItemId) ?? [];
+        if (sourceIds.length > 0) {
+          (item as unknown as Record<string, unknown>).sourceChunkIds = [...sourceIds];
+        }
+      }
+    }
     const warnings: string[] = [...b1FinalizeWarnings];
     if (!context.b1?.releaseGate) {
       const supersedes = await this.resolveSupersedes(candidates, context, warnings);
@@ -5462,7 +5762,8 @@ export class IngestService {
         if (item && ids.length > 0) item.supersedes = ids;
       }
     }
-    const items = this.filterWriteItemsForDeletion(initialItems, context, warnings);
+    const prefilterRequestId = this.writeRequestId(context.agentId, initialItems);
+    const items = this.filterWriteItemsForDeletion(initialItems, context, warnings, prefilterRequestId);
     if (items.length === 0) {
       return {
         records: [], queued: false, failed: 0, permanentFailures: [],
@@ -5514,7 +5815,7 @@ export class IngestService {
       if (error instanceof CapabilityClientError
         && error.code === 'deleted_tombstone_prevents_resurrection') {
         if (context.stagingChunkIds.length > 0) {
-          await this.clearStagingForDeletionStrict(context.stagingChunkIds).catch(() => undefined);
+          await this.clearStagingForDeletionStrict(context.stagingChunkIds);
         }
         this.deletedTargetSkipped += Math.max(1, items.length);
         appendWarnings(warnings, ['deleted_target_skipped']);
@@ -5633,7 +5934,8 @@ export class IngestService {
   }
 
   private writeRequestId(agentId: string, items: CapabilityWriteItem[]): string {
-    const hash = sha256Hex(`${agentId}\u0000${canonicalJson(items)}`).slice(0, 40);
+    const stableItems = bodyHashInputOf({ items } as Record<string, unknown>).items;
+    const hash = sha256Hex(`${agentId}\u0000${canonicalJson(stableItems)}`).slice(0, 40);
     return `req_${hash}`;
   }
 
@@ -5643,17 +5945,25 @@ export class IngestService {
     items: CapabilityWriteItem[],
     context: CandidateContext,
   ): Record<string, unknown> {
-    if (!context.b1?.releaseGate) return { requestId, actor, items };
+    if (!context.b1?.releaseGate) {
+      return {
+        requestId,
+        actor,
+        items,
+        ...(context.batchId ? { batchId: context.batchId } : {}),
+      };
+    }
     return buildWriteAttestationBody({
       requestId,
       actor: actor as { type: string; agentId?: string; displayName?: string },
       items: items as unknown as Array<Record<string, unknown>>,
-      batchId: context.b1Extraction?.batchId ?? null,
+      batchId: context.b1Extraction?.batchId ?? context.batchId ?? null,
     });
   }
 
   private detailRequestId(items: CapabilityDetailWriteItem[]): string {
-    const hash = sha256Hex(canonicalJson(items)).slice(0, 40);
+    const stableItems = bodyHashInputOf({ items } as Record<string, unknown>).items;
+    const hash = sha256Hex(canonicalJson(stableItems)).slice(0, 40);
     return `req_det_${hash}`;
   }
 
@@ -5676,7 +5986,11 @@ export class IngestService {
     const itemDomain = typeof items[0]?.domain === 'string' && items[0].domain.length > 0
       ? items[0].domain
       : context.domain;
-    const originCreatedAt = context.originCreatedAt ?? context.receivedAt ?? this.now();
+    const originCreatedAt = this.earliestTrustedTime(context.originCreatedAt, context.receivedAt) ?? this.now();
+    const resolvedBatchId = context.batchId
+      ?? context.b1Extraction?.batchId
+      ?? context.ledgerBatch?.batchId
+      ?? null;
     await this.local.outbox.enqueue({
       id,
       requestId,
@@ -5691,6 +6005,7 @@ export class IngestService {
         originCreatedAt,
         originExplicit: false,
         requestId,
+        ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
         ...(typeof items[0]?.clientItemId === 'string' ? { clientItemId: items[0].clientItemId } : {}),
         stagingChunkIds: [...context.stagingChunkIds],
         ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
@@ -5712,10 +6027,9 @@ export class IngestService {
             active: context.b1.active === true,
           },
         } : {}),
-        ...(context.b1Extraction?.batchId ? { batchId: context.b1Extraction.batchId } : {}),
         ...(context.b1Extraction ? {
           b1Extraction: {
-            batchId: context.b1Extraction.batchId ?? null,
+            batchId: context.b1Extraction.batchId ?? resolvedBatchId ?? null,
             promptVersion: context.b1Extraction.promptVersion ?? null,
             schemaVersion: context.b1Extraction.schemaVersion,
             extractor: context.b1Extraction.extractor,
@@ -5859,6 +6173,9 @@ export class IngestService {
     ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
     createdAt?: number;
     receivedAt?: number;
+    requestId?: string;
+    batchId?: string;
+    originCreatedAt?: number;
   }): Promise<StoredExtraction> {
     // drain 后晚到的 ingest/finalize 流程不得再写 extraction cache。
     this.lifecycle?.assertAccepting('ingest.extraction.save');
@@ -5882,6 +6199,9 @@ export class IngestService {
       expiresAt: now + this.extractionTtlMs,
       createdAt: input.createdAt ?? now,
       receivedAt: input.receivedAt ?? input.createdAt ?? now,
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      ...(input.batchId ? { batchId: input.batchId } : {}),
+      ...(input.originCreatedAt !== undefined ? { originCreatedAt: input.originCreatedAt } : {}),
       agentId: input.agentId,
       ...(input.agentName ? { agentName: input.agentName } : {}),
       ...(input.threadId ? { threadId: input.threadId } : {}),
@@ -5998,13 +6318,20 @@ function detailRequestBody(
   requestId: string,
   actor: Record<string, unknown>,
   items: CapabilityDetailWriteItem[],
+  batchId?: string | null,
 ): Record<string, unknown> {
   const hasB1 = items.some((item) => isObject(item.provenance) && item.provenance.evidenceVersion === 1);
-  if (!hasB1) return { requestId, actor, op: 'write', items };
+  if (!hasB1) {
+    return {
+      requestId, actor, op: 'write', items,
+      ...(typeof batchId === 'string' && batchId.length > 0 ? { batchId } : {}),
+    };
+  }
   return buildDetailAttestationBody({
     requestId,
     actor: actor as { type: string; agentId?: string; displayName?: string },
     items: items as unknown as Array<Record<string, unknown>>,
+    batchId: typeof batchId === 'string' && batchId.length > 0 ? batchId : null,
   });
 }
 

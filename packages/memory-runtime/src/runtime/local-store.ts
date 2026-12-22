@@ -299,10 +299,18 @@ export class RuntimeLocalStore {
     const target = new Set(ids);
     return this.exclusive(async () => {
       await this.ensureStagingLoaded();
-      const before = this.staging.length;
-      this.staging = this.staging.filter((entry) => !target.has(entry.chunk.id));
+      const previous = this.staging;
+      const before = previous.length;
+      this.staging = previous.filter((entry) => !target.has(entry.chunk.id));
       const removed = before - this.staging.length;
-      if (removed > 0) await this.writeStagingAtomic();
+      if (removed > 0) {
+        try {
+          await this.writeStagingAtomic();
+        } catch (error) {
+          this.staging = previous;
+          throw error;
+        }
+      }
       return removed;
     });
   }

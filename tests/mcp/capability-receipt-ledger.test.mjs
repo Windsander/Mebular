@@ -865,4 +865,50 @@ describe('capability receipt and pin HTTP routes', () => {
     await Promise.resolve();
     expect(receiptPredicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(true);
   });
+
+
+  it('P2-C requestCreatedAt isolates bodyHash minimums and stays O(1) after incremental appends/rewrite', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir, { now: () => T0 });
+    await ledger.init();
+    await ledger.recordSeen({
+      requestId: 'req_hash_iso', clientItemIds: ['ci_a'], batchIds: ['b_a'], actor: 'user',
+      route: 'write', bodyHash: sha('body-a'), capabilityMode: 'legacy', now: T0,
+    });
+    await ledger.recordCommitted({
+      requestId: 'req_hash_iso', actor: 'user', route: 'write', bodyHash: sha('body-a'),
+      capabilityMode: 'legacy', now: T0 + 1,
+    });
+    await ledger._appendReceipt({
+      event: 'seen',
+      requestId: 'req_hash_iso',
+      clientItemIds: ['ci_b'],
+      batchIds: ['b_b'],
+      actor: 'user',
+      route: 'write',
+      bodyHash: sha('body-b'),
+      capabilityMode: 'legacy',
+      createdAt: T0 + 50,
+      seenAt: T0 + 50,
+      expiresAt: T0 + 50 + CAPABILITY_RECEIPT_LEDGER_RETENTION_MS,
+    });
+    expect(ledger.requestCreatedAt('req_hash_iso', sha('body-a'))).toBe(T0);
+    expect(ledger.requestCreatedAt('req_hash_iso', sha('body-b'))).toBe(T0 + 50);
+    expect(ledger.requestCreatedAt('req_hash_iso', sha('body-c'))).toBeNull();
+    expect(ledger.requestCreatedAt('req_hash_iso')).toBe(T0);
+    await ledger.recordSeen({
+      requestId: 'req_hash_iso_2', clientItemIds: ['ci_c'], batchIds: ['b_c'], actor: 'user',
+      route: 'write', bodyHash: sha('body-c'), capabilityMode: 'legacy', now: T0 + 60,
+    });
+    await ledger.recordCommitted({
+      requestId: 'req_hash_iso_2', actor: 'user', route: 'write', bodyHash: sha('body-c'),
+      capabilityMode: 'legacy', now: T0 + 61,
+    });
+    expect(ledger.requestCreatedAt('req_hash_iso_2', sha('body-c'))).toBe(T0 + 60);
+    expect(ledger.requestCreatedAt('req_hash_iso', sha('body-a'))).toBe(T0);
+    await ledger.ledger.rewrite({ records: ledger.ledger.records, meta: ledger._buildMeta() });
+    expect(ledger.requestCreatedAt('req_hash_iso', sha('body-b'))).toBe(T0 + 50);
+    expect(ledger.requestCreatedAt('req_hash_iso_2', sha('body-c'))).toBe(T0 + 60);
+  });
+
 });

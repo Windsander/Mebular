@@ -1218,5 +1218,36 @@ describe('deletion-origin-v1 third-round contract (P1-C/P1-D)', () => {
     expect(after.deletedAt).toEqual(expect.any(Number));
     expect(after.content.text).toBe(detail.text);
   });
+
+
+  it('r4 HTTP /deletions/query enforces scope filtering and rejects invalid scope before pagination', async () => {
+    const ledger = handler.getDeletionLedger();
+    const scopeThread = nextId('th_qscope');
+    await ledger.appendCommitted({
+      operationId: nextId('delop_qscope'),
+      tombstones: [
+        { targetType: 'record', targetId: nextId('rec_qscope'), scope: 'record', domain: 'agent:opencode', deletedAt: Date.now(), reason: 'record_deleted' },
+        { targetType: 'detail', targetId: nextId('det_qscope'), scope: 'detail', domain: 'agent:opencode', deletedAt: Date.now(), reason: 'detail_deleted' },
+        { targetType: 'record', targetId: nextId('rec_qscope_dom'), scope: 'domain', domain: `agent:qscope_${nextId('d')}`, deletedAt: Date.now(), reason: 'domain_delete' },
+        { targetType: 'record', targetId: nextId('rec_qscope_th'), scope: 'thread', domain: 'agent:opencode', threadId: scopeThread, deletedAt: Date.now(), reason: 'thread_delete' },
+      ],
+    });
+    const threadQ = await queryDeletions({ scope: 'thread', threadId: scopeThread });
+    expect(threadQ.status).toBe(200);
+    expect(threadQ.body.data.total).toBe(1);
+    expect(threadQ.body.data.committed).toHaveLength(1);
+    expect(threadQ.body.data.committed[0].scope).toBe('thread');
+    expect(threadQ.body.data.committed[0].threadId).toBe(scopeThread);
+    const detailQ = await queryDeletions({ scope: 'detail', limit: 1, offset: 0 });
+    expect(detailQ.status).toBe(200);
+    expect(detailQ.body.data.total).toBeGreaterThanOrEqual(1);
+    expect(detailQ.body.data.matches.every((entry) => entry.scope === 'detail')).toBe(true);
+    const recordQ = await queryDeletions({ scope: 'record' });
+    expect(recordQ.status).toBe(200);
+    expect(recordQ.body.data.matches.every((entry) => entry.scope === 'record')).toBe(true);
+    const invalid = await queryDeletions({ scope: 'bogus' });
+    expect(invalid.status).toBe(422);
+  });
+
 });
 

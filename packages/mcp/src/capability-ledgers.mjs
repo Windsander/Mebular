@@ -21,6 +21,15 @@ function isObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function earliestTrustedTime(...values) {
+  let earliest;
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      && (earliest === undefined || value < earliest)) earliest = value;
+  }
+  return earliest;
+}
+
 function canonicalizeLedgerValue(value) {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((entry) => canonicalizeLedgerValue(entry));
@@ -117,12 +126,18 @@ function collectItemOrigin(route, item, key, requestId, payload = null) {
   const provenance = isObject(item.provenance) ? item.provenance : {};
   const batchIds = [];
   if (typeof item.batchId === 'string' && item.batchId.length > 0) batchIds.push(item.batchId);
+  if (typeof payload?.batchId === 'string' && payload.batchId.length > 0) batchIds.push(payload.batchId);
   if (isObject(item.extraction) && typeof item.extraction.batchId === 'string') batchIds.push(item.extraction.batchId);
   if (typeof provenance.batchId === 'string' && provenance.batchId.length > 0) batchIds.push(provenance.batchId);
   if (isObject(provenance.extraction) && typeof provenance.extraction.batchId === 'string' && provenance.extraction.batchId.length > 0) {
     batchIds.push(provenance.extraction.batchId);
   }
   const sourceChunkIds = [];
+  if (Array.isArray(item.sourceChunkIds)) {
+    for (const value of item.sourceChunkIds) {
+      if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
+    }
+  }
   if (Array.isArray(provenance.sourceChunkIds)) {
     for (const value of provenance.sourceChunkIds) {
       if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
@@ -436,7 +451,7 @@ export async function resolveCapabilityRequestCreatedAt({
   }
   if (typeof getReceiptCreatedAt === 'function') {
     try {
-      const receiptAt = await getReceiptCreatedAt(key);
+      const receiptAt = await getReceiptCreatedAt(key, requestHash);
       if (typeof receiptAt === 'number' && Number.isSafeInteger(receiptAt) && receiptAt >= 0) return receiptAt;
     } catch {
       // Fall through to requestStartedAt fallback.
@@ -647,7 +662,7 @@ export function createCapabilityReceiptRuntime({
     enabled,
     ledger,
     getLedger() { return ledger; },
-    getReceiptCreatedAt(requestId) { return ledger?.requestCreatedAt?.(requestId) ?? null; },
+    getReceiptCreatedAt(requestId, bodyHash) { return ledger?.requestCreatedAt?.(requestId, bodyHash) ?? null; },
     status() { return ledger?.status() ?? null; },
     compact(options = {}) { return ledger?.compact(options); },
     async init() {
@@ -1262,6 +1277,14 @@ export function createCapabilityReceiptRuntime({
         for (const item of items) {
           const origin = collectItemOrigin(route, item, key, requestId, payload);
           if (!origin) continue;
+          const attestedB1 = requestAttestation?.attested === true;
+          const isB1Item = attestedB1 || isObject(payload?.extraction);
+          const provenanceRaw = isObject(item) && isObject(item.provenance) ? item.provenance : {};
+          const provenanceAt = attestedB1 && typeof provenanceRaw.at === 'number'
+            && Number.isSafeInteger(provenanceRaw.at) && provenanceRaw.at >= 0 ? provenanceRaw.at : undefined;
+          const itemCreatedAt = attestedB1
+            ? earliestTrustedTime(originCreatedAt, provenanceAt)
+            : originCreatedAt;
           const baseMatch = {
             ...(origin.clientItemId ? { clientItemId: origin.clientItemId } : {}),
             ...(origin.contentHash ? { contentHash: origin.contentHash } : {}),
@@ -1271,8 +1294,9 @@ export function createCapabilityReceiptRuntime({
             ...(origin.sourceChunkIds?.length ? { sourceChunkIds: origin.sourceChunkIds } : {}),
             ...(origin.domain ? { domain: origin.domain } : {}),
             ...(origin.threadId ? { threadId: origin.threadId } : {}),
-            createdAt: originCreatedAt,
-            b1: requestAttestation?.attested === true || isObject(payload?.extraction),
+            createdAt: itemCreatedAt,
+            b1: isB1Item,
+            explicit: isB1Item ? false : true,
           };
           if (route === 'detail:write') {
             const recordIds = Array.isArray(origin.recordIds) ? origin.recordIds : [];

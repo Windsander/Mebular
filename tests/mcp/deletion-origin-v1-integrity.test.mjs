@@ -65,7 +65,7 @@ async function syncDeletionMirror(sc) {
   await writeFile(target, text, { mode: 0o600 });
 }
 
-async function createSidecar(label, { diagnostics = true } = {}) {
+async function createSidecar(label, { diagnostics = true, b1 = true } = {}) {
   const root = join(home, `sidecar-${label}-${unique('root')}`);
   const local = new SidecarLocalLayer({ root });
   await local.init();
@@ -76,7 +76,7 @@ async function createSidecar(label, { diagnostics = true } = {}) {
     baseUrl: `${base}/internal/memory/v1`,
     token,
     dataDir: join(home, 'memory-runtime'),
-    provenanceAttestationSecretPath: join(home, 'memory-runtime', 'provenance-attestation-secret'),
+    ...(b1 ? { provenanceAttestationSecretPath: join(home, 'memory-runtime', 'provenance-attestation-secret') } : {}),
     retries: 0,
     retryDelayMs: 0,
   });
@@ -86,7 +86,9 @@ async function createSidecar(label, { diagnostics = true } = {}) {
     client,
     identity: { cloudId: 'cl_dov', profileId: 'default', hostId: 'h_dov' },
     policy: defaultSidecarPolicy(),
-    dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true, runtimeUnicodeVersion: '15.1.0' },
+    dependencies: b1
+      ? { b1ReleaseGate: true, runtimeUnicodeSupported: true, runtimeUnicodeVersion: '15.1.0' }
+      : {},
     ...(diag ? { diagnostics: diag } : {}),
   });
   await sidecar.init();
@@ -198,6 +200,7 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     const threadId = `th_write_${unique('t')}`;
     const sc = await createSidecar('p1a-write');
     const input = makeB1Input(threadId, 'p1a');
+    const oldBatchId = `b_old_${unique('write')}`;
     const spy = jest.spyOn(sc.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
       'capability_unavailable', 'injected offline before queued B1 write', { status: 503, retryable: true },
     ));
@@ -207,6 +210,7 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
       threadId,
       extractor: 'host',
       domain: 'agent:opencode',
+      extraction: { batchId: oldBatchId },
       chunks: input.chunks,
       candidates: input.candidates,
     });
@@ -225,6 +229,10 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     expect(originalBody.items[1].provenance.evidenceVersion).toBe(1);
     expect(typeof originalBody.provenanceDigest).toBe('string');
     expect(typeof originalBody.evidenceDigest).toBe('string');
+    expect(originalBody.batchId).toBe(oldBatchId);
+    expect(originalBody.items[1].provenance.extraction.batchId).toBe(oldBatchId);
+    expect(original.meta.batchId).toBe(oldBatchId);
+    expect(original.meta.b1Extraction.batchId).toBe(oldBatchId);
     const oldRequestId = original.requestId;
     expect((original.meta).originCreatedAt).toBe(input.meta[0].at);
     expect((original.meta).originExplicit).toBe(false);
@@ -278,7 +286,19 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     expect(keptItem.clientItemId).not.toBe(keptClientId);
     expect(keptItem.clientItemId).not.toBe(deletedClientId);
     expect(keptItem.provenance.evidenceVersion).toBe(1);
-    expect(keptItem.provenance.extraction.batchId).toBeNull();
+    const newBatchId = replacement.body.batchId;
+    expect(newBatchId).toMatch(/^b_rb_[0-9a-f]{32}$/);
+    expect(newBatchId).not.toBe(oldBatchId);
+    expect(keptItem.batchId).toBe(newBatchId);
+    expect(keptItem.provenance.extraction.batchId).toBe(newBatchId);
+    expect(replacement.meta.batchId).toBe(newBatchId);
+    expect(replacement.meta.b1Extraction.batchId).toBe(newBatchId);
+    expect(replacement.meta.ledgerBatchId).toBeUndefined();
+    expect(replacement.meta.ledgerRequestId).toBeUndefined();
+    expect(replacement.meta.extractionBatchId).toBeUndefined();
+    expect(replacement.createdAt).toBe(original.createdAt);
+    expect(keptItem.provenance.messageIds).not.toContain(input.meta[0].messageId);
+    expect(keptItem.provenance.messageIds).toContain(input.meta[1].messageId);
     expect(keptItem.provenanceDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(keptItem.evidenceDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(typeof replacementBody.provenanceDigest).toBe('string');
@@ -292,6 +312,7 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     expect((replacement.meta).clientItemId).toBeUndefined();
     expect(JSON.stringify(replacement)).not.toContain(deletedClientId);
     expect(JSON.stringify(replacement)).not.toContain(oldRequestId);
+    expect(JSON.stringify(replacement)).not.toContain(oldBatchId);
     expect(JSON.stringify(replacement)).not.toContain(input.meta[0].text);
     const stagingFile = await readFile(join(sc.root, 'staging', 'chunks.jsonl'), 'utf8').catch(() => '');
     expect(stagingFile).not.toContain(input.meta[0].text);
@@ -411,11 +432,14 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
       item.evidenceDigest = digests.evidenceDigest;
     }
     const oldRequestId = unique('req_det_outbox');
+    const oldDetailBatchId = `b_old_${unique('detail')}`;
     const body = buildDetailAttestationBody({
       requestId: oldRequestId,
       actor: { type: 'agent', agentId: 'opencode' },
       items: [itemA, itemB],
+      batchId: oldDetailBatchId,
     });
+    expect(body.batchId).toBe(oldDetailBatchId);
     const stagingA = `rc_${sha(`${oldRequestId}:a`).slice(0, 24)}`;
     const stagingB = `rc_${sha(`${oldRequestId}:b`).slice(0, 24)}`;
     const storeStaging = async (id, meta) => {
@@ -439,6 +463,7 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     };
     await storeStaging(stagingA, input.meta[0]);
     await storeStaging(stagingB, input.meta[1]);
+    const originalDetailExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
     await sc.local.outbox.enqueue({
       id: `ob_${sha(oldRequestId).slice(0, 40)}`,
       requestId: oldRequestId,
@@ -446,7 +471,7 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
       method: 'POST',
       body,
       createdAt: input.meta[0].at,
-      expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      expiresAt: originalDetailExpiresAt,
       meta: {
         kind: 'detail',
         domain: 'agent:opencode',
@@ -454,6 +479,8 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
         originCreatedAt: input.meta[0].at,
         originExplicit: false,
         requestId: oldRequestId,
+        batchId: oldDetailBatchId,
+        b1Extraction: { batchId: oldDetailBatchId },
         clientItemId: itemA.clientItemId,
         clientItemIds: [itemA.clientItemId, itemB.clientItemId],
         stagingChunkIds: [stagingA, stagingB],
@@ -508,17 +535,31 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     expect(await sc.local.outbox.list()).toHaveLength(1);
     expect(replacement.requestId).not.toBe(oldRequestId);
     expect(replacement.body.op).toBe('write');
+    const newDetailBatchId = replacement.body.batchId;
+    expect(newDetailBatchId).toMatch(/^b_rb_[0-9a-f]{32}$/);
+    expect(newDetailBatchId).not.toBe(oldDetailBatchId);
+    expect(replacement.meta.batchId).toBe(newDetailBatchId);
+    expect(replacement.meta.b1Extraction.batchId).toBe(newDetailBatchId);
+    expect(replacement.createdAt).toBe(input.meta[0].at);
+    expect(replacement.expiresAt).toBe(originalDetailExpiresAt);
+    expect(replacement.meta.originCreatedAt).toBe(input.meta[0].at);
+    expect(replacement.meta.originExplicit).toBe(false);
     expect(replacement.body.items).toHaveLength(1);
-    expect(replacement.body.items[0].clientItemId).not.toBe(itemB.clientItemId);
-    expect(replacement.body.items[0].provenance.evidenceVersion).toBe(1);
-    expect(replacement.body.items[0].provenanceDigest).toMatch(/^[0-9a-f]{64}$/);
+    const keptDetail = replacement.body.items[0];
+    expect(keptDetail.clientItemId).not.toBe(itemB.clientItemId);
+    expect(keptDetail.provenance.evidenceVersion).toBe(1);
+    expect(keptDetail.provenanceDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(replacement.body.items[0].evidenceDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(typeof replacement.body.provenanceDigest).toBe('string');
     expect(typeof replacement.body.evidenceDigest).toBe('string');
     expect(JSON.stringify(replacement)).not.toContain(itemA.clientItemId);
     expect(JSON.stringify(replacement)).not.toContain(oldRequestId);
+    expect(JSON.stringify(replacement)).not.toContain(oldDetailBatchId);
     expect(JSON.stringify(replacement)).not.toContain(input.meta[0].text);
     expect(JSON.stringify(replacement)).toContain(input.meta[1].text);
+    const keptEvidence = replacement.meta.evidence[keptDetail.clientItemId];
+    expect(keptEvidence.messageIds).not.toContain(input.meta[0].messageId);
+    expect(keptEvidence.messageIds).toContain(input.meta[1].messageId);
     const stagingFile = await readFile(join(sc.root, 'staging', 'chunks.jsonl'), 'utf8').catch(() => '');
     expect(stagingFile).not.toContain(input.meta[0].text);
 
@@ -884,4 +925,471 @@ describe('deletion-origin-v1 real capability + sidecar HTTP chain (P1-A/P1-B)', 
     const objDiag = await findDiagnosticText(scObj.diagDir, 'deletion_target_excluded');
     expect(objDiag).toContain('outbox-internal-object');
   });
+
+
+  it('P2-B staging cleanup faults fail closed with retry/503, rollback local staging, and preserve active outbox until cleanup succeeds', async () => {
+    const threadId = `th_fault_${unique('t')}`;
+    const sc = await createSidecar('fault');
+    const input = makeB1Input(threadId, 'fault');
+
+    // local-store rollback on writeStagingAtomic failure
+    const rollbackId = `rc_${sha('rollback-body').slice(0, 24)}`;
+    await sc.local.putStagingChunk('cl_dov', {
+      schema: 1, id: rollbackId, threadId, agentId: 'opencode', hostId: 'h_dov', role: 'user',
+      text: 'rollback-body', mime: 'text/plain', at: Date.now(), chunkIndex: 0, messageId: 'm_rollback',
+      contentHash: sha('rollback-body'), redaction: { applied: false, rules: [] },
+      expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+    });
+    const originalWriteAtomic = sc.local.store.writeStagingAtomic.bind(sc.local.store);
+    let failAtomic = true;
+    sc.local.store.writeStagingAtomic = async () => {
+      if (failAtomic) {
+        failAtomic = false;
+        throw new Error('injected_write_staging_io');
+      }
+      return originalWriteAtomic();
+    };
+    await expect(sc.local.store.deleteStagingChunks([rollbackId])).rejects.toThrow('injected_write_staging_io');
+    expect(await sc.local.store.getStagingChunk(rollbackId)).toBeTruthy();
+    await sc.local.store.deleteStagingChunks([rollbackId]);
+    expect(await sc.local.store.getStagingChunk(rollbackId)).toBeNull();
+    sc.local.store.writeStagingAtomic = originalWriteAtomic;
+
+    // write 409 race: cleanup failure must throw 503 retryable, keep staging, not complete extraction.
+    const writeRaceSpy = jest.spyOn(sc.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'deleted_tombstone_prevents_resurrection', 'injected write race', { status: 409, retryable: false },
+    ));
+    const originalClear = sc.local.clearStaging.bind(sc.local);
+    let failClearOnce = true;
+    sc.local.clearStaging = async (ids) => {
+      if (failClearOnce) {
+        failClearOnce = false;
+        throw new Error('injected_clear_staging');
+      }
+      return originalClear(ids);
+    };
+    const writeReqId = unique('req_fault_write');
+    await expect(sc.sidecar.ingest({
+      requestId: writeReqId, agentId: 'opencode', threadId, extractor: 'host', domain: 'agent:opencode',
+      chunks: input.chunks, candidates: input.candidates,
+    })).rejects.toMatchObject({ code: 'staging_cleanup_failed', status: 503, retryable: true });
+    writeRaceSpy.mockRestore();
+    expect((await sc.local.store.listStagingChunks({ includeExpired: true })).length).toBeGreaterThan(0);
+    expect(await sc.sidecar.getExtraction(`batch_${writeReqId}`)).toBeNull();
+    const retryWriteSpy = jest.spyOn(sc.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'deleted_tombstone_prevents_resurrection', 'injected write race retry', { status: 409, retryable: false },
+    ));
+    const retried = await sc.sidecar.ingest({
+      requestId: unique('req_fault_write_retry'), agentId: 'opencode', threadId, extractor: 'host',
+      domain: 'agent:opencode', chunks: input.chunks, candidates: input.candidates,
+    });
+    retryWriteSpy.mockRestore();
+    expect(retried.warnings).toContain('deleted_target_skipped');
+    expect(await sc.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+
+    // internal-object preflight skip cleanup failure must reject and keep outbox/staging.
+    const rec = await capPost('/write', {
+      actor: { type: 'user' },
+      items: [{
+        clientItemId: unique('ci_fault_obj'), domain: 'user', kind: 'fact',
+        content: { subject: 'user', predicate: 'note', object: unique('fault-obj') },
+      }],
+    }, { key: unique('req_fault_obj'), headers: { 'x-mebular-idempotency-scope': '2' } });
+    expect(rec.status).toBe(200);
+    const recId = rec.body.data.results[0].id;
+    const del = await capPost('/delete', { actor: { type: 'user' }, ids: [recId] }, { key: unique('req_fault_obj_del'), headers: { 'x-mebular-idempotency-scope': '2' } });
+    expect(del.status).toBe(200);
+    await syncDeletionMirror(sc);
+    const objStagingId = `rc_${sha('fault-obj-stage').slice(0, 24)}`;
+    await sc.local.putStagingChunk('cl_dov', {
+      schema: 1, id: objStagingId, threadId: 'th_obj_fault', agentId: 'opencode', hostId: 'h_dov',
+      role: 'user', text: 'fault compact staging body', mime: 'text/plain', at: Date.now() - 5,
+      chunkIndex: 0, messageId: 'm_fault_obj', contentHash: sha('fault compact staging body'),
+      redaction: { applied: false, rules: [] }, expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+    });
+    const objReqId = unique('req_fault_obj_outbox');
+    const objOutboxId = `ob_${sha(objReqId).slice(0, 40)}`;
+    await sc.local.outbox.enqueue({
+      id: objOutboxId, requestId: objReqId, endpoint: '/internal-object', method: 'POST',
+      body: { actor: { type: 'user' }, op: 'upsert', kind: 'compact', domain: 'user', sourceIds: [recId], summary: 'x' },
+      createdAt: Date.now(), expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      meta: {
+        kind: 'internal-object', domain: 'user', originCreatedAt: Date.now() - 10,
+        originExplicit: true, stagingChunkIds: [objStagingId],
+      },
+    });
+    failClearOnce = true;
+    const objItem = (await sc.local.outbox.list()).find((entry) => entry.id === objOutboxId);
+    await expect(sc.sidecar.prepareOutboxReplayForDeletion(objItem))
+      .rejects.toMatchObject({ code: 'staging_cleanup_failed', status: 503, retryable: true });
+    expect(await sc.local.outbox.get(objOutboxId)).toBeTruthy();
+    expect(await sc.local.store.getStagingChunk(objStagingId)).toBeTruthy();
+    expect(await sc.sidecar.prepareOutboxReplayForDeletion(objItem)).toMatchObject({ action: 'settled' });
+    expect(await sc.local.store.getStagingChunk(objStagingId)).toBeNull();
+    await sc.local.outbox.remove(objOutboxId).catch(() => undefined);
+
+    // detail 409 race: cleanup failure must throw 503 and keep staging body.
+    const detailThread = `th_fault_detail_${unique('t')}`;
+    const scD = await createSidecar('fault-detail');
+    const inputD = makeB1Input(detailThread, 'faultdet');
+    const detailSpy = jest.spyOn(scD.client, 'detailWrite').mockRejectedValueOnce(new CapabilityClientError(
+      'deleted_tombstone_prevents_resurrection', 'injected detail race', { status: 409, retryable: false },
+    ));
+    const origClearD = scD.local.clearStaging.bind(scD.local);
+    let failClearD = true;
+    scD.local.clearStaging = async (ids) => {
+      if (failClearD) {
+        failClearD = false;
+        throw new Error('injected_detail_clear');
+      }
+      return origClearD(ids);
+    };
+    await expect(scD.sidecar.ingest({
+      requestId: unique('req_fault_detail'), agentId: 'opencode', threadId: detailThread,
+      extractor: 'host', domain: 'agent:opencode',
+      chunks: [inputD.chunks[0]], candidates: [inputD.candidates[0]],
+    })).rejects.toMatchObject({ code: 'staging_cleanup_failed', status: 503, retryable: true });
+    detailSpy.mockRestore();
+    expect(await scD.local.store.getStagingChunk((await scD.local.store.listStagingChunks({ includeExpired: true }))[0]?.id ?? '')).toBeTruthy();
+    const detailRetrySpy = jest.spyOn(scD.client, 'detailWrite').mockRejectedValueOnce(new CapabilityClientError(
+      'deleted_tombstone_prevents_resurrection', 'injected detail race retry', { status: 409, retryable: false },
+    ));
+    const detailRetry = await scD.sidecar.ingest({
+      requestId: unique('req_fault_detail_retry'), agentId: 'opencode', threadId: detailThread,
+      extractor: 'host', domain: 'agent:opencode',
+      chunks: [inputD.chunks[0]], candidates: [inputD.candidates[0]],
+    });
+    detailRetrySpy.mockRestore();
+    expect(detailRetry.warnings).toContain('deleted_target_skipped');
+    expect(await scD.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+
+    // outbox 409 race: onDeletionRace failure retries and retains active outbox; missing callback same.
+    const raceThread = `th_fault_outbox_${unique('t')}`;
+    const scRace = await createSidecar('fault-outbox-race');
+    const inputRace = makeB1Input(raceThread, 'faultrace');
+    const offSpy = jest.spyOn(scRace.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'capability_unavailable', 'offline', { status: 503, retryable: true },
+    ));
+    const q = await scRace.sidecar.ingest({
+      requestId: unique('req_fault_outbox'), agentId: 'opencode', threadId: raceThread,
+      extractor: 'host', domain: 'agent:opencode', chunks: inputRace.chunks, candidates: inputRace.candidates,
+    });
+    offSpy.mockRestore();
+    expect(q.status).toBe(202);
+    const queued = (await scRace.local.outbox.list())[0];
+    const raceClientIds = queued.body.items.map((item) => item.clientItemId);
+    let clockNow = Date.now();
+    let raced = false;
+    const origClearRace = scRace.local.clearStaging.bind(scRace.local);
+    let failClearRace = true;
+    scRace.local.clearStaging = async (ids) => {
+      if (failClearRace) {
+        failClearRace = false;
+        throw new Error('injected_race_clear');
+      }
+      return origClearRace(ids);
+    };
+    const makeRaceReplayer = ({ withCallback = true, includeBefore = true } = {}) => new OutboxReplayer({
+      outbox: scRace.local.outbox,
+      client: scRace.client,
+      now: () => clockNow,
+      onSettled: (item, data) => scRace.sidecar.applyReplayedOutbox(item, data),
+      onBeforeReplay: async (item) => {
+        const decision = await scRace.sidecar.prepareOutboxReplayForDeletion(item);
+        if (includeBefore && !raced && decision.action === 'allow') {
+          raced = true;
+          for (const clientItemId of raceClientIds) {
+            const online = await capPost('/write', {
+              actor: { type: 'user' }, threadId: raceThread,
+              items: [{
+                clientItemId, domain: 'user', kind: 'fact',
+                content: { subject: 'user', predicate: 'note', object: unique('race-fault-placeholder') },
+              }],
+            }, { key: unique('req_race_fault_online'), headers: { 'x-mebular-idempotency-scope': '2' } });
+            expect(online.status).toBe(200);
+            const del = await capPost('/delete', {
+              actor: { type: 'user' }, ids: [online.body.data.results[0].id],
+            }, { key: unique('req_race_fault_del'), headers: { 'x-mebular-idempotency-scope': '2' } });
+            expect(del.status).toBe(200);
+          }
+        }
+        return decision;
+      },
+      ...(withCallback ? { onDeletionRace: (item) => scRace.sidecar.handleDeletionRaceSkip(item) } : {}),
+      onComplete: (item, outcome) => scRace.sidecar.finalizeReplayedOutbox(item, outcome),
+    });
+    // First attempt (callback present but clearStaging fails) -> retry, outbox retained.
+    const faultReplayer = makeRaceReplayer({ withCallback: true, includeBefore: true });
+    const first = await faultReplayer.replayOnce();
+    expect(first).toMatchObject({ settled: 0, dead: 0, retried: 1, remaining: 1 });
+    expect(first.errors[0].code).toBe('staging_cleanup_failed');
+    expect(first.errors[0].status).toBe(503);
+    expect(await scRace.local.outbox.get(queued.id)).toBeTruthy();
+    expect((await scRace.local.store.listStagingChunks({ includeExpired: true })).length).toBeGreaterThan(0);
+    // Missing callback also retries and retains active outbox (no cleanup side effect).
+    clockNow += 120_000;
+    const missingReplayer = makeRaceReplayer({ withCallback: false, includeBefore: false });
+    const second = await missingReplayer.replayOnce();
+    expect(second).toMatchObject({ settled: 0, dead: 0, retried: 1, remaining: 1 });
+    expect(second.errors[0].code).toBe('staging_cleanup_failed');
+    expect(await scRace.local.outbox.get(queued.id)).toBeTruthy();
+    // Restored cleanup callback settles and removes staging body residue.
+    clockNow += 120_000;
+    const recoveredReplayer = makeRaceReplayer({ withCallback: true, includeBefore: false });
+    const third = await recoveredReplayer.replayOnce();
+    // Preflight may settle directly (count=0) or replay 409-settled (count=0): either way active item removed.
+    expect(third).toMatchObject({ dead: 0, retried: 0, remaining: 0 });
+    expect(await scRace.local.outbox.list()).toHaveLength(0);
+    expect(await scRace.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+  });
+
+
+
+  it('r4 fresh proof: post-delete new-source B1 ingest yields record+detail; fresh legacy ingest and offline outbox replay succeed; old source stays blocked', async () => {
+    const { copyFile } = await import('node:fs/promises');
+    const scB1 = await createSidecar('fresh-b1');
+    const b1Thread = `th_fresh_b1_${unique('t')}`;
+    const oldInput = makeB1Input(b1Thread, 'oldfresh');
+    const oldIngest = await scB1.sidecar.ingest({
+      requestId: unique('req_oldfresh'), agentId: 'opencode', threadId: b1Thread,
+      extractor: 'host',
+      extraction: { batchId: `b_old_fresh_${unique('x')}` },
+      chunks: oldInput.chunks, candidates: oldInput.candidates,
+    });
+    expect(oldIngest.status).toBe(200);
+    expect(oldIngest.data.records.length).toBeGreaterThan(0);
+    const oldRecordId = oldIngest.data.records[0].id;
+    const threadDel = await capPost('/delete', {
+      actor: { type: 'user' }, ids: [oldRecordId], scope: 'thread', threadId: b1Thread,
+    }, { key: unique('req_thread_del_fresh'), headers: { 'x-mebular-idempotency-scope': '2' } });
+    expect(threadDel.status).toBe(200);
+    await syncDeletionMirror(scB1);
+    const recordDomain = oldIngest.data.records[0].domain;
+    const q = await capPost('/deletions/query', { threadId: b1Thread, domain: recordDomain }, { key: unique('req_q_fresh') });
+    expect(q.status).toBe(200);
+    expect(q.body.data.committed.some((entry) => entry.scope === 'thread' && entry.threadId === b1Thread)).toBe(true);
+
+    // Reusing the deleted old sourceChunkId under old timestamp is blocked (primary/scope).
+    const oldReplay = await scB1.sidecar.ingest({
+      requestId: unique('req_old_replay'), agentId: 'opencode', threadId: b1Thread,
+      extractor: 'host',
+      chunks: oldInput.chunks, candidates: oldInput.candidates,
+    });
+    expect(oldReplay.status).toBe(200);
+    expect(oldReplay.data.records).toHaveLength(0);
+    expect(oldReplay.data.warnings).toContain('deleted_target_skipped');
+
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    // New source IDs but stale trusted chunk time (< deletedAt) must stay blocked even under a newer receivedAt.
+    const staleNewInput = makeB1Input(b1Thread, `stalenew_${unique('sn')}`);
+    for (const chunk of staleNewInput.chunks) chunk.at = Date.now() - 10_000;
+    const staleNew = await scB1.sidecar.ingest({
+      requestId: unique('req_stale_new'), agentId: 'opencode', threadId: b1Thread,
+      extractor: 'host',
+      extraction: { batchId: `b_stale_${unique('bs')}` },
+      chunks: staleNewInput.chunks, candidates: staleNewInput.candidates,
+    });
+    expect(staleNew.status).toBe(200);
+    expect(staleNew.data.records).toHaveLength(0);
+    expect(staleNew.data.warnings).toContain('deleted_target_skipped');
+    for (const staleChunk of oldInput.chunks) staleChunk.at = Date.now() - 500;
+    const freshInput = makeB1Input(b1Thread, `fresh_${unique('f')}`);
+    for (const chunk of freshInput.chunks) chunk.at = Date.now() + 1_000;
+    const freshIngest = await scB1.sidecar.ingest({
+      requestId: unique('req_fresh_b1'), agentId: 'opencode', threadId: b1Thread,
+      extractor: 'host',
+      extraction: { batchId: `b_fresh_${unique('b')}` },
+      chunks: freshInput.chunks, candidates: freshInput.candidates,
+    });
+    expect(freshIngest.status).toBe(200);
+    expect(freshIngest.data.warnings).not.toContain('deleted_target_skipped');
+    expect(freshIngest.data.records.length).toBeGreaterThan(0);
+    expect(freshIngest.data.detailIds.length).toBeGreaterThan(0);
+
+    // Fresh legacy sidecar ingest under the same thread tombstone (no B1 gate).
+    const scLegacy = await createSidecar('fresh-legacy', { b1: false });
+    await copyFile(join(home, 'memory-runtime', 'deletion-ledger.jsonl'), join(scLegacy.root, 'deletion-ledger.jsonl'));
+    const legacyThread = `th_fresh_legacy_${unique('t')}`;
+    const legacySeedInput = makeB1Input(legacyThread, 'legacyseed');
+    const seed2 = await scB1.sidecar.ingest({
+      requestId: unique('req_seed_legacy2'), agentId: 'opencode', threadId: legacyThread,
+      extractor: 'host',
+      extraction: { batchId: `b_seed2_${unique('b')}` },
+      chunks: legacySeedInput.chunks, candidates: legacySeedInput.candidates,
+    });
+    expect(seed2.status).toBe(200);
+    const delLegacy = await capPost('/delete', {
+      actor: { type: 'user' }, ids: [seed2.data.records[0].id], scope: 'thread', threadId: legacyThread,
+    }, { key: unique('req_del_legacy'), headers: { 'x-mebular-idempotency-scope': '2' } });
+    expect(delLegacy.status).toBe(200);
+    await copyFile(join(home, 'memory-runtime', 'deletion-ledger.jsonl'), join(scLegacy.root, 'deletion-ledger.jsonl'));
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    const legacyChunkText = `Legacy fresh fact ${unique('lf')}`;
+    const legacySourceId = computeB1SourceChunkId({
+      agentId: 'opencode', threadId: legacyThread, messageId: 'm_legacy_fresh', role: 'user',
+      chunkIndex: 0, contentHash: sha(legacyChunkText),
+    });
+    const legacyIngest = await scLegacy.sidecar.ingest({
+      requestId: unique('req_legacy_fresh'), agentId: 'opencode', threadId: legacyThread,
+      extractor: 'host',
+      chunks: [{
+        role: 'user', text: legacyChunkText, messageId: 'm_legacy_fresh', chunkIndex: 0,
+        sourceChunkId: legacySourceId, at: Date.now() + 1_000,
+      }],
+      candidates: [{
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: 'LegacyFresh' },
+      }],
+    });
+    expect(legacyIngest.status).toBe(200);
+    expect(legacyIngest.data.records.length).toBeGreaterThan(0);
+    expect(legacyIngest.data.warnings).not.toContain('deleted_target_skipped');
+
+    // Fresh offline legacy outbox replay: meta.O>T + B/R/S must pass scope proof and commit records>0.
+    const outboxThread = `th_fresh_outbox_${unique('t')}`;
+    const outboxSeedInput = makeB1Input(outboxThread, 'outboxseed');
+    const outboxSeed = await scB1.sidecar.ingest({
+      requestId: unique('req_outbox_seed'), agentId: 'opencode', threadId: outboxThread,
+      extractor: 'host',
+      extraction: { batchId: `b_outbox_seed_${unique('b')}` },
+      chunks: outboxSeedInput.chunks, candidates: outboxSeedInput.candidates,
+    });
+    expect(outboxSeed.status).toBe(200);
+    const outboxDel = await capPost('/delete', {
+      actor: { type: 'user' }, ids: [outboxSeed.data.records[0].id], scope: 'thread', threadId: outboxThread,
+    }, { key: unique('req_outbox_del'), headers: { 'x-mebular-idempotency-scope': '2' } });
+    expect(outboxDel.status).toBe(200);
+    const outboxQ = await capPost('/deletions/query', { threadId: outboxThread }, { key: unique('req_outbox_q') });
+    const outboxDeletedAt = Math.max(...outboxQ.body.data.committed.map((entry) => entry.deletedAt ?? 0));
+    const scOutbox = await createSidecar('fresh-outbox', { b1: false });
+    await copyFile(join(home, 'memory-runtime', 'deletion-ledger.jsonl'), join(scOutbox.root, 'deletion-ledger.jsonl'));
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    const outboxText = `Legacy outbox fresh fact ${unique('lo')}`;
+    const outboxSourceId = computeB1SourceChunkId({
+      agentId: 'opencode', threadId: outboxThread, messageId: 'm_outbox_fresh', role: 'user',
+      chunkIndex: 0, contentHash: sha(outboxText),
+    });
+    const offSpy = jest.spyOn(scOutbox.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'capability_unavailable', 'offline legacy outbox', { status: 503, retryable: true },
+    ));
+    const queued = await scOutbox.sidecar.ingest({
+      requestId: unique('req_outbox_legacy'), agentId: 'opencode', threadId: outboxThread,
+      extractor: 'host',
+      chunks: [{
+        role: 'user', text: outboxText, messageId: 'm_outbox_fresh', chunkIndex: 0,
+        sourceChunkId: outboxSourceId, at: Date.now() + 1_000,
+      }],
+      candidates: [{
+        kind: 'preference',
+        content: { entity: 'user', preferenceType: 'editor', value: 'OutboxFresh' },
+      }],
+    });
+    offSpy.mockRestore();
+    expect(queued.status).toBe(202);
+    expect(queued.data.queued).toBe(true);
+    const outboxItem = (await scOutbox.local.outbox.list())[0];
+    expect(outboxItem.meta.originCreatedAt).toBeGreaterThan(outboxDeletedAt);
+    expect(outboxItem.meta.batchId).toBeTruthy();
+    expect(outboxItem.body.batchId).toBeTruthy();
+    expect(outboxItem.body.items[0].sourceChunkIds).toEqual([outboxSourceId]);
+    const replayer = new OutboxReplayer({
+      outbox: scOutbox.local.outbox,
+      client: scOutbox.client,
+      onSettled: (item, data) => scOutbox.sidecar.applyReplayedOutbox(item, data),
+      onBeforeReplay: (item) => scOutbox.sidecar.prepareOutboxReplayForDeletion(item),
+      onDeletionRace: (item) => scOutbox.sidecar.handleDeletionRaceSkip(item),
+      onComplete: (item, outcome) => scOutbox.sidecar.finalizeReplayedOutbox(item, outcome),
+    });
+    const replaySummary = await replayer.replayOnce();
+    expect(replaySummary.dead).toBe(0);
+    expect(replaySummary.remaining).toBe(0);
+    expect(replaySummary.retried).toBe(0);
+    expect(await scOutbox.local.outbox.list()).toHaveLength(0);
+    const nodes = await app.storage.listNodes();
+    expect(nodes.some((node) => typeof node.deletedAt !== 'number'
+      && JSON.stringify(node.content ?? {}).includes('OutboxFresh'))).toBe(true);
+    expect(nodes.some((node) => typeof node.deletedAt !== 'number'
+      && JSON.stringify(node.content ?? {}).includes('LegacyFresh'))).toBe(true);
+  });
+
+
+
+  it('r4 sidecar filter uses deterministic outgoing requestId fallback for write-item origin proof', async () => {
+    const { DeletionLedger } = await import('../../packages/mcp/src/deletion-ledger.mjs');
+    const threadId = `th_filter_fallback_${unique('t')}`;
+    const sc = await createSidecar('filter-fallback');
+    const input = makeB1Input(threadId, 'filterfb');
+    const offlineSpy = jest.spyOn(sc.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'capability_unavailable', 'offline capture requestId', { status: 503, retryable: true },
+    ));
+    const first = await sc.sidecar.ingest({
+      requestId: unique('req_filter_first'), agentId: 'opencode', threadId,
+      extractor: 'host', chunks: input.chunks, candidates: input.candidates,
+    });
+    offlineSpy.mockRestore();
+    expect(first.status).toBe(202);
+    const queued = (await sc.local.outbox.list())[0];
+    const outgoingRequestId = queued.requestId;
+    expect(outgoingRequestId).toMatch(/^req_/);
+    await sc.local.outbox.remove(queued.id).catch(() => undefined);
+    // Mirror-only requestId tombstone: capability itself has no record tombstone, so
+    // only sidecar's fallbackRequestId origin proof can filter the write items.
+    const ledger = new DeletionLedger({ dataDir: sc.root, now: () => Date.now() });
+    await ledger.init();
+    await ledger.appendCommitted({
+      operationId: unique('delop_filter_fb'),
+      tombstones: [{
+        targetType: 'record', recordId: unique('rec_filter_fb'), tombstoneId: unique('del_filter_fb'),
+        scope: 'record', domain: 'user', requestIds: [outgoingRequestId],
+        deletedAt: Date.now() - 1000, reason: 'record_deleted',
+      }],
+    });
+    const second = await sc.sidecar.ingest({
+      requestId: unique('req_filter_second'), agentId: 'opencode', threadId,
+      extractor: 'host', chunks: input.chunks, candidates: input.candidates,
+    });
+    expect(second.status).toBe(200);
+    expect(second.data.records).toHaveLength(0);
+    expect(second.data.warnings).toContain('deleted_target_skipped');
+  });
+
+
+
+  it('r4 sidecar write filter includes context.requestId in deletion origin', async () => {
+    const { DeletionLedger } = await import('../../packages/mcp/src/deletion-ledger.mjs');
+    const threadId = `th_filter_ctx_${unique('t')}`;
+    const sc = await createSidecar('filter-context');
+    const input = makeB1Input(threadId, 'filterctx');
+    const offlineSpy = jest.spyOn(sc.client, 'write').mockRejectedValueOnce(new CapabilityClientError(
+      'capability_unavailable', 'offline capture item', { status: 503, retryable: true },
+    ));
+    await sc.sidecar.ingest({
+      requestId: unique('req_ctx_capture'), agentId: 'opencode', threadId,
+      extractor: 'host', chunks: input.chunks, candidates: input.candidates,
+    });
+    offlineSpy.mockRestore();
+    const queued = (await sc.local.outbox.list())[0];
+    const item = queued.body.items[0];
+    await sc.local.outbox.remove(queued.id).catch(() => undefined);
+    const ctxReqId = unique('req_ctx_origin');
+    const ledger = new DeletionLedger({ dataDir: sc.root, now: () => Date.now() });
+    await ledger.init();
+    await ledger.appendCommitted({
+      operationId: unique('delop_filter_ctx'),
+      tombstones: [{
+        targetType: 'record', recordId: unique('rec_filter_ctx'), tombstoneId: unique('del_filter_ctx'),
+        scope: 'record', domain: 'user', requestIds: [ctxReqId],
+        deletedAt: Date.now() - 1000, reason: 'record_deleted',
+      }],
+    });
+    const warnings = [];
+    const kept = sc.sidecar.filterWriteItemsForDeletion([item], {
+      agentId: 'opencode', threadId, messageIds: [], stagingChunkIds: [],
+      requestId: ctxReqId, batchId: 'b_ctx_unrelated', extractor: 'host', model: null, source: 'host',
+      receivedAt: Date.now(), originCreatedAt: Date.now() - 500,
+    }, warnings);
+    expect(kept).toHaveLength(0);
+    expect(warnings).toContain('deleted_target_skipped');
+  });
+
 });

@@ -184,6 +184,7 @@ export class CapabilityReceiptLedger {
     this.maintenanceError = null;
     this.pinReclaimedExpired = 0;
     this.compactQueue = Promise.resolve();
+    this._receiptsCache = null;
   }
 
   _serializeCompact(operation) {
@@ -265,51 +266,80 @@ export class CapabilityReceiptLedger {
     }
   }
 
-  _receiptsByRequest() {
-    const map = new Map();
-    for (const record of this.ledger.records) {
-      if (record.recordType !== 'receipt') continue;
-      let entry = map.get(record.requestId);
-      if (!entry) {
-        entry = {
-          requestId: record.requestId,
-          clientItemIds: [],
-          batchIds: [],
-          createdAt: record.createdAt,
-          expiresAt: record.expiresAt ?? null,
-          seen: null,
-          committed: null,
-          latestSeq: record.seq,
-        };
-        map.set(record.requestId, entry);
-      }
-      entry.createdAt = Math.min(entry.createdAt, record.createdAt);
-      entry.latestSeq = Math.max(entry.latestSeq, record.seq);
-      if (record.expiresAt !== undefined && record.expiresAt !== null) {
-        entry.expiresAt = entry.expiresAt === null ? record.expiresAt : Math.max(entry.expiresAt, record.expiresAt);
-      }
-      for (const value of record.clientItemIds ?? []) {
-        if (!entry.clientItemIds.includes(value)) entry.clientItemIds.push(value);
-      }
-      for (const value of record.batchIds ?? []) {
-        if (!entry.batchIds.includes(value)) entry.batchIds.push(value);
-      }
-      if (record.event === 'seen') entry.seen = record;
-      if (record.event === 'committed') entry.committed = record;
+  _foldReceiptRecord(map, record) {
+    if (record.recordType !== 'receipt') return;
+    let entry = map.get(record.requestId);
+    if (!entry) {
+      entry = {
+        requestId: record.requestId,
+        clientItemIds: [],
+        batchIds: [],
+        createdAt: record.createdAt,
+        createdAtByBodyHash: new Map(),
+        expiresAt: record.expiresAt ?? null,
+        seen: null,
+        committed: null,
+        latestSeq: record.seq,
+      };
+      map.set(record.requestId, entry);
     }
+    entry.createdAt = Math.min(entry.createdAt, record.createdAt);
+    entry.latestSeq = Math.max(entry.latestSeq, record.seq);
+    if (record.expiresAt !== undefined && record.expiresAt !== null) {
+      entry.expiresAt = entry.expiresAt === null ? record.expiresAt : Math.max(entry.expiresAt, record.expiresAt);
+    }
+    for (const value of record.clientItemIds ?? []) {
+      if (!entry.clientItemIds.includes(value)) entry.clientItemIds.push(value);
+    }
+    for (const value of record.batchIds ?? []) {
+      if (!entry.batchIds.includes(value)) entry.batchIds.push(value);
+    }
+    if (record.event === 'seen') entry.seen = record;
+    if (record.event === 'committed') entry.committed = record;
+    if (record.event === 'seen' || record.event === 'committed') {
+      const at = isSafeTime(record.createdAt) ? record.createdAt : record.seenAt;
+      if (isSafeTime(at)) {
+        const bodyHash = typeof record.bodyHash === 'string' ? record.bodyHash : '';
+        const previous = entry.createdAtByBodyHash.get(bodyHash);
+        if (previous === undefined || at < previous) entry.createdAtByBodyHash.set(bodyHash, at);
+      }
+    }
+  }
+
+  _receiptsByRequest() {
+    const records = this.ledger.records;
+    const cached = this._receiptsCache;
+    let map;
+    let startIndex = 0;
+    if (cached
+      && cached.recordsRef === records
+      && records.length >= cached.length
+      && (cached.length === 0 || records[cached.length - 1]?.checksum === cached.lastChecksum)) {
+      map = cached.map;
+      startIndex = cached.length;
+    } else {
+      map = new Map();
+    }
+    for (let index = startIndex; index < records.length; index += 1) {
+      this._foldReceiptRecord(map, records[index]);
+    }
+    this._receiptsCache = {
+      recordsRef: records,
+      length: records.length,
+      lastChecksum: records.length > 0 ? records[records.length - 1]?.checksum ?? null : null,
+      map,
+    };
     return map;
   }
 
-  requestCreatedAt(requestId) {
+  requestCreatedAt(requestId, bodyHash) {
     if (typeof requestId !== 'string' || requestId.length === 0) return null;
-    let earliest = null;
-    for (const record of this.ledger.records) {
-      if (record.recordType !== 'receipt' || record.requestId !== requestId) continue;
-      if (record.event !== 'seen' && record.event !== 'committed') continue;
-      const at = isSafeTime(record.createdAt) ? record.createdAt : record.seenAt;
-      if (isSafeTime(at) && (earliest === null || at < earliest)) earliest = at;
+    const entry = this._receiptsByRequest().get(requestId);
+    if (!entry) return null;
+    if (typeof bodyHash === 'string' && bodyHash.length > 0) {
+      return entry.createdAtByBodyHash.get(bodyHash) ?? null;
     }
-    return earliest;
+    return entry.createdAt ?? null;
   }
 
   _receiptSummary(entry) {

@@ -13,8 +13,10 @@ import {
   B1_SPOOL_TTL_MS,
   B1_SPOOL_TRANSITIONS,
   applyCapabilityLoss,
+  canonicalJsonStrict,
   computeBatchIdentity,
   encodeCandidates,
+  spoolSha256Hex,
   normalizeSpoolState,
   resumeFromAwaiting,
 } from './extraction-spool.js';
@@ -224,7 +226,14 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     const seen = new Set();
     const pushMatch = (entry) => {
       if (!isObject(entry)) return;
-      const keyId = `${entry.state ?? ''}:${entry.tombstoneId ?? ''}:${entry.operationId ?? ''}:${entry.recordId ?? ''}:${entry.detailId ?? ''}:${entry.scope ?? ''}`;
+      const keyId = [
+        entry.state ?? '', entry.tombstoneId ?? '', entry.operationId ?? '', entry.seq ?? '',
+        entry.deletedAt ?? entry.requestedAt ?? '', entry.recordId ?? '', entry.detailId ?? '',
+        entry.scope ?? '', entry.targetType ?? '', entry.domain ?? '', entry.threadId ?? '',
+        entry.clientItemId ?? '',
+        JSON.stringify(entry.batchIds ?? []), JSON.stringify(entry.requestIds ?? []),
+        JSON.stringify(entry.sourceChunkIds ?? []), JSON.stringify(entry.targets ?? []),
+      ].join(':');
       if (seen.has(keyId)) return;
       seen.add(keyId);
       matches.push(entry);
@@ -384,9 +393,9 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     const threadId = typeof current.threadId === 'string' && current.threadId.length > 0
       ? current.threadId
       : (typeof current.sessionKey === 'string' && current.sessionKey.length > 0 ? current.sessionKey : null);
-    if (threadId) await addQuery({ threadId }, 'thread');
+    if (threadId) await addQuery({ threadId, scope: 'thread' }, 'thread');
     const domains = entryDomainsOf(current);
-    for (const domain of domains) await addQuery({ domain }, 'domain');
+    for (const domain of domains) await addQuery({ domain, scope: 'domain' }, 'domain');
     if (matches.length === 0) return { action: 'proceed' };
     const matchedSourceChunkIds = new Set();
     const matchedClientItemIds = new Set();
@@ -408,15 +417,21 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         ...(Array.isArray(match.sourceChunkIds) ? match.sourceChunkIds : []),
         typeof match.sourceChunkId === 'string' ? match.sourceChunkId : null,
       ].filter((id) => typeof id === 'string' && id.length > 0);
+      const matchScopeRaw = typeof match.scope === 'string' && match.scope.length > 0 ? match.scope : null;
+      const hasNarrowIdentity = Boolean(
+        match.recordId || match.detailId || match.clientItemId
+        || match.targetType === 'record' || match.targetType === 'detail'
+        || matchSourceIds.length > 0
+        || (Array.isArray(match.targets) && match.targets.length > 0),
+      );
       const clientMatch = typeof match.clientItemId === 'string' && match.clientItemId.length > 0
-        && (candidateClientIds.has(match.clientItemId)
-          || (scope === 'clientItem' && filters.clientItemId === match.clientItemId));
+        && candidateClientIds.has(match.clientItemId);
       const sourceOverlap = matchSourceIds.filter((id) => sourceChunkIds.has(id));
       const requestMatch = matchRequestIds.some((id) => entryRequestIds.has(id));
       const batchMatch = Boolean(entryBatchId && matchBatchIds.includes(entryBatchId));
       const sourceMatch = sourceOverlap.length > 0;
       let legacyPrimary = false;
-      if (!clientMatch && !requestMatch && !batchMatch && !sourceMatch) {
+      if (!clientMatch && !requestMatch && !batchMatch && !sourceMatch && match.scope == null) {
         // Old sidecars return simplified tombstones under a primary query scope
         // without echoing batchIds/requestIds/clientItemId. Accept only when the
         // match does not explicitly carry a conflicting value.
@@ -434,7 +449,9 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       if (primary) {
         if (sourceMatch) for (const id of sourceOverlap) matchedSourceChunkIds.add(id);
         if (clientMatch) matchedClientItemIds.add(match.clientItemId);
-        if ((requestMatch || batchMatch || legacyPrimary) && !sourceMatch && !clientMatch
+        if (!hasNarrowIdentity
+          && (matchScopeRaw === null || matchScopeRaw === 'domain' || matchScopeRaw === 'thread')
+          && (requestMatch || batchMatch || legacyPrimary) && !sourceMatch && !clientMatch
           && matchSourceIds.length === 0 && !match.clientItemId) {
           wholeBatch = true;
         }
@@ -448,10 +465,13 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         }
         continue;
       }
-      const matchScope = match.scope === 'domain' || match.scope === 'thread'
-        ? match.scope
-        : (scope === 'domain' || scope === 'thread' ? scope : null);
-      if (!matchScope) continue;
+      let matchScope = matchScopeRaw === 'domain' || matchScopeRaw === 'thread' ? matchScopeRaw : null;
+      if (!matchScope) {
+        if (matchScopeRaw !== null) continue;
+        if (hasNarrowIdentity) continue;
+        if (scope === 'domain' || scope === 'thread') matchScope = scope;
+        else continue;
+      }
       if (matchScope === 'domain') {
         if (typeof match.domain !== 'string' || !domains.has(match.domain)) continue;
       } else {
@@ -551,12 +571,13 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       const reconciled = await reconcileEntry(loadEntry(next.batchId) ?? next);
       return { ...reconciled, action: 'done', state: normalizeSpoolState(loadEntry(next.batchId)?.state ?? 'reconcile_wait') };
     }
-    if (keptChunks.length === 0) {
+    if (keptChunks.length === 0 || (storedCandidates !== null
+      && Array.isArray(keptCandidates) && keptCandidates.length === 0 && removedCandidates > 0)) {
       stats.deletedBatchesCancelled += 1;
       const dead = deadLetter(current, 'deleted_target_skipped');
       return { action: 'done', ...dead, state: 'cancelled', cancelled: true };
     }
-    const identity = computeBatchIdentity({
+    let identity = computeBatchIdentity({
       agentId: current.agentId ?? config.agentId ?? 'opencode',
       threadId: current.threadId ?? current.sessionKey ?? '',
       chunks: keptChunks,
@@ -565,6 +586,27 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       inputPolicyVersion: current.inputPolicyVersion,
       redactionPolicyVersion: current.redactionPolicyVersion,
     });
+    if (identity.batchId === current.batchId) {
+      // Candidate-only deletion keeps the same chunks; derive a deterministic
+      // fresh batch/request identity so the old primary keys cannot match and
+      // the replacement never overwrites the still-active parent entry.
+      const rebatchKey = spoolSha256Hex(canonicalJsonStrict({
+        contract: 'host_b1_rebatched',
+        previousBatchId: current.batchId,
+        agentId: current.agentId ?? config.agentId ?? 'opencode',
+        threadId: current.threadId ?? current.sessionKey ?? '',
+        keptSourceChunkIds: keptChunks
+          .map((chunk) => (typeof chunk?.sourceChunkId === 'string' ? chunk.sourceChunkId : ''))
+          .sort(),
+        keptCandidates: Array.isArray(keptCandidates) ? keptCandidates : [],
+      }));
+      identity = {
+        batchKey: rebatchKey,
+        batchId: `b_${rebatchKey.slice(0, 40)}`,
+        requestIdH: `opc_${rebatchKey}_h`,
+        requestIdFb: `opc_${rebatchKey}_fb`,
+      };
+    }
     let newState = 'buffered';
     let encoded = null;
     if (Array.isArray(keptCandidates) && keptCandidates.length > 0 && storedCandidates !== null) {

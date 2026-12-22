@@ -976,25 +976,47 @@ export class OutboxReplayer {
       if (completion === 'skipped') return { outcome: 'skipped' };
       return { outcome: 'settled', count: settledCount(envelope.data) };
     } catch (error) {
+      let effectiveError: unknown = error;
       if (error instanceof CapabilityClientError
         && error.code === 'deleted_tombstone_prevents_resurrection'
         && (!this.lifecycle || this.lifecycle.acceptsWork())) {
-        if (this.onDeletionRace) {
-          try { await this.onDeletionRace(leased); } catch { /* best-effort cleanup/audit */ }
+        let raceCleanupFailure: unknown = null;
+        if (!this.onDeletionRace) {
+          raceCleanupFailure = new SidecarSettlementError(
+            'staging_cleanup_failed',
+            '删除竞态缺少本地清理回调，保留 outbox 重试',
+            { status: 503, retryable: true },
+          );
+        } else {
+          try {
+            await this.onDeletionRace(leased);
+          } catch (cleanupError) {
+            raceCleanupFailure = cleanupError;
+          }
         }
-        const done = await this.outbox.completeReplay(leased.id, {
-          outcome: 'settled',
-          owner,
-          now: this.now(),
-        });
-        await this.notifyComplete(leased.id, done, { includeSettled: true, item: leased });
-        return { outcome: done === 'skipped' ? 'skipped' : 'settled', count: 0 };
+        if (raceCleanupFailure === null) {
+          const done = await this.outbox.completeReplay(leased.id, {
+            outcome: 'settled',
+            owner,
+            now: this.now(),
+          });
+          await this.notifyComplete(leased.id, done, { includeSettled: true, item: leased });
+          return { outcome: done === 'skipped' ? 'skipped' : 'settled', count: 0 };
+        }
+        effectiveError = raceCleanupFailure instanceof SidecarSettlementError
+          && raceCleanupFailure.code === 'staging_cleanup_failed'
+          ? raceCleanupFailure
+          : new SidecarSettlementError(
+            'staging_cleanup_failed',
+            '删除竞态清理失败，保留原 outbox 重试',
+            { status: 503, retryable: true },
+          );
       }
-      if (revoked(error)) {
+      if (revoked(effectiveError)) {
         // 撤销后晚到的失败/晚到的成功都不得改写 pending：不重试、不死信、不删除。
         // 旧 lease generation 的晚到结果（含 CapabilityClient 抛出的 mode_mismatch 晚到成功）
         // 必须持久记 late ambiguity；纯 capability_disabled 撤销响应保持既有 clean 语义。
-        const code = error instanceof CapabilityClientError ? error.code : null;
+        const code = effectiveError instanceof CapabilityClientError ? effectiveError.code : null;
         if (this.lifecycle && staleLeaseGeneration()
           && (this.lifecycle.acceptsWork() || code === 'mode_mismatch')) {
           this.lifecycle.noteLateGenerationSuccess(
@@ -1011,7 +1033,7 @@ export class OutboxReplayer {
         // drain/跨 generation 后晚到的失败/超时同样只能 skipped：不 recordAttempt、不写 dead。
         return { outcome: 'skipped' };
       }
-      const view = errorView(error, this.now(), phase, { afterResponse: phase === 'settle' });
+      const view = errorView(effectiveError, this.now(), phase, { afterResponse: phase === 'settle' });
       const conflictExhausted = leaseConflictExhausted(view, leased.attempts, this.now());
       const replacementConflictExhausted = view.code === 'outbox_conflict'
         && (leased.replacementConflictAttempts ?? 0) + 1 >= MAX_REPLACEMENT_CONFLICT_ATTEMPTS;

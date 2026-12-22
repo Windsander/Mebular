@@ -1158,7 +1158,7 @@ describe('B1 PR-3b repair: plugin deletion query fail-closed cleanup and prompt 
       const entry = writeEntry(h.spool, { state: 'buffered' });
       h.setDeletionRequest(async (path, body) => {
         if (body?.batchId === entry.batchId) {
-          const tombstone = { state: 'committed', tombstoneId: 'tb', recordId: 'rb', sourceChunkIds: [] };
+          const tombstone = { state: 'committed', tombstoneId: 'tb', sourceChunkIds: [] };
           return {
             ok: true, status: 200,
             data: { status: 'ok', matches: [tombstone], committed: [tombstone], pendingIntents: [], contentHashCandidates: [] },
@@ -1585,8 +1585,8 @@ describe('B1 PR-3b repair: plugin deletion query fail-closed cleanup and prompt 
       });
       await h.runtime.enqueue(entry.batchId);
       await waitUntil(async () => h.spool.getEntry(entry.batchId) === null);
-      expect(filters.some((body) => body.threadId === 'ses_1')).toBe(true);
-      expect(filters.some((body) => body.domain === 'agent:opencode')).toBe(true);
+      expect(filters.some((body) => body.threadId === 'ses_1' && body.scope === 'thread')).toBe(true);
+      expect(filters.some((body) => body.domain === 'agent:opencode' && body.scope === 'domain')).toBe(true);
       expect(h.calls.generate).toHaveLength(1);
       expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(1);
     } finally {
@@ -1658,4 +1658,130 @@ describe('B1 PR-3b repair: plugin deletion query fail-closed cleanup and prompt 
       h2.close();
     }
   });
+
+
+  it('P1-1 record-scope tombstone deletes only matching candidate A, leaves B; unrelated record tombstone does not kill thread batch', async () => {
+    const h = makeHarness();
+    try {
+      const c1 = `c_${'1'.repeat(40)}`;
+      const c2 = `c_${'2'.repeat(40)}`;
+      const chunks = [
+        { sourceChunkId: c1, messageId: 'u_a', role: 'user', chunkIndex: 0, contentHash: 'a'.repeat(64), text: 'alpha-content', at: T0 - 1000 },
+        { sourceChunkId: c2, messageId: 'u_b', role: 'user', chunkIndex: 1, contentHash: 'b'.repeat(64), text: 'beta-content', at: T0 - 1000 },
+      ];
+      const candidates = [
+        {
+          clientItemId: 'ci_a',
+          kind: 'preference',
+          data: { entity: 'user', preferenceType: 'editor', value: 'Alpha' },
+          evidence: [{ sourceChunkId: c1, messageId: 'u_a', role: 'user', quote: 'Alpha', quoteKind: 'quote' }],
+        },
+        {
+          clientItemId: 'ci_b',
+          kind: 'preference',
+          data: { entity: 'user', preferenceType: 'editor', value: 'Beta' },
+          evidence: [{ sourceChunkId: c2, messageId: 'u_b', role: 'user', quote: 'Beta', quoteKind: 'quote' }],
+        },
+      ];
+      const enc = encodeCandidates(candidates);
+      const entry = writeEntry(h.spool, {
+        state: 'candidates_stored',
+        overrides: {
+          chunks,
+          candidatesEncoding: enc.encoding,
+          candidatesJson: enc.candidatesJson,
+          candidatesBase64: enc.candidatesBase64,
+          candidatesHash: enc.candidatesHash,
+        },
+      });
+      const filters = [];
+      h.setDeletionRequest(async (path, body) => {
+        filters.push(body);
+        if (body?.clientItemId === 'ci_a') {
+          const tomb = {
+            state: 'committed', tombstoneId: 'tb_rec_a', scope: 'record', targetType: 'record',
+            recordId: 'rec_a', clientItemId: 'ci_a', deletedAt: T0 - 100,
+          };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        // Unrelated record-scope tombstone returned by thread query, even when its
+        // primary batch/request ids intersect the entry, must not whole-batch kill.
+        if (body?.scope === 'thread') {
+          const tomb = {
+            state: 'committed', tombstoneId: 'tb_unrelated', scope: 'record', targetType: 'record',
+            recordId: 'rec_other', batchIds: [entry.batchId], requestIds: [entry.requestIdH],
+            deletedAt: T0 - 100,
+          };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        return { ok: true, status: 200, data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] } };
+      });
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.listEntries().length === 0
+        && h.calls.requests.some((call) => call.path === '/ingest'));
+      expect(filters.some((body) => body.scope === 'thread')).toBe(true);
+      const posts = h.calls.requests.filter((call) => call.path === '/ingest');
+      expect(posts).toHaveLength(1);
+      const sentClientIds = (posts[0].body.candidates ?? []).map((candidate) => candidate?.clientItemId ?? candidate?.data?.value);
+      expect(JSON.stringify(posts[0].body)).toContain('Beta');
+      expect(JSON.stringify(posts[0].body)).not.toContain('Alpha');
+      expect(sentClientIds.length).toBe(1);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('N15 partial rebatch preserves non-default createdAt/expiresAt/originCreatedAt and chunk.at=O', async () => {
+    const h = makeHarness();
+    try {
+      const c1 = `c_${'d'.repeat(40)}`;
+      const c2 = `c_${'e'.repeat(40)}`;
+      const O = T0 - 200;
+      const origCreatedAt = T0 - 100;
+      const origExpiresAt = T0 + 777_777;
+      const entry = writeEntry(h.spool, {
+        now: origCreatedAt,
+        state: 'buffered',
+        overrides: {
+          createdAt: origCreatedAt,
+          expiresAt: origExpiresAt,
+          originCreatedAt: O,
+          chunks: [
+            { sourceChunkId: c1, messageId: 'u_del', role: 'user', chunkIndex: 0, contentHash: '3'.repeat(64), text: 'secret-n15', at: O },
+            { sourceChunkId: c2, messageId: 'u_keep', role: 'user', chunkIndex: 1, contentHash: '4'.repeat(64), text: 'keep-n15', at: O },
+          ],
+        },
+      });
+      const writes = [];
+      const originalWrite = h.spool.writeEntry.bind(h.spool);
+      h.spool.writeEntry = (next, options) => {
+        const result = originalWrite(next, options);
+        if (result?.ok && next?.batchId && next.batchId !== entry.batchId) writes.push(result.entry ?? next);
+        return result;
+      };
+      h.setGenerate(async () => ({ ok: true, text: '[]' }));
+      h.setDeletionRequest(async (path, body) => {
+        if (body?.sourceChunkId === c1) {
+          const tomb = {
+            state: 'committed', tombstoneId: 't1', recordId: 'r1',
+            sourceChunkIds: [c1], scope: 'record', targetType: 'record', deletedAt: T0 - 100,
+          };
+          return { ok: true, status: 200, data: { status: 'ok', matches: [tomb], committed: [tomb], pendingIntents: [], contentHashCandidates: [] } };
+        }
+        return { ok: true, status: 200, data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] } };
+      });
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.listEntries().length === 0 && h.calls.requests.some((call) => call.path === '/ingest'));
+      expect(writes.length).toBeGreaterThanOrEqual(1);
+      const rebatched = writes.find((item) => item.chunks?.length === 1) ?? writes[0];
+      expect(rebatched.batchId).not.toBe(entry.batchId);
+      expect(rebatched.createdAt).toBe(origCreatedAt);
+      expect(rebatched.expiresAt).toBe(origExpiresAt);
+      expect(rebatched.originCreatedAt).toBe(O);
+      expect(rebatched.originExplicit).false;
+    } finally {
+      h.close();
+    }
+  });
+
 });

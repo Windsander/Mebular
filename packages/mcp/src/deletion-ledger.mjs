@@ -265,6 +265,7 @@ function intentMatchesFilters(intent, filters) {
   if (detailId !== undefined) {
     if (intent.detailId !== detailId && !targets.some((t) => t.targetType === 'detail' && t.targetId === detailId)) return false;
   }
+  if (filters.scope !== undefined && intent.scope !== filters.scope) return false;
   if (filters.domain !== undefined && intent.domain !== filters.domain) return false;
   if (filters.threadId !== undefined && intent.threadId !== filters.threadId) return false;
   if (filters.clientItemId !== undefined && intent.clientItemId !== filters.clientItemId) return false;
@@ -289,6 +290,7 @@ function tombstoneMatchesFilters(entry, filters) {
   }
   if (filters.detailId !== undefined
     && (targetType !== 'detail' || safeNonEmptyString(entry.detailId) !== filters.detailId)) return false;
+  if (filters.scope !== undefined && entry.scope !== filters.scope) return false;
   if (filters.domain !== undefined && entry.domain !== filters.domain) return false;
   if (filters.threadId !== undefined && entry.threadId !== filters.threadId) return false;
   if (filters.clientItemId !== undefined && entry.clientItemId !== filters.clientItemId) return false;
@@ -318,10 +320,13 @@ function matchesEntry(entry, origin) {
     ...(Array.isArray(entry.sourceChunkIds) ? entry.sourceChunkIds : []),
     safeNonEmptyString(entry.sourceChunkId),
   ]);
-  const entryRecordIds = uniqueStrings([
-    safeNonEmptyString(entry.recordId),
-    ...(Array.isArray(entry.recordIds) ? entry.recordIds : []),
-  ]);
+  const entryRecordIds = targetType === 'record'
+    ? uniqueStrings([
+      safeNonEmptyString(entry.recordId),
+      ...((entry.scope !== 'domain' && entry.scope !== 'thread') && Array.isArray(entry.recordIds)
+        ? entry.recordIds : []),
+    ])
+    : [];
 
   let targetMatch = false;
   if (targetType === 'detail') {
@@ -481,9 +486,8 @@ export class DeletionLedger {
     // P2: rotating/rewriting the full ledger on every append past the threshold is
     // O(n^2) and does not shrink the file without a proven purge window. Only
     // rotate on explicit maintenance/init; appends stay O(1) and fail-closed.
-    const appended = await this.ledger.append(fields);
-    this._indexCache = null;
-    return appended;
+    // Index updates fold only the appended tail on the next read.
+    return this.ledger.append(fields);
   }
 
   async _ensureReady() {
@@ -494,149 +498,237 @@ export class DeletionLedger {
     if (!this.ledger.meta) await this.ledger.rewrite({ records: this.ledger.records, meta: this._meta() });
   }
 
-  _getIndex() {
-    const records = this.ledger.records;
-    const length = records.length;
-    const lastChecksum = length > 0 ? records[length - 1]?.checksum ?? null : null;
-    const cached = this._indexCache;
-    if (cached && cached.recordsRef === records && cached.length === length && cached.lastChecksum === lastChecksum) {
-      return cached;
-    }
-    const deletions = [];
-    const committed = [];
-    const committedByTombstone = new Set();
-    const abortedOperations = new Set();
-    const latestByOperation = new Map();
-    let scopedCount = 0;
-    for (const record of records) {
-      if (record.recordType !== 'deletion') continue;
-      deletions.push(record);
-      if (record.event === 'committed') {
-        committed.push(record);
-        if (record.tombstoneId) committedByTombstone.add(record.tombstoneId);
-      } else if (record.event === 'aborted') {
-        if (record.operationId) abortedOperations.add(record.operationId);
-      } else if (record.event === 'delete_intent') {
-        latestByOperation.set(record.operationId, record);
-      }
-      if ((record.event === 'committed' || record.event === 'delete_intent')
-        && (record.scope === 'domain' || record.scope === 'thread')) {
-        scopedCount += 1;
-      }
-    }
-    const pendingIntents = [];
-    const pendingViews = [];
-    for (const intent of latestByOperation.values()) {
-      if (abortedOperations.has(intent.operationId)) continue;
-      const targets = intentTargets(intent);
-      const missing = targets.filter((target) => !committedByTombstone.has(target.tombstoneId));
-      if (!(targets.length === 0 || missing.length > 0)) continue;
-      pendingIntents.push({ ...intent, targets, missing });
-      const baseView = { ...intent, scope: intent.scope, deletedAt: intent.requestedAt };
-      pendingViews.push({
-        entry: baseView,
-        intent,
-        tombstoneId: intent.tombstoneId ?? null,
-        order: Number.isSafeInteger(intent.seq) ? intent.seq : 0,
-      });
-      for (const target of (missing.length > 0 ? missing : targets)) {
-        const targetView = {
-          ...intent,
-          recordId: target.targetType === 'record' ? target.targetId : intent.recordId,
-          detailId: target.targetType === 'detail' ? target.targetId : intent.detailId,
-          deletedAt: intent.requestedAt,
-        };
-        pendingViews.push({
-          entry: targetView,
-          intent,
-          tombstoneId: target.tombstoneId ?? target.tombstoneId ?? null,
-          order: Number.isSafeInteger(intent.seq) ? intent.seq : 0,
-        });
-      }
-    }
-    const byRecordId = new Map();
-    const byDetailId = new Map();
-    const byClientItemId = new Map();
-    const byRequestId = new Map();
-    const byBatchId = new Map();
-    const bySourceChunkId = new Map();
-    const byDomain = new Map();
-    const byThreadId = new Map();
-    const addRef = (map, key, ref) => {
-      const existing = map.get(key);
-      if (existing === undefined) map.set(key, ref);
-      else if (Array.isArray(existing)) existing.push(ref);
-      else map.set(key, [existing, ref]);
+  _createIndex(records) {
+    return {
+      recordsRef: records,
+      length: 0,
+      lastChecksum: null,
+      deletions: [],
+      committed: [],
+      committedTombstoneIds: new Set(),
+      abortedOperations: new Set(),
+      intentByOperation: new Map(),
+      intentOpsByTombstone: new Map(),
+      epochByDomain: new Map(),
+      scopedCount: 0,
+      dirtyOps: new Set(),
+      pendingIntentsByOp: new Map(),
+      pendingIntentsCache: null,
+      pendingRefsByOp: new Map(),
+      byRecordId: new Map(),
+      byDetailId: new Map(),
+      byClientItemId: new Map(),
+      byRequestId: new Map(),
+      byBatchId: new Map(),
+      bySourceChunkId: new Map(),
+      byDomain: new Map(),
+      byThreadId: new Map(),
     };
-    const addKeys = (entry, ref) => {
-      const targetType = entryTargetType(entry);
-      if (targetType === 'record') {
-        if (typeof entry.recordId === 'string' && entry.recordId.length > 0) addRef(byRecordId, entry.recordId, ref);
-        if (Array.isArray(entry.recordIds)) {
-          for (const value of entry.recordIds) {
-            if (typeof value === 'string' && value.length > 0) addRef(byRecordId, value, ref);
-          }
-        }
-      } else if (typeof entry.detailId === 'string' && entry.detailId.length > 0) {
-        addRef(byDetailId, entry.detailId, ref);
+  }
+
+  _addIndexBucket(index, mapName, key, ref) {
+    if (typeof key !== 'string' || key.length === 0) return;
+    const map = index[mapName];
+    const existing = map.get(key);
+    if (existing === undefined) map.set(key, ref);
+    else if (Array.isArray(existing)) existing.push(ref);
+    else map.set(key, [existing, ref]);
+    ref.keys.push([mapName, key]);
+  }
+
+  _removeIndexRef(index, ref) {
+    for (const [mapName, key] of ref.keys) {
+      const map = index[mapName];
+      const bucket = map.get(key);
+      if (bucket === ref) {
+        map.delete(key);
+      } else if (Array.isArray(bucket)) {
+        const position = bucket.indexOf(ref);
+        if (position >= 0) bucket.splice(position, 1);
+        if (bucket.length === 0) map.delete(key);
+        else if (bucket.length === 1) map.set(key, bucket[0]);
       }
-      if (typeof entry.clientItemId === 'string' && entry.clientItemId.length > 0) addRef(byClientItemId, entry.clientItemId, ref);
-      if (Array.isArray(entry.requestIds)) {
-        for (const value of entry.requestIds) if (typeof value === 'string' && value.length > 0) addRef(byRequestId, value, ref);
+    }
+    ref.keys = [];
+  }
+
+  _addIndexKeys(index, entry, ref) {
+    const targetType = entryTargetType(entry);
+    if (targetType === 'record') {
+      this._addIndexBucket(index, 'byRecordId', entry.recordId, ref);
+      if (entry.scope !== 'domain' && entry.scope !== 'thread' && Array.isArray(entry.recordIds)) {
+        for (const value of entry.recordIds) this._addIndexBucket(index, 'byRecordId', value, ref);
       }
-      if (typeof entry.requestId === 'string' && entry.requestId.length > 0) addRef(byRequestId, entry.requestId, ref);
-      if (Array.isArray(entry.batchIds)) {
-        for (const value of entry.batchIds) if (typeof value === 'string' && value.length > 0) addRef(byBatchId, value, ref);
+    } else {
+      this._addIndexBucket(index, 'byDetailId', entry.detailId, ref);
+    }
+    this._addIndexBucket(index, 'byClientItemId', entry.clientItemId, ref);
+    if (Array.isArray(entry.requestIds)) {
+      for (const value of entry.requestIds) this._addIndexBucket(index, 'byRequestId', value, ref);
+    }
+    this._addIndexBucket(index, 'byRequestId', entry.requestId, ref);
+    if (Array.isArray(entry.batchIds)) {
+      for (const value of entry.batchIds) this._addIndexBucket(index, 'byBatchId', value, ref);
+    }
+    this._addIndexBucket(index, 'byBatchId', entry.batchId, ref);
+    if (Array.isArray(entry.sourceChunkIds)) {
+      for (const value of entry.sourceChunkIds) this._addIndexBucket(index, 'bySourceChunkId', value, ref);
+    }
+    this._addIndexBucket(index, 'bySourceChunkId', entry.sourceChunkId, ref);
+    if (entry.scope === 'domain') this._addIndexBucket(index, 'byDomain', entry.domain, ref);
+    if (entry.scope === 'thread') this._addIndexBucket(index, 'byThreadId', entry.threadId, ref);
+  }
+
+  _addIntentTombstoneMap(index, operationId, intent) {
+    for (const target of intentTargets(intent)) {
+      if (typeof target.tombstoneId !== 'string' || target.tombstoneId.length === 0) continue;
+      let ops = index.intentOpsByTombstone.get(target.tombstoneId);
+      if (!ops) {
+        ops = new Set();
+        index.intentOpsByTombstone.set(target.tombstoneId, ops);
       }
-      if (typeof entry.batchId === 'string' && entry.batchId.length > 0) addRef(byBatchId, entry.batchId, ref);
-      if (Array.isArray(entry.sourceChunkIds)) {
-        for (const value of entry.sourceChunkIds) if (typeof value === 'string' && value.length > 0) addRef(bySourceChunkId, value, ref);
-      }
-      if (typeof entry.sourceChunkId === 'string' && entry.sourceChunkId.length > 0) addRef(bySourceChunkId, entry.sourceChunkId, ref);
-      if (entry.scope === 'domain' && typeof entry.domain === 'string' && entry.domain.length > 0) {
-        addRef(byDomain, entry.domain, ref);
-      }
-      if (entry.scope === 'thread' && typeof entry.threadId === 'string' && entry.threadId.length > 0) {
-        addRef(byThreadId, entry.threadId, ref);
-      }
-    };
-    for (const record of committed) {
+      ops.add(operationId);
+    }
+  }
+
+  _removeIntentTombstoneMap(index, operationId, intent) {
+    if (!intent) return;
+    for (const target of intentTargets(intent)) {
+      const ops = index.intentOpsByTombstone.get(target.tombstoneId);
+      if (!ops) continue;
+      ops.delete(operationId);
+      if (ops.size === 0) index.intentOpsByTombstone.delete(target.tombstoneId);
+    }
+  }
+
+  _foldRecord(index, record, position) {
+    if (!isObject(record) || record.recordType !== 'deletion') return;
+    index.deletions.push(record);
+    const order = Number.isSafeInteger(record.seq) ? record.seq : position;
+    if (record.event === 'committed') {
+      index.committed.push(record);
+      if (record.tombstoneId) index.committedTombstoneIds.add(record.tombstoneId);
       const ref = {
         entry: record,
         intent: null,
         tombstoneId: record.tombstoneId ?? null,
         state: 'committed',
-        order: Number.isSafeInteger(record.seq) ? record.seq : 0,
+        order,
+        keys: [],
       };
-      addKeys(record, ref);
+      this._addIndexKeys(index, record, ref);
+      if (record.operationId) index.dirtyOps.add(record.operationId);
+      const ops = record.tombstoneId ? index.intentOpsByTombstone.get(record.tombstoneId) : null;
+      if (ops) {
+        for (const operationId of ops) index.dirtyOps.add(operationId);
+      }
+    } else if (record.event === 'aborted') {
+      if (record.operationId) {
+        index.abortedOperations.add(record.operationId);
+        if (index.intentByOperation.has(record.operationId)) index.dirtyOps.add(record.operationId);
+      }
+    } else if (record.event === 'delete_intent') {
+      if (record.operationId) {
+        const previous = index.intentByOperation.get(record.operationId);
+        if (previous) this._removeIntentTombstoneMap(index, record.operationId, previous);
+        index.intentByOperation.set(record.operationId, record);
+        this._addIntentTombstoneMap(index, record.operationId, record);
+        index.dirtyOps.add(record.operationId);
+      }
     }
-    for (const view of pendingViews) {
-      const ref = {
-        entry: view.entry,
-        intent: view.intent,
-        tombstoneId: view.tombstoneId,
-        state: 'pending_intent',
-        order: view.order,
-      };
-      addKeys(view.entry, ref);
+    if ((record.event === 'committed' || record.event === 'delete_intent')
+      && (record.scope === 'domain' || record.scope === 'thread')) {
+      index.scopedCount += 1;
     }
-    const index = {
-      recordsRef: records,
-      length,
-      lastChecksum,
-      deletions,
-      committed,
-      pendingIntents,
-      byRecordId,
-      byDetailId,
-      byClientItemId,
-      byRequestId,
-      byBatchId,
-      bySourceChunkId,
-      byDomain,
-      byThreadId,
-      scopedCount,
+    if ((record.event === 'committed' || record.event === 'delete_intent')
+      && typeof record.domain === 'string' && record.domain.length > 0
+      && Number.isSafeInteger(record.deletionEpoch) && record.deletionEpoch >= 0) {
+      const current = index.epochByDomain.get(record.domain) ?? 0;
+      if (record.deletionEpoch > current) index.epochByDomain.set(record.domain, record.deletionEpoch);
+    }
+  }
+
+  _registerPendingView(index, operationId, entry, intent, tombstoneId, order) {
+    const ref = {
+      entry,
+      intent,
+      tombstoneId,
+      state: 'pending_intent',
+      order,
+      keys: [],
     };
+    this._addIndexKeys(index, entry, ref);
+    const refs = index.pendingRefsByOp.get(operationId);
+    if (refs) refs.push(ref);
+    else index.pendingRefsByOp.set(operationId, [ref]);
+  }
+
+  _rebuildPendingOp(index, operationId) {
+    const oldRefs = index.pendingRefsByOp.get(operationId);
+    if (oldRefs) {
+      for (const ref of oldRefs) this._removeIndexRef(index, ref);
+      index.pendingRefsByOp.delete(operationId);
+    }
+    const intent = index.intentByOperation.get(operationId);
+    if (!intent || index.abortedOperations.has(operationId)) {
+      index.pendingIntentsByOp.delete(operationId);
+      return;
+    }
+    const targets = intentTargets(intent);
+    const missing = targets.filter((target) => !index.committedTombstoneIds.has(target.tombstoneId));
+    if (!(targets.length === 0 || missing.length > 0)) {
+      index.pendingIntentsByOp.delete(operationId);
+      return;
+    }
+    index.pendingIntentsByOp.set(operationId, { ...intent, targets, missing });
+    const order = Number.isSafeInteger(intent.seq) ? intent.seq : 0;
+    const baseView = { ...intent, scope: intent.scope, deletedAt: intent.requestedAt };
+    this._registerPendingView(index, operationId, baseView, intent, intent.tombstoneId ?? null, order);
+    for (const target of (missing.length > 0 ? missing : targets)) {
+      const targetView = {
+        ...intent,
+        targetType: target.targetType,
+        recordId: target.targetType === 'record' ? target.targetId : null,
+        detailId: target.targetType === 'detail' ? target.targetId : null,
+        deletedAt: intent.requestedAt,
+      };
+      this._registerPendingView(
+        index, operationId, targetView, intent, target.tombstoneId ?? null, order,
+      );
+    }
+  }
+
+  _processDirtyOps(index) {
+    if (index.dirtyOps.size === 0) return;
+    for (const operationId of index.dirtyOps) {
+      this._rebuildPendingOp(index, operationId);
+    }
+    index.dirtyOps.clear();
+    index.pendingIntentsCache = null;
+  }
+
+  _getIndex() {
+    const records = this.ledger.records;
+    let index = this._indexCache;
+    if (index
+      && index.recordsRef === records
+      && records.length >= index.length
+      && (index.length === 0 || records[index.length - 1]?.checksum === index.lastChecksum)) {
+      for (let position = index.length; position < records.length; position += 1) {
+        this._foldRecord(index, records[position], position);
+      }
+      this._processDirtyOps(index);
+      index.length = records.length;
+      index.lastChecksum = records.length > 0 ? records[records.length - 1]?.checksum ?? null : null;
+      return index;
+    }
+    index = this._createIndex(records);
+    for (let position = 0; position < records.length; position += 1) {
+      this._foldRecord(index, records[position], position);
+    }
+    this._processDirtyOps(index);
+    index.length = records.length;
+    index.lastChecksum = records.length > 0 ? records[records.length - 1]?.checksum ?? null : null;
     this._indexCache = index;
     return index;
   }
@@ -650,18 +742,18 @@ export class DeletionLedger {
   }
 
   _pendingIntents() {
-    return this._getIndex().pendingIntents;
+    const index = this._getIndex();
+    if (index.pendingIntentsCache === null) {
+      index.pendingIntentsCache = [...index.pendingIntentsByOp.values()].sort((a, b) => (
+        (Number.isSafeInteger(a.seq) ? a.seq : 0) - (Number.isSafeInteger(b.seq) ? b.seq : 0)
+        || String(a.operationId ?? '').localeCompare(String(b.operationId ?? ''))
+      ));
+    }
+    return index.pendingIntentsCache;
   }
 
   _epochOf(domain) {
-    let max = 0;
-    for (const record of this._deletions()) {
-      if (record.domain !== domain) continue;
-      if (record.event === 'committed' || record.event === 'delete_intent') {
-        if (Number.isSafeInteger(record.deletionEpoch) && record.deletionEpoch > max) max = record.deletionEpoch;
-      }
-    }
-    return max;
+    return this._getIndex().epochByDomain.get(domain) ?? 0;
   }
 
   epochOf(domain) {
@@ -672,10 +764,8 @@ export class DeletionLedger {
   epochs() {
     if (!this.available) return null;
     const out = {};
-    for (const record of this._deletions()) {
-      if (record.domain && Number.isSafeInteger(record.deletionEpoch)) {
-        out[record.domain] = Math.max(out[record.domain] ?? 0, record.deletionEpoch);
-      }
+    for (const [domain, epoch] of this._getIndex().epochByDomain) {
+      if (Number.isSafeInteger(epoch)) out[domain] = epoch;
     }
     return out;
   }
@@ -765,8 +855,9 @@ export class DeletionLedger {
     if (tombstones.length === 0) {
       throw new DeletionLedgerError(422, 'validation_failed', 'committed 至少需要一个 tombstone', undefined, false);
     }
-    const existingTombstones = new Set(this._committed().map((record) => record.tombstoneId));
-    const intent = this._deletions().find((record) => record.event === 'delete_intent' && record.operationId === operationId) ?? null;
+    const index = this._getIndex();
+    const existingTombstones = index.committedTombstoneIds;
+    const intent = index.intentByOperation.get(operationId) ?? null;
     const out = [];
     const operationDomain = tombstones[0]?.domain ?? intent?.domain ?? 'default';
     const operationEpoch = Number.isSafeInteger(intent?.deletionEpoch)
@@ -942,8 +1033,13 @@ export class DeletionLedger {
         reason: this.unavailableReason ?? 'ledger_unavailable',
       };
     }
+    if (filters.scope !== undefined && filters.scope !== null
+      && !['domain', 'thread', 'record', 'detail'].includes(filters.scope)) {
+      throw new DeletionLedgerError(422, 'validation_failed', 'scope 非法', { field: 'scope' }, false);
+    }
     const normalized = {
       since: filters.since,
+      scope: typeof filters.scope === 'string' ? filters.scope : undefined,
       threadId: typeof filters.threadId === 'string' ? filters.threadId : undefined,
       domain: typeof filters.domain === 'string' ? filters.domain : undefined,
       recordId: typeof filters.recordId === 'string' ? filters.recordId : undefined,

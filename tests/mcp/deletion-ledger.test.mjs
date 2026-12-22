@@ -5,6 +5,7 @@
 
 import {
   chmodSync,
+  copyFileSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -365,6 +366,7 @@ describe('DeletionLedger direct contract', () => {
       { detailId: 'det_p' }, { detailId: 'ci_det_p' }, { detailId: 'rec_parent_p' },
       { clientItemId: 'ci_rec_p' }, { clientItemId: 'ci_det_p' }, { clientItemId: 'ci_legacy' },
       { clientItemId: 'ci_rec_p', contentHash: `sha256:${'f'.repeat(64)}`, hashKind: 'record_semantic' },
+      { clientItemId: 'ci_new_hash_only', contentHash: `sha256:${hash}`, hashKind: 'record_semantic' },
       { contentHash: `sha256:${hash}`, hashKind: 'record_semantic' },
       { contentHash: 'e'.repeat(64), hashKind: 'chunk_text' },
       { requestIds: ['req_rec_p'] }, { requestId: 'req_rec_p_2' },
@@ -398,4 +400,144 @@ describe('DeletionLedger direct contract', () => {
     expect(typedHashRelation(legacyEntry, { contentHash: 'f'.repeat(64), hashKind: 'record_semantic' })).toBe('mismatch');
     expect(typedHashRelation(legacyEntry, { contentHash: 'e'.repeat(64), hashKind: 'chunk_text' })).toBe('incomparable');
   });
+
+
+  it('query scope filter validates enum and filters tombstones/intents before total/pagination', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir);
+    await ledger.init();
+    await ledger.appendCommitted({
+      operationId: 'scope_ops',
+      tombstones: [
+        { targetType: 'record', targetId: 'rec_s', tombstoneId: 'del_rec_s', scope: 'record', domain: 'agent:scope', deletedAt: 100, reason: 'record_deleted' },
+        { targetType: 'detail', targetId: 'det_s', tombstoneId: 'del_det_s', scope: 'detail', domain: 'agent:scope', deletedAt: 100, reason: 'detail_deleted' },
+        { targetType: 'record', targetId: 'rec_dom_s', tombstoneId: 'del_dom_s', scope: 'domain', domain: 'agent:scope', deletedAt: 100, reason: 'domain_delete' },
+        { targetType: 'record', targetId: 'rec_th_s', tombstoneId: 'del_th_s', scope: 'thread', domain: 'agent:scope', threadId: 'th_s', deletedAt: 100, reason: 'thread_delete' },
+      ],
+    });
+    await ledger.appendIntent({
+      operationId: 'scope_intent_detail',
+      scope: 'detail',
+      domain: 'agent:scope',
+      targets: [{ targetType: 'detail', targetId: 'det_pending_s', tombstoneId: 'del_det_pending_s' }],
+      requestedAt: 200,
+    });
+    const recordQ = await ledger.query({ scope: 'record' });
+    expect(recordQ.total).toBe(1);
+    expect(recordQ.committed.map((entry) => entry.tombstoneId)).toEqual(['del_rec_s']);
+    const detailQ = await ledger.query({ scope: 'detail' });
+    expect(detailQ.committed.map((entry) => entry.tombstoneId)).toEqual(['del_det_s']);
+    expect(detailQ.pendingIntents.map((entry) => entry.operationId)).toEqual(['scope_intent_detail']);
+    expect(detailQ.total).toBe(2);
+    const domainQ = await ledger.query({ scope: 'domain', domain: 'agent:scope' });
+    expect(domainQ.committed.map((entry) => entry.tombstoneId)).toEqual(['del_dom_s']);
+    expect(domainQ.total).toBe(1);
+    const threadQ = await ledger.query({ scope: 'thread', threadId: 'th_s' });
+    expect(threadQ.committed.map((entry) => entry.tombstoneId)).toEqual(['del_th_s']);
+    expect(threadQ.total).toBe(1);
+    const paged = await ledger.query({ scope: 'detail', limit: 1, offset: 0 });
+    expect(paged.total).toBe(2);
+    expect(paged.pendingIntents).toHaveLength(1);
+    expect(paged.committed).toHaveLength(0);
+    expect(paged.hasMore).toBe(true);
+    await expect(ledger.query({ scope: 'bogus' })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('incremental index matches a fresh full-build instance after random mixed intent/committed/aborted sequence', async () => {
+    const dirA = tempDir();
+    const ledgerA = newLedger(dirA);
+    await ledgerA.init();
+    let seed = 0x12345678;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    const domains = ['agent:opencode', 'agent:other'];
+    const scopes = ['record', 'detail', 'domain', 'thread'];
+    const pendingOps = [];
+    const origins = [];
+    for (let i = 0; i < 36; i += 1) {
+      const operationId = `mix_op_${i}`;
+      const domain = domains[Math.floor(rand() * domains.length)];
+      const scope = scopes[Math.floor(rand() * scopes.length)];
+      const recordId = `mix_rec_${i}`;
+      const detailId = `mix_det_${i}`;
+      const useMixed = rand() < 0.35;
+      const targets = useMixed
+        ? [
+          { targetType: 'record', targetId: recordId, tombstoneId: `mix_t_rec_${i}` },
+          { targetType: 'detail', targetId: detailId, tombstoneId: `mix_t_det_${i}` },
+        ]
+        : [{ targetType: scope === 'detail' ? 'detail' : 'record', targetId: scope === 'detail' ? detailId : recordId, tombstoneId: `mix_t_${i}` }];
+      await ledgerA.appendIntent({
+        operationId,
+        scope,
+        domain,
+        ...(scope === 'thread' ? { threadId: `th_mix_${i % 3}` } : {}),
+        targets,
+        batchIds: [`b_mix_${i % 5}`],
+        requestIds: [`req_mix_${i % 7}`],
+        sourceChunkIds: [`c_mix_${i % 6}`],
+        requestedAt: T0 + i,
+      });
+      pendingOps.push({ operationId, i, targets, domain, scope });
+      origins.push(
+        { recordId },
+        { detailId },
+        { recordId: `mix_rec_missing_${i}` },
+        { clientItemId: `ci_mix_${i % 7}` },
+        { batchIds: [`b_mix_${i % 5}`] },
+        { sourceChunkIds: [`c_mix_${i % 6}`] },
+        { domain, createdAt: T0 + i + 1, batchId: 'b_new', requestIds: ['req_new'], sourceChunkIds: ['c_new'], b1: true, explicit: false },
+        { domain, threadId: 'th_mix_0', createdAt: T0 + i + 1, batchId: 'b_new', requestIds: ['req_new'], sourceChunkIds: ['c_new'], b1: true, explicit: false },
+      );
+      // Interleave reads so the incremental cache is exercised between appends.
+      if (i % 2 === 0) {
+        ledgerA.matchesDeletion(origins[origins.length - 1]);
+        ledgerA.epochOf(domain);
+        ledgerA.pendingIntents();
+      }
+      const action = rand();
+      if (action < 0.55) {
+        await ledgerA.appendCommitted({
+          operationId,
+          tombstones: targets.map((target, index) => ({
+            targetType: target.targetType,
+            targetId: target.targetId,
+            tombstoneId: target.tombstoneId,
+            scope,
+            domain,
+            ...(scope === 'thread' ? { threadId: `th_mix_${i % 3}` } : {}),
+            ...(useMixed && index === 0 ? { recordIds: [recordId] } : {}),
+            deletedAt: T0 + 100 + i,
+            reason: target.targetType === 'detail' ? 'detail_deleted' : (scope === 'domain' ? 'domain_delete' : scope === 'thread' ? 'thread_delete' : 'record_deleted'),
+          })),
+        });
+      } else if (action < 0.75) {
+        await ledgerA.appendAborted({ operationId, abortedAt: T0 + 200 + i, reason: 'aborted' });
+      }
+      if (i % 3 === 0) {
+        ledgerA.matchesDeletion(origins[origins.length - 1]);
+        ledgerA.epochOf(domain);
+      }
+    }
+    const dirB = tempDir();
+    copyFileSync(join(dirA, DELETION_LEDGER_FILE), join(dirB, DELETION_LEDGER_FILE));
+    const ledgerB = newLedger(dirB);
+    await ledgerB.init();
+    expect(ledgerA._deletions()).toEqual(ledgerB._deletions());
+    expect(ledgerA._committed()).toEqual(ledgerB._committed());
+    expect(ledgerA.pendingIntents()).toEqual(ledgerB.pendingIntents());
+    expect(ledgerA.epochs()).toEqual(ledgerB.epochs());
+    const queryA = await ledgerA.query({ limit: 200 }, { now: T0 });
+    const queryB = await ledgerB.query({ limit: 200 }, { now: T0 });
+    expect(queryA).toEqual(queryB);
+    for (const origin of origins) {
+      const a = ledgerA.matchesDeletion(origin);
+      const b = ledgerB.matchesDeletion(origin);
+      expect({ origin, blocked: a.blocked, state: a.state, tombstoneId: a.tombstoneId ?? null, operationId: a.operationId ?? null })
+        .toEqual({ origin, blocked: b.blocked, state: b.state, tombstoneId: b.tombstoneId ?? null, operationId: b.operationId ?? null });
+    }
+  });
+
 });

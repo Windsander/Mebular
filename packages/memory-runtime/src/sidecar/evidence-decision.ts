@@ -244,10 +244,26 @@ export function classifyB1Evidence(
       meta: context.meta,
     })
     : inputText;
+  const summaryOnly = context?.quoteKind === 'summary';
   const value = typeof assertedValue === 'string' ? assertedValue : undefined;
   const profile: B1EvidenceProfile = options?.profile === 'skill' ? 'skill' : 'assertion';
+  if (safeText.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits) {
+    const cappedScope = Object.freeze({
+      start: 0,
+      end: safeText.length,
+      truncated: true,
+      capped: true,
+      windowCodeUnits: B1_DIRECTNESS_LIMITS.windowCodeUnits,
+      tokenCount: 0,
+      clauseCount: 0,
+      sentenceCount: 0,
+      maxNesting: 0,
+      blockerCount: 0,
+    });
+    return governanceDecision('undecided', 'SCOPE_OR_TOKEN_CAP', 'SCOPE_OR_TOKEN_CAP', [], [], cappedScope);
+  }
   const trimmed = safeText.trim();
-  if (!trimmed) {
+  if (!trimmed && !summaryOnly) {
     const scope = computeB1Scope(safeText, value, [], false);
     return governanceDecision('undecided', 'EMPTY', 'EMPTY', [], [], scope);
   }
@@ -257,6 +273,10 @@ export function classifyB1Evidence(
     clauseId: hit.clauseId,
     offset: hit.offset,
   }));
+  if (summaryOnly) {
+    blockers.unshift(Object.freeze({ code: 'SUMMARY_ONLY', clauseId: 's0c0', offset: 0 }));
+    if (blockers.length > B1_DIRECTNESS_LIMITS.maxBlockers) blockers.length = B1_DIRECTNESS_LIMITS.maxBlockers;
+  }
   const scope = computeB1Scope(safeText, value, blockers, collected.capped);
   if (blockers.length > 0) {
     const primary = selectPrimaryBlocker(blockers)!;
@@ -293,8 +313,9 @@ export function classifyB1Directness(
   _options?: { requireDirectSupport?: boolean },
 ): B1DirectnessClassification {
   const safeText = typeof text === 'string' ? text : '';
-  const normalized = normalizeB1PossessiveSpacing(safeText);
-  const decision = classifyB1Evidence(normalized, assertedValue, { profile: 'assertion' });
+  const decision = safeText.length > B1_DIRECTNESS_LIMITS.maxInputCodeUnits
+    ? classifyB1Evidence(safeText, assertedValue, { profile: 'assertion' })
+    : classifyB1Evidence(normalizeB1PossessiveSpacing(safeText), assertedValue, { profile: 'assertion' });
   return { trusted: decision.outcome === 'direct', ruleId: directnessRuleIdFor(decision) };
 }
 
@@ -350,7 +371,7 @@ export function parseB1Stage2Output(raw: unknown): B1Stage2Output {
     return (B1_STAGE2_OUTPUTS as readonly string[]).includes(raw) ? raw as B1Stage2Output : 'abstain';
   }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'abstain';
-  const keys = Object.keys(raw);
+  const keys = Reflect.ownKeys(raw);
   if (keys.length !== 1 || keys[0] !== 'output') return 'abstain';
   const value = (raw as { output?: unknown }).output;
   return typeof value === 'string' && (B1_STAGE2_OUTPUTS as readonly string[]).includes(value)

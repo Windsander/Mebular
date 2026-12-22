@@ -1,7 +1,13 @@
 // §5 Tokenizer/segmenter: bounded linear tokenizer with UTF-16 offsets and value overlay.
 import { normalizeB1 } from './normalization.js';
 import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
-import { b1GrammarLongestCjkPrefix } from './evidence-grammar.js';
+import {
+  b1GrammarIsClosedWord,
+  b1GrammarList,
+  b1GrammarLongestCjkPrefix,
+  isB1GrammarToken,
+  type B1GrammarCategory,
+} from './evidence-grammar.js';
 
 export function normalizeB1PossessiveSpacing(input: string): string {
   return input.replace(/([\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{S}\p{Cf}])\s*['’]\s*s\b/gu, "$1's");
@@ -69,6 +75,97 @@ export function consumeB1SymbolCluster(text: string, start: number): number {
   return index;
 }
 
+const B1_VALUE_BLOCKED_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze([
+  'enConj', 'enConditional', 'zhConditional', 'zhReason', 'enReason',
+  'enNeg', 'zhNeg', 'enModal', 'zhModal', 'enPronOther', 'zhAnaphor',
+  'enReportVerbs', 'enPerception', 'zhPerception', 'enHedge', 'zhHedge',
+  'zhQuestion', 'zhHistory', 'enHistory', 'zhAttributionMarkers', 'zhAttributionPreps',
+  'enAssertVerbs', 'zhAssertVerbs', 'zhAssertAux', 'enDirectiveVerb', 'enDirectiveFrame',
+  'enCopula', 'schemaEn', 'schemaZh', 'enFirstPerson', 'zhFirstPerson', 'enGerund',
+] as const);
+const B1_VALUE_BLOCKED_PHRASE_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze([
+  'enHistory', 'enExternalPhrases', 'enDirectivePhrases',
+] as const);
+
+function nextNonPunctToken(tokens: readonly B1Token[], index: number, endBound: number): number {
+  for (let cursor = index + 1; cursor < endBound; cursor += 1) {
+    if (tokens[cursor]!.kind !== 'punct') return cursor;
+  }
+  return -1;
+}
+function tokenStartsGrammarPhrase(
+  tokens: readonly B1Token[],
+  index: number,
+  endBound: number,
+  phrase: string,
+): boolean {
+  const parts = phrase.toLowerCase().split(/\s+/u).filter(Boolean);
+  if (parts.length < 2 || index + parts.length > endBound) return false;
+  for (let offset = 0; offset < parts.length; offset += 1) {
+    const token = tokens[index + offset]!;
+    if (token.kind !== 'word' || token.norm !== parts[offset]) return false;
+  }
+  return true;
+}
+export function tokenIsInflectedClosedVerb(norm: string): boolean {
+  if (norm.length < 3) return false;
+  const stems: string[] = [];
+  if (norm.endsWith('s')) stems.push(norm.slice(0, -1));
+  if (norm.endsWith('es')) stems.push(norm.slice(0, -2));
+  if (norm.endsWith('ed')) {
+    const base = norm.slice(0, -2);
+    stems.push(base);
+    if (base.length > 2 && base.at(-1) === base.at(-2)) stems.push(base.slice(0, -1));
+  }
+  for (const stem of stems) {
+    if (isB1GrammarToken('enAssertVerbs', stem)
+      || isB1GrammarToken('enReportVerbs', stem)
+      || isB1GrammarToken('enDirectiveVerb', stem)
+      || isB1GrammarToken('enDirectiveFrame', stem)) return true;
+  }
+  return false;
+}
+function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, endBound: number): boolean {
+  const token = tokens[index]!;
+  if (token.kind === 'punct') return /[()[\]{}（）【】「」『』"'“”‘’.,;:!?，。；：！？、]/u.test(token.raw);
+  if (token.kind === 'symbol') return false;
+  if (token.kind !== 'word' && token.kind !== 'cjk' && token.kind !== 'other-letter') return false;
+  const norm = token.norm;
+  if (token.kind === 'word') {
+    if (/'s$/u.test(norm)) return true;
+    if (tokenIsInflectedClosedVerb(norm)) return true;
+    if (isB1GrammarToken('enAttributionPreps', norm)) {
+      const nextIndex = nextNonPunctToken(tokens, index, endBound);
+      if (nextIndex < 0) return true;
+      const next = tokens[nextIndex]!;
+      if (next.kind === 'word' && (isB1GrammarToken('enFirstPerson', next.norm)
+        || isB1GrammarToken('enPronOther', next.norm)
+        || isB1GrammarToken('enDet', next.norm))) return true;
+      if (next.kind === 'word' && !b1GrammarIsClosedWord(next.norm)) return true;
+      if (next.kind !== 'word') return true;
+      return false;
+    }
+    if (isB1GrammarToken('enDirectiveMarkers', norm)) return true;
+  }
+  for (const category of B1_VALUE_BLOCKED_CATEGORIES) {
+    if (isB1GrammarToken(category, norm)) return true;
+  }
+  for (const category of B1_VALUE_BLOCKED_PHRASE_CATEGORIES) {
+    for (const phrase of b1GrammarList(category)) {
+      if (tokenStartsGrammarPhrase(tokens, index, endBound, phrase)) return true;
+    }
+  }
+  return false;
+}
+export function b1ValueTextHasBlockedStructure(value: string): boolean {
+  if (typeof value !== 'string' || value.trim().length === 0) return false;
+  const { tokens, capped } = tokenizeB1Capped(value);
+  if (capped) return true;
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokenIsBlockedValueToken(tokens, index, tokens.length)) return true;
+  }
+  return false;
+}
 export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | undefined): void {
   if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return;
   const valueCompact = normalizeB1(assertedValue).toLowerCase().replace(/\s+/gu, '');
@@ -78,7 +175,11 @@ export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | un
     for (let end = start; end < tokens.length; end += 1) {
       joined += tokens[end]!.norm.replace(/\s+/gu, '');
       if (joined === valueCompact) {
-        for (let mark = start; mark <= end; mark += 1) tokens[mark]!.isValue = true;
+        let admissibleEnd = end;
+        for (let cursor = start; cursor <= end; cursor += 1) {
+          if (tokenIsBlockedValueToken(tokens, cursor, end + 1)) { admissibleEnd = cursor - 1; break; }
+        }
+        for (let mark = start; mark <= admissibleEnd; mark += 1) tokens[mark]!.isValue = true;
         start = end;
         break;
       }

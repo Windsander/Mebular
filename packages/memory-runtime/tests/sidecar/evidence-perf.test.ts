@@ -101,7 +101,16 @@ const after1 = process.memoryUsage().heapUsed;
 run(3);
 global.gc();
 const after2 = process.memoryUsage().heapUsed;
-process.stdout.write(JSON.stringify({ base, after1, after2, delta: after2 - after1 }));
+const hugeText = 'x'.repeat(500000);
+const hugeDecision = ev.classifyB1Evidence(hugeText, 'VS Code');
+if (hugeDecision.outcome !== 'undecided' || hugeDecision.reason !== 'SCOPE_OR_TOKEN_CAP'
+  || !hugeDecision.scope.capped || hugeDecision.scope.end !== hugeText.length) {
+  throw new Error('huge input budget failed');
+}
+process.stdout.write(JSON.stringify({
+  base, after1, after2, delta: after2 - after1,
+  hugeReason: hugeDecision.reason, hugeCapped: hugeDecision.scope.capped,
+}));
 `;
     writeFileSync(scriptPath, script, 'utf8');
     const result = spawnSync(
@@ -110,8 +119,13 @@ process.stdout.write(JSON.stringify({ base, after1, after2, delta: after2 - afte
       { cwd: process.cwd(), encoding: 'utf8', timeout: 30_000 },
     );
     expect({ status: result.status, stderr: result.stderr }).toMatchObject({ status: 0 });
-    const metrics = JSON.parse(result.stdout) as { base: number; after1: number; after2: number; delta: number };
+    const metrics = JSON.parse(result.stdout) as {
+      base: number; after1: number; after2: number; delta: number;
+      hugeReason: string; hugeCapped: boolean;
+    };
     expect(metrics.after2).toBeLessThan(48 * 1024 * 1024);
     expect(Math.abs(metrics.delta)).toBeLessThan(8 * 1024 * 1024);
+    expect(metrics.hugeReason).toBe('SCOPE_OR_TOKEN_CAP');
+    expect(metrics.hugeCapped).toBe(true);
   });
 });

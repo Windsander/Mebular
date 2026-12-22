@@ -149,14 +149,20 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   const lists = Object.freeze(Object.fromEntries(
     Object.entries(raw).map(([category, words]) => [category, Object.freeze([...new Set(words)])]),
   )) as unknown as Readonly<Record<B1GrammarCategory, readonly string[]>>;
-  const sets = Object.freeze(Object.fromEntries(
-    Object.entries(lists).map(([category, words]) => [category, new Set(words)]),
-  )) as unknown as Readonly<Record<B1GrammarCategory, ReadonlySet<string>>>;
   const entries: B1GrammarEntry[] = [];
   for (const category of Object.keys(raw) as B1GrammarCategory[]) {
     const meta = categoryMeta[category];
+    if (!meta || !meta.role || !meta.lang) {
+      throw new Error(`B1_EVIDENCE_GRAMMAR_V1 missing category metadata: ${category}`);
+    }
     for (const s of lists[category]) entries.push(Object.freeze({ s, lang: meta.lang, role: meta.role }));
   }
+  const categoryKeys = Object.keys(categoryMeta);
+  const rawKeys = Object.keys(raw);
+  if (categoryKeys.length !== rawKeys.length || rawKeys.some((key) => !Object.prototype.hasOwnProperty.call(categoryMeta, key))) {
+    throw new Error('B1_EVIDENCE_GRAMMAR_V1 category metadata mismatch');
+  }
+  for (const meta of Object.values(categoryMeta)) Object.freeze(meta);
   const frozenRules: B1GrammarRule[] = rules.map((rule) => Object.freeze({
     ...rule,
     template: Object.freeze([...rule.template]),
@@ -168,23 +174,34 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   if (entriesCount > 220 || frozenRules.length > 16 || bytes > 8 * 1024 || hash !== B1_EVIDENCE_GRAMMAR_HASH) {
     throw new Error(`B1_EVIDENCE_GRAMMAR_V1 budget exceeded: entries=${entriesCount} bytes=${bytes} hash=${hash}`);
   }
-  const closedWords = new Set<string>();
-  const cjkPrefixEntries = new Set<string>();
-  for (const entry of entries) {
-    if (!entry.s.includes(' ')) closedWords.add(entry.s);
-    else for (const part of entry.s.split(/\s+/u)) if (part) closedWords.add(part.toLowerCase());
-    if (entry.lang === 'zh' && /^[\p{Script=Han}]+$/u.test(entry.s)) cjkPrefixEntries.add(entry.s);
-  }
   return Object.freeze({
     version: B1_EVIDENCE_GRAMMAR_VERSION,
     hash,
     lists,
-    sets,
     entries: Object.freeze(entries),
     rules: Object.freeze(frozenRules),
-    closedWords,
-    cjkPrefixEntries,
     canonicalBytes: bytes,
+  });
+})();
+
+const B1_GRAMMAR_LOOKUP = (() => {
+  const tokenIndex: Record<string, Readonly<Record<string, true>>> = {};
+  for (const category of Object.keys(raw) as B1GrammarCategory[]) {
+    const dict: Record<string, true> = Object.create(null) as Record<string, true>;
+    for (const token of B1_EVIDENCE_GRAMMAR_V1.lists[category]) dict[token] = true;
+    tokenIndex[category] = Object.freeze(dict);
+  }
+  const closedIndex: Record<string, true> = Object.create(null) as Record<string, true>;
+  const cjkIndex: Record<string, true> = Object.create(null) as Record<string, true>;
+  for (const entry of B1_EVIDENCE_GRAMMAR_V1.entries) {
+    if (!entry.s.includes(' ')) closedIndex[entry.s] = true;
+    else for (const part of entry.s.split(/\s+/u)) if (part) closedIndex[part.toLowerCase()] = true;
+    if (entry.lang === 'zh' && /^[\p{Script=Han}]+$/u.test(entry.s)) cjkIndex[entry.s] = true;
+  }
+  return Object.freeze({
+    tokenIndex: Object.freeze(tokenIndex),
+    closedIndex: Object.freeze(closedIndex),
+    cjkIndex: Object.freeze(cjkIndex),
   });
 })();
 
@@ -195,16 +212,16 @@ export function b1GrammarList(category: B1GrammarCategory): readonly string[] {
   return B1_EVIDENCE_GRAMMAR_V1.lists[category];
 }
 export function isB1GrammarToken(category: B1GrammarCategory, token: string): boolean {
-  return B1_EVIDENCE_GRAMMAR_V1.sets[category].has(token);
+  return B1_GRAMMAR_LOOKUP.tokenIndex[category]?.[token] === true;
 }
 export function b1GrammarIsClosedWord(token: string): boolean {
-  return B1_EVIDENCE_GRAMMAR_V1.closedWords.has(token);
+  return B1_GRAMMAR_LOOKUP.closedIndex[token] === true;
 }
 export function b1GrammarLongestCjkPrefix(text: string, index: number): string | null {
   const maxLen = Math.min(4, text.length - index);
   for (let len = maxLen; len >= 1; len -= 1) {
     const candidate = text.slice(index, index + len);
-    if (B1_EVIDENCE_GRAMMAR_V1.cjkPrefixEntries.has(candidate)) return candidate;
+    if (B1_GRAMMAR_LOOKUP.cjkIndex[candidate] === true) return candidate;
   }
   return null;
 }
@@ -213,4 +230,19 @@ export function b1GrammarEntryCount(): number {
 }
 export function b1GrammarRuleIds(): readonly string[] {
   return B1_EVIDENCE_GRAMMAR_V1.rules.map((rule) => rule.id);
+}
+export function b1GrammarMeta(): Readonly<{
+  version: string;
+  hash: string;
+  entries: number;
+  bytes: number;
+  rules: number;
+}> {
+  return Object.freeze({
+    version: B1_EVIDENCE_GRAMMAR_V1.version,
+    hash: B1_EVIDENCE_GRAMMAR_V1.hash,
+    entries: B1_EVIDENCE_GRAMMAR_V1.entries.length,
+    bytes: B1_EVIDENCE_GRAMMAR_V1.canonicalBytes,
+    rules: B1_EVIDENCE_GRAMMAR_V1.rules.length,
+  });
 }

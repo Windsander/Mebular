@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';
 import * as normalizationModule from '../../src/sidecar/normalization.js';
+import { B1_EVIDENCE_GRAMMAR_V1, b1GrammarMeta } from '../../src/sidecar/evidence-grammar.js';
 import {
   classifyB1Directness,
   classifyB1Evidence,
@@ -78,8 +79,35 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     expect(rules.length).toBeLessThanOrEqual(16);
     const version = /const B1_EVIDENCE_GRAMMAR_VERSION = '([^']+)'/u.exec(GRAMMAR_SOURCE)?.[1];
     const hash = /const B1_EVIDENCE_GRAMMAR_HASH = '([0-9a-f]{64})'/u.exec(GRAMMAR_SOURCE)?.[1];
+    const pinnedHash = 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330';
     expect(version).toBe('b1-evidence-grammar-v3');
+    expect(hash).toBe(pinnedHash);
+    expect(entries).toBe(211);
+    expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBe(3109);
+    expect(rules).toHaveLength(5);
     expect(hash).toBe(createHash('sha256').update(`${version}\n${canonicalGrammar}`, 'utf8').digest('hex'));
+    expect(b1GrammarMeta()).toEqual({
+      version: 'b1-evidence-grammar-v3',
+      hash: pinnedHash,
+      entries: 211,
+      bytes: 3109,
+      rules: 5,
+    });
+    expect(Object.isFrozen(b1GrammarMeta())).toBe(true);
+    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1)).toBe(true);
+    expect(Reflect.ownKeys(B1_EVIDENCE_GRAMMAR_V1).sort()).toEqual([
+      'canonicalBytes', 'entries', 'hash', 'lists', 'rules', 'version',
+    ]);
+    expect(Object.values(B1_EVIDENCE_GRAMMAR_V1).some((value) => value instanceof Set)).toBe(false);
+    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.entries)).toBe(true);
+    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.rules)).toBe(true);
+    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.lists.enFirstPerson)).toBe(true);
+    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.entries[0])).toBe(true);
+    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.rules[0])).toBe(true);
+    expect(() => { (B1_EVIDENCE_GRAMMAR_V1.entries as unknown[]).push('mutated'); }).toThrow();
+    expect(() => { (B1_EVIDENCE_GRAMMAR_V1.rules as unknown[]).push('mutated'); }).toThrow();
+    expect(GRAMMAR_SOURCE).not.toMatch(/sets\s*:/u);
+    expect(GRAMMAR_SOURCE).not.toMatch(/closedWords\s*:/u);
     expect(GRAMMAR_SOURCE).toContain('entriesCount > 220');
     expect(GRAMMAR_SOURCE).toContain('frozenRules.length > 16');
     expect(GRAMMAR_SOURCE).toContain('bytes > 8 * 1024');
@@ -126,7 +154,7 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
       'evidence-blockers.ts': ['./evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js', './evidence-structure.js'],
       'evidence-rules.ts': ['./normalization.js', './evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js', './evidence-structure.js'],
       'evidence-decision.ts': ['./normalization.js', './evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js', './evidence-structure.js', './evidence-blockers.js', './evidence-rules.js'],
-      'evidence.ts': ['node:crypto', './normalization.js', './evidence-types.js', './evidence-structure.js', './evidence-decision.js'],
+      'evidence.ts': ['node:crypto', './normalization.js', './evidence-types.js', './evidence-structure.js', './evidence-tokenizer.js', './evidence-decision.js'],
     };
     for (const file of MODULE_FILES) {
       const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -188,9 +216,56 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
     expect(parseB1Stage2Output({ output: 'observation_only', confidence: 1 })).toBe('abstain');
     const decision: B1EvidenceDecision = classifyB1Evidence('I use VS Code', 'VS Code');
     expect(decision.grammarVersion).toBe('b1-evidence-grammar-v3');
-    expect(decision.grammarHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(decision.grammarHash).toBe('d20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330');
     expect(decision.outcome).toBe('direct');
     expect(routeUndecided(decision)).toBe('none');
+  });
+
+  it('scans structure/tokenizer word literals against grammar + minimal frozen template allowlist', () => {
+    const rawBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(GRAMMAR_SOURCE)?.[1] ?? '';
+    const rawObj = new Function(`"use strict"; return ({${rawBlock}});`)() as Record<string, readonly string[]>;
+    const grammarTokens = new Set(Object.values(rawObj).flat());
+    const structuralAllowlist: Record<string, readonly string[]> = {
+      b1ChineseDirectiveSlotFromText: ['请记住', '以后', '都', '使用', '编辑'],
+      matchB1S1EnglishClause: ['i', 'we'],
+      matchB1S2English: ['my', 'our', 'that', 'which'],
+      matchB1S2Chinese: ['我的', '是', '为'],
+      matchB1S3English: ['the', 'i', 'we'],
+      matchB1S3Chinese: ['是', '为', '我选的', '我的首选编辑器', '我的决定', '我的选择'],
+      matchB1S4English: ['i', 'want', 'you', 'to'],
+      matchB1S6HedgeEnglish: ['i', 'think', 'we', 'using', 'is', 'good'],
+      matchB1S6HedgeChinese: ['我觉得'],
+      b1ClauseHasAnaphor: ['it', 'them', 'this', 'that', 'these', 'those'],
+      clauseHasB1VendorOrigin: ['from', 'by'],
+      sentenceHasB1ThirdPartyPossessive: ['my', 'our', 'it', 'there', 'what'],
+      sentenceHasB1PrepositionalAttribution: ['by', 'from', 'to', 'now', 'on', 'used', 'per'],
+      b1SentenceHasFirstPersonMarker: ['i', 'we', 'me', 'us'],
+      ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
+      hasB1NegationCue: ["n't"],
+      tokenIsInflectedClosedVerb: ['s', 'es', 'ed'],
+    };
+    const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
+    const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
+    const violations: string[] = [];
+    for (const file of ['evidence-structure.ts', 'evidence-tokenizer.ts']) {
+      const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      for (const node of sf.statements) {
+        if (!ts.isFunctionDeclaration(node) || !node.name) continue;
+        const literals = new Set<string>();
+        const collect = (inner: ts.Node): void => {
+          if (ts.isStringLiteral(inner) && wordLiteralRe.test(inner.text) && !controlWords.has(inner.text)) literals.add(inner.text);
+          ts.forEachChild(inner, collect);
+        };
+        collect(node.body!);
+        const allowed = structuralAllowlist[node.name.text] ?? [];
+        for (const literal of literals) {
+          if (!grammarTokens.has(literal) && !allowed.includes(literal)) {
+            violations.push(`${file}:${node.name.text}:${literal}`);
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it('de-permit mutation: disabling Phase B turns every core/non-core/filler expression non-direct', () => {

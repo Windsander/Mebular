@@ -3,6 +3,7 @@ import { normalizeB1 } from './normalization.js';
 import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
 import { b1GrammarList, isB1GrammarToken, type B1GrammarCategory } from './evidence-grammar.js';
 import {
+  b1ValueTextHasBlockedStructure,
   markB1ValueOverlay,
   tokenizeB1Capped,
   type B1Token,
@@ -14,16 +15,65 @@ import {
 const B1_AUTH_CONTEXT_WINDOW_CHARS = B1_DIRECTNESS_LIMITS.windowCodeUnits;
 export const B1_AUTH_CONTEXT_TRUNCATED_MARKER = '__B1_AUTH_CONTEXT_TRUNCATED__';
 
-function isB1InsideFencedCode(text: string, pos: number): boolean {
-  let offset = 0;
-  let open = false;
-  for (const line of text.split('\n')) {
-    const lineEnd = offset + line.length;
-    if (/^\s*(?:```|~~~)/u.test(line)) open = !open;
-    if (pos >= offset && pos <= lineEnd && open) return true;
-    offset = lineEnd + 1;
+export interface B1LineFenceBlock {
+  readonly start: number;
+  readonly end: number;
+  readonly closed: boolean;
+}
+
+interface B1FenceLineInfo {
+  readonly char: string;
+  readonly len: number;
+  readonly rest: string;
+}
+
+function parseB1FenceLine(line: string): B1FenceLineInfo | null {
+  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
+  if (!match) return null;
+  const fence = match[1]!;
+  return { char: fence[0]!, len: fence.length, rest: match[2] ?? '' };
+}
+
+/** Line-level markdown fence scan (optional indentation + fence run at line start). */
+export function b1ScanLineFences(text: string): B1LineFenceBlock[] {
+  const blocks: B1LineFenceBlock[] = [];
+  let open: { start: number; char: string; len: number } | null = null;
+  let pos = 0;
+  while (pos <= text.length) {
+    const newline = text.indexOf('\n', pos);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const lineNext = newline === -1 ? lineEnd : newline + 1;
+    const info = parseB1FenceLine(text.slice(pos, lineEnd));
+    if (info) {
+      if (!open) {
+        open = { start: pos, char: info.char, len: info.len };
+      } else if (info.char === open.char && info.len >= open.len && info.rest.trim().length === 0) {
+        blocks.push({ start: open.start, end: lineNext, closed: true });
+        open = null;
+      }
+    }
+    if (newline === -1) break;
+    pos = lineNext;
   }
-  return false;
+  if (open) blocks.push({ start: open.start, end: text.length, closed: false });
+  return blocks;
+}
+
+function stripB1ClosedFenceBlocks(text: string, base: number, blocks: readonly B1LineFenceBlock[]): string {
+  let out = '';
+  let cursor = base;
+  const end = base + text.length;
+  for (const block of blocks) {
+    if (!block.closed) continue;
+    const from = Math.max(base, block.start);
+    const to = Math.min(end, block.end);
+    if (to <= from) continue;
+    if (from > cursor) out += text.slice(cursor - base, from - base);
+    out += '\n';
+    cursor = Math.max(cursor, to);
+  }
+  if (cursor < end) out += text.slice(cursor - base);
+  return out;
 }
 
 function isB1TrueSentenceBoundaryDot(text: string, index: number): boolean {
@@ -58,28 +108,25 @@ export function resolveQuoteContext(entry: {
   if (typeof start !== 'number' || typeof end !== 'number' || start < 0 || end > chunk.text.length) {
     return quote;
   }
-  if (isB1InsideFencedCode(chunk.text, start)) {
+  const fenceBlocks = b1ScanLineFences(chunk.text);
+  if (fenceBlocks.some((block) => start < block.end && end > block.start)) {
     return '```\n' + chunk.text.slice(Math.max(0, start - 200), Math.min(chunk.text.length, end + 120));
   }
   const windowStart = Math.max(0, start - B1_AUTH_CONTEXT_WINDOW_CHARS);
   const prefixTruncated = windowStart > 0;
   let prefix = chunk.text.slice(windowStart, start);
+  prefix = stripB1ClosedFenceBlocks(prefix, windowStart, fenceBlocks);
   const quoteLineStart = chunk.text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
   const quoteLinePrefix = chunk.text.slice(quoteLineStart, start);
   const quoteInsideBlockquote = /^\s*>\s?/u.test(quoteLinePrefix);
-  const lastFence = [...prefix.matchAll(/(?:^|\n)[^\n]*(?:```|~~~)[^\n]*(?:\n|$)/gu)].at(-1);
-  if (lastFence && typeof lastFence.index === 'number') {
-    prefix = prefix.slice(lastFence.index + lastFence[0].length);
-  }
   if (!quoteInsideBlockquote) {
     prefix = prefix.replace(/(?:^|\n)[ \t]*>[^\n]*(?:\n|$)/gu, (matched) => (matched.endsWith('\n') ? '\n' : ''));
   }
   if (prefixTruncated) prefix = `${B1_AUTH_CONTEXT_TRUNCATED_MARKER} ${prefix}`;
   const quoteText = chunk.text.slice(start, end);
   let suffix = chunk.text.slice(end, end + B1_AUTH_CONTEXT_WINDOW_CHARS);
+  suffix = stripB1ClosedFenceBlocks(suffix, end, fenceBlocks);
   const suffixTruncated = chunk.text.length > end + B1_AUTH_CONTEXT_WINDOW_CHARS;
-  const fenceIdx = suffix.search(/```|~~~/u);
-  if (fenceIdx >= 0) suffix = suffix.slice(0, fenceIdx);
   if (suffixTruncated) suffix = `${suffix} ${B1_AUTH_CONTEXT_TRUNCATED_MARKER}`;
   return prefix + quoteText + suffix;
 }
@@ -221,6 +268,7 @@ export function b1SlotMatchesValue(slot: string, assertedValue: string | undefin
   const trimmedSlot = trimB1EdgePunctuation(slot);
   if (!trimmedSlot) return false;
   if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return true;
+  if (b1ValueTextHasBlockedStructure(assertedValue)) return false;
   const slotCompact = compactB1Normalized(trimmedSlot);
   if (!slotCompact) return false;
   const valueCompact = compactB1Normalized(assertedValue);

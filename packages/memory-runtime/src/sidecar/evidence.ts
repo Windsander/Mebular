@@ -46,6 +46,7 @@ import {
   type B1SourceChunkInput,
 } from './evidence-types.js';
 import { resolveQuoteContext } from './evidence-structure.js';
+import { b1ValueTextHasBlockedStructure } from './evidence-tokenizer.js';
 import { isB1DirectSkillContext } from './evidence-decision.js';
 
 export {
@@ -454,6 +455,7 @@ export function candidateValueMatchesQuote(
 ): boolean {
   const value = kind === 'fact' ? content.object : kind === 'preference' ? content.value : null;
   if (typeof value !== 'string' || value.length === 0) return false;
+  if (b1ValueTextHasBlockedStructure(value)) return false;
   const normalizedValue = normalizeB1(value);
   if (normalizedValue.length === 0) return false;
   return normalizeB1(quote).includes(normalizedValue);

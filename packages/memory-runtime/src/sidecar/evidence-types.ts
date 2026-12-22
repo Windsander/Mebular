@@ -13,6 +13,7 @@ export const B1_DIRECTNESS_LIMITS = Object.freeze({
   maxNesting: 4,
   maxBlockers: 32,
   maxSentenceScan: 64,
+  maxInputCodeUnits: 8192,
 });
 // §1 Public types and limits
 export const B1_EVIDENCE_VERSION = 1 as const;

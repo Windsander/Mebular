@@ -792,7 +792,10 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     }
     expect(evalPref('I use VS Code, but my mother said I should try Vim', 'I use VS Code'))
       .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    // Inline fences are ordinary content/symbols; legal line-level fences outside the quote stay isolated.
     expect(evalPref('I use VS Code ```json\n{"editor":"vim"}\n```', 'I use VS Code'))
+      .toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+    expect(evalPref('I use VS Code\n```json\n{"editor":"vim"}\n```', 'I use VS Code'))
       .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
     // A trailing independent report that actually carries the candidate value is rejected.
     expect(evalPref('I use VS Code and my mother recommends Vim', 'I use VS Code and my mother recommends Vim', 'Vim'))
@@ -4877,7 +4880,8 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       'B1_OPEN_VALID_TO', 'B1_SOURCE_CHUNK_ID_RE', 'B1_SHA256_HEX_RE', 'B1_ROLES',
       'B1_EVIDENCE_QUOTE_KINDS', 'B1_AUTH_CONTEXT_WINDOW_CHARS', 'B1_AUTH_CONTEXT_TRUNCATED_MARKER',
       'B1_EVIDENCE_RULE_PREFIX', 'B1_STAGE2_OUTPUTS', 'B1_STAGE2_ELIGIBLE_REASONS',
-      'raw', 'rules', 'categoryMeta', 'B1_BLOCKER_PRIORITY', 'B1_LEGACY_RULE_BY_BLOCKER',
+      'raw', 'rules', 'categoryMeta', 'B1_GRAMMAR_LOOKUP', 'B1_BLOCKER_PRIORITY', 'B1_LEGACY_RULE_BY_BLOCKER',
+      'B1_VALUE_BLOCKED_CATEGORIES', 'B1_VALUE_BLOCKED_PHRASE_CATEGORIES',
     ].sort());
     const limitsSf = sfOf('evidence-types.ts');
     const limitsNode = limitsSf.statements.find((node): node is ts.VariableStatement => ts.isVariableStatement(node)
@@ -4945,17 +4949,20 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       hasB1NegationCue: ["n't"],
       clauseHasB1SelfPossessiveModifierShape: ['my', 'our'],
       clauseHasB1ThirdPartySubjectSignal: ['i', 'we', 'you'],
-      clauseHasB1ThirdPartyContentAfterConjunction: ['and', 'but', 'or', 'nor', 'so', 'yet'],
+      clauseHasB1ThirdPartyContentAfterConjunction: ['and', 'but', 'or', 'nor', 'so', 'yet', 'i', 'we'],
       sentenceHasB1LooseSelfPossessiveShape: ['my', 'our', '我的', '是', '为'],
       sentenceHasB1AmbiguousCoordinatedSubject: ['i', 'we', 'and', 'or'],
       clauseHasB1EmbeddedHedgeThirdParty: ['you'],
       clauseHasB1ZhThirdPartyAttribution: ['是', '为', '的'],
       isEvidenceContextInput: ['chunk', 'quoteKind', 'meta'],
+      tokenIsInflectedClosedVerb: ['s', 'es', 'ed'],
+      parseB1FenceLine: ['\n'],
+      stripB1ClosedFenceBlocks: ['\n'],
     };
     const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
     const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
     const tokenLiteralViolations: string[] = [];
-    for (const file of ['evidence-blockers.ts', 'evidence-rules.ts', 'evidence-decision.ts']) {
+    for (const file of ['evidence-blockers.ts', 'evidence-rules.ts', 'evidence-decision.ts', 'evidence-structure.ts', 'evidence-tokenizer.ts']) {
       const { sf } = sourceFiles.find((entry) => entry.file === file)!;
       for (const node of sf.statements) {
         if (!ts.isFunctionDeclaration(node) || !node.name) continue;

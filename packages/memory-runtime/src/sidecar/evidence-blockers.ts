@@ -13,7 +13,9 @@ import {
   type B1GrammarCategory,
 } from './evidence-grammar.js';
 import {
+  b1ValueTextHasBlockedStructure,
   markB1ValueOverlay,
+  tokenIsInflectedClosedVerb,
   tokenizeB1Capped,
   type B1Token,
 } from './evidence-tokenizer.js';
@@ -23,6 +25,7 @@ import {
   b1ContainsPhrase,
   b1ListedPhrase,
   b1SentenceHasAnaphor,
+  b1ScanLineFences,
   b1SentencePlainTokens,
   b1TokenInCategory,
   parseB1Structure,
@@ -205,7 +208,8 @@ export function sentenceHasB1SchemaHeadReference(sentence: B1SentenceView): bool
 }
 export function sentenceHasB1ReportVerb(sentence: B1SentenceView): boolean {
   return sentence.clauses.some((clause) => clause.tokens.some((token) =>
-    token.kind === 'word' && !token.isValue && b1TokenInCategory(token, 'enReportVerbs')));
+    token.kind === 'word' && !token.isValue
+    && (b1TokenInCategory(token, 'enReportVerbs') || tokenIsInflectedClosedVerb(token.norm))));
 }
 export function sentenceHasB1PerceptionCue(sentence: B1SentenceView): boolean {
   return sentence.clauses.some((clause) => clause.tokens.some((token) =>
@@ -381,16 +385,22 @@ function clauseHasB1ThirdPartySubjectSignal(clause: B1ClauseView, profile: B1Evi
 
 function clauseHasB1ThirdPartyContentAfterConjunction(clause: B1ClauseView): boolean {
   const tokens = rawClauseTokens(clause);
-  let seenValue = false;
+  const first = tokens[0];
+  if (first?.kind === 'word' && (first.norm === 'i' || first.norm === 'we')
+    && tokens[1]?.kind === 'word' && b1TokenInCategory(tokens[1]!, 'enConj')) return false;
   let seenConj = false;
   for (const token of tokens) {
-    if (token.isValue) { seenValue = true; continue; }
-    if (!seenValue || token.kind !== 'word') continue;
-    if (b1TokenInCategory(token, 'enConj') && (token.norm === 'and' || token.norm === 'but' || token.norm === 'or' || token.norm === 'nor' || token.norm === 'so' || token.norm === 'yet')) {
+    if (token.isValue || token.kind !== 'word') continue;
+    if (b1TokenInCategory(token, 'enConj')) {
       seenConj = true;
       continue;
     }
-    if (seenConj && (b1TokenInCategory(token, 'enPronOther') || isB1ContentWord(token))) return true;
+    if (!seenConj) continue;
+    if (b1TokenInCategory(token, 'enPronOther')
+      || b1TokenInCategory(token, 'enReportVerbs')
+      || b1TokenInCategory(token, 'enAssertVerbs')
+      || tokenIsInflectedClosedVerb(token.norm)
+      || isB1ContentWord(token)) return true;
   }
   return false;
 }
@@ -466,7 +476,7 @@ function collectCandidateClauseBlockers(
   pushBlockerHit(hits, clauseHasB1VendorOrigin(clause), 'VENDOR_ORIGIN', clause.clauseId, clauseOffset(clause));
   pushBlockerHit(hits, clause.valuePresent && clauseHasB1ThirdPartySubjectSignal(clause, profile), 'THIRD_PARTY_SUBJECT', clause.clauseId, clauseOffset(clause));
   pushBlockerHit(hits, clauseHasB1ZhThirdPartyAttribution(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
-  pushBlockerHit(hits, clause.valuePresent && clauseHasB1ThirdPartyContentAfterConjunction(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clauseHasB1ThirdPartyContentAfterConjunction(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
 }
 
 export function collectStructuralBlockerHits(
@@ -476,8 +486,16 @@ export function collectStructuralBlockerHits(
 ): B1BlockerHit[] {
   const hits: B1BlockerHit[] = [];
   const sentences = parseB1Structure(text, assertedValue);
+  const hasDeclaredValue = typeof assertedValue === 'string' && assertedValue.trim().length > 0;
   const hasAnchor = sentences.some((sentence) => sentence.valuePresent);
   const firstAnchor = sentences.findIndex((sentence) => sentence.valuePresent);
+  if (!hasDeclaredValue) {
+    for (let index = 1; index < sentences.length; index += 1) {
+      const extra = sentences[index]!;
+      pushBlockerHit(hits, b1SentencePlainTokens(extra).length > 0 || extra.valuePresent,
+        'UNRELATED_SENTENCE', extra.sentenceId, sentenceOffset(extra));
+    }
+  }
   for (let index = 0; index < sentences.length; index += 1) {
     const sentence = sentences[index]!;
     collectSentenceBlockers(sentence, assertedValue, profile, hits);
@@ -507,7 +525,8 @@ export function collectFormattingBlockerHits(
 ): B1BlockerHit[] {
   const hits: B1BlockerHit[] = [];
   const add = (condition: boolean, code: B1EvidenceBlockerCode, offset = 0): void => pushBlockerHit(hits, condition, code, 's0c0', offset);
-  add(/```|~~~/u.test(text), 'PASTED_FENCE', text.search(/```|~~~/u));
+  const fenceBlocks = b1ScanLineFences(text);
+  add(fenceBlocks.length > 0, 'PASTED_FENCE', fenceBlocks[0]?.start ?? 0);
   add(/(^|\n)\s*>\s?/u.test(text), 'PASTED_BLOCKQUOTE', text.search(/(^|\n)\s*>\s?/u));
   add(/https?:\/\/\S+/iu.test(text), 'URL', text.search(/https?:\/\/\S+/iu));
   add(text.includes('<tool') || text.includes('[tool'), 'TOOL_PAYLOAD');
@@ -526,6 +545,11 @@ export function collectB1Blockers(
   profile: B1EvidenceProfile,
 ): B1BlockerCollection {
   const raw: B1BlockerHit[] = [];
+  if (typeof assertedValue === 'string' && assertedValue.trim().length > 0
+    && b1ValueTextHasBlockedStructure(assertedValue)) {
+    const valueIndex = text.indexOf(assertedValue);
+    raw.push({ code: 'VALUE_IN_BLOCKED_CLAUSE', clauseId: 's0c0', offset: Math.max(0, valueIndex) });
+  }
   raw.push(...collectFormattingBlockerHits(text, trimmed, assertedValue));
   raw.push(...collectStructuralBlockerHits(text, assertedValue, profile));
   const maxBlockers = B1_DIRECTNESS_LIMITS.maxBlockers;

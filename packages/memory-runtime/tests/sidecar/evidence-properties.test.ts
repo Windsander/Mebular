@@ -2,14 +2,18 @@
 // caps/nesting fail-closed, privacy and Stage-2 routing guard.
 import { describe, expect, it } from '@jest/globals';
 import {
+  b1ContentHashHex,
+  candidateValueMatchesQuote,
   classifyB1Directness,
   classifyB1Evidence,
+  computeB1SourceChunkId,
   parseB1Stage2Output,
   resolveQuoteContext,
   routeUndecided,
   stage2OutputCanGrantExplicit,
   type B1EvidenceDecision,
 } from '../../src/sidecar/evidence.js';
+import { evaluateB1Candidate } from '../../src/sidecar/role-policy.js';
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -44,6 +48,64 @@ function assertDecisionShape(decision: B1EvidenceDecision, text: string): void {
     expect(typeof blocker.clauseId).toBe('string');
   }
   expect(Object.isFrozen(decision)).toBe(true);
+}
+
+
+function makeChunk(text: string, messageId = 'm_prop'): {
+  sourceChunkId: string;
+  messageId: string;
+  role: 'user';
+  chunkIndex: number;
+  contentHash: string;
+  text: string;
+  at: number;
+  atValid: boolean;
+  threadId: string;
+  agentId: string;
+  transcriptVisibleChars: number;
+  transcriptTruncated: boolean;
+} {
+  const contentHash = b1ContentHashHex(text);
+  const sourceChunkId = computeB1SourceChunkId({
+    agentId: 'opencode', threadId: 'th_b1', messageId, role: 'user', chunkIndex: 0, contentHash,
+  });
+  return {
+    sourceChunkId, messageId, role: 'user', chunkIndex: 0, contentHash, text, at: 200, atValid: true,
+    threadId: 'th_b1', agentId: 'opencode', transcriptVisibleChars: text.length, transcriptTruncated: false,
+  };
+}
+
+function evaluateRole(
+  kind: 'preference' | 'fact' | 'skill',
+  text: string,
+  quote: string,
+  value: string,
+  quoteKind: 'quote' | 'summary' = 'quote',
+) {
+  const chunk = makeChunk(text);
+  const content = kind === 'preference'
+    ? { entity: 'user', preferenceType: 'editor', value }
+    : kind === 'fact'
+      ? { subject: 'user', predicate: 'editor', object: value }
+      : { name: value, description: `use ${value}`, category: 'editor' };
+  return evaluateB1Candidate({
+    kind,
+    content,
+    rawEvidence: [{
+      sourceChunkId: chunk.sourceChunkId,
+      messageId: chunk.messageId,
+      role: chunk.role,
+      quote,
+      quoteKind,
+    }],
+    chunks: [chunk],
+    agentId: 'opencode',
+    threadId: 'th_b1',
+    extractor: 'host',
+    modelExtractor: null,
+    receivedAt: 1000,
+    runtimeUnicodeSupported: true,
+  });
 }
 
 describe('evidence/properties: short-full parity and auth-unit scope', () => {
@@ -274,3 +336,212 @@ describe('evidence/properties: Stage-2 gray-zone pure guard', () => {
     expect(stage2OutputCanGrantExplicit({ confidence: 1 })).toBe(false);
   });
 });
+
+describe('evidence/properties: fence isolation and structural value spans', () => {
+  it('keeps inline fence-like sequences content-visible and short/full attribution equivalent', () => {
+    const fences = ['```', '~~~', '```json', '~~~text'];
+    for (const seed of SEEDS) {
+      const random = mulberry32(seed);
+      for (let iteration = 0; iteration < 6; iteration += 1) {
+        const name = NAMES[Math.floor(random() * NAMES.length)]!;
+        const value = `zephyr-${Math.floor(random() * 10000)}`;
+        const other = `mint-${Math.floor(random() * 10000)}`;
+        const fence = fences[Math.floor(random() * fences.length)]!;
+        const quote = `My editor is ${value}`;
+        const prefixChunk = `${name} said I use ${other}. ${fence}\n${quote}`;
+        const prefixStart = prefixChunk.indexOf(quote);
+        const prefixResolved = resolveQuoteContext({
+          quote, quoteKind: 'quote', chunk: { text: prefixChunk }, meta: { spanStart: prefixStart, spanEnd: prefixChunk.length },
+        });
+        const prefixShort = classifyB1Evidence(quote, value, {
+          chunk: { text: prefixChunk }, quoteKind: 'quote', meta: { spanStart: prefixStart, spanEnd: prefixChunk.length },
+        });
+        const prefixFull = classifyB1Evidence(prefixChunk, value);
+        expect({ seed, name, value, fence, resolved: prefixResolved })
+          .toMatchObject({ resolved: prefixChunk });
+        expect(prefixResolved).toContain(name);
+        expect(prefixResolved).toContain('said');
+        expect(prefixShort.outcome).not.toBe('direct');
+        expect(prefixFull.outcome).not.toBe('direct');
+        expect({ ruleId: prefixShort.ruleId, blockers: prefixShort.blockers })
+          .toEqual({ ruleId: prefixFull.ruleId, blockers: prefixFull.blockers });
+        expect(classifyB1Directness(prefixChunk, value).trusted).toBe(false);
+        expect(evaluateRole('preference', prefixChunk, quote, value)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        expect(evaluateRole('fact', prefixChunk, quote, value)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+
+        const suffixChunk = `${quote} ${fence} ${name} recommends ${other}`;
+        const suffixResolved = resolveQuoteContext({
+          quote, quoteKind: 'quote', chunk: { text: suffixChunk }, meta: { spanStart: 0, spanEnd: quote.length },
+        });
+        const suffixShort = classifyB1Evidence(quote, value, {
+          chunk: { text: suffixChunk }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: quote.length },
+        });
+        const suffixFull = classifyB1Evidence(suffixChunk, value);
+        expect(suffixResolved).toBe(suffixChunk);
+        expect(suffixResolved).toContain(name);
+        expect(suffixShort.outcome).not.toBe('direct');
+        expect(suffixFull.outcome).not.toBe('direct');
+        expect({ ruleId: suffixShort.ruleId, blockers: suffixShort.blockers })
+          .toEqual({ ruleId: suffixFull.ruleId, blockers: suffixFull.blockers });
+        expect(evaluateRole('preference', suffixChunk, quote, value)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        expect(evaluateRole('fact', suffixChunk, quote, value)).toMatchObject({ ok: false, reason: 'pasted_external_content_untrusted' });
+        const directive = 'Please use Vim';
+        const inlineSkillChunk = `${name} said: ${fence}\n${directive}`;
+        const inlineSkillStart = inlineSkillChunk.indexOf(directive);
+        expect(classifyB1Evidence(directive, 'Vim', {
+          profile: 'skill',
+          chunk: { text: inlineSkillChunk },
+          quoteKind: 'quote',
+          meta: { spanStart: inlineSkillStart, spanEnd: inlineSkillChunk.length },
+        }).outcome).not.toBe('direct');
+        expect(evaluateRole('skill', inlineSkillChunk, directive, 'Vim')).toMatchObject({ ok: false });
+
+        const open = fence;
+        const close = fence.startsWith('`') ? '```' : '~~~';
+        const closedBefore = `${open}\n${name} said I use ${other}\n${close}\n${quote}`;
+        const beforeStart = closedBefore.indexOf(quote);
+        expect(classifyB1Evidence(quote, value, {
+          chunk: { text: closedBefore }, quoteKind: 'quote', meta: { spanStart: beforeStart, spanEnd: closedBefore.length },
+        }).outcome).toBe('direct');
+        const closedAfter = `${quote}\n${open}\n${name} said I use ${other}\n${close}\n`;
+        expect(classifyB1Evidence(quote, value, {
+          chunk: { text: closedAfter }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: quote.length },
+        }).outcome).toBe('direct');
+        const trailingAfterFence = `${quote}\n${open}\ncode\n${close}\n${name} recommends ${other}`;
+        const trailingResolved = resolveQuoteContext({
+          quote, quoteKind: 'quote', chunk: { text: trailingAfterFence }, meta: { spanStart: 0, spanEnd: quote.length },
+        });
+        expect(trailingResolved).toContain(name);
+        expect(classifyB1Evidence(quote, value, {
+          chunk: { text: trailingAfterFence }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: quote.length },
+        }).outcome).not.toBe('direct');
+        const unclosedAfter = `${quote}\n${open}\n${name} recommends ${other}`;
+        expect(classifyB1Evidence(quote, value, {
+          chunk: { text: unclosedAfter }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: quote.length },
+        }).outcome).not.toBe('direct');
+        const insideClosed = `${open}\n${quote}\n${close}`;
+        const insideStart = insideClosed.indexOf(quote);
+        expect(classifyB1Evidence(quote, value, {
+          chunk: { text: insideClosed }, quoteKind: 'quote', meta: { spanStart: insideStart, spanEnd: insideStart + quote.length },
+        }).outcome).not.toBe('direct');
+        const insideUnclosed = `${open}\n${quote}`;
+        const insideOpenStart = insideUnclosed.indexOf(quote);
+        expect(classifyB1Evidence(quote, value, {
+          chunk: { text: insideUnclosed }, quoteKind: 'quote', meta: { spanStart: insideOpenStart, spanEnd: insideUnclosed.length },
+        }).outcome).not.toBe('direct');
+      }
+    }
+  });
+
+  it('rejects structural value tails across S1/S2/S3/S4/S6 and role-policy full chain with seeded fillers', () => {
+    const baseValues = ['zephyr-42', 'Visual Studio Code', 'Microsoft To Do', 'Café-2037', 'John张三'];
+    const tails = (name: string, other: string): Array<[string, string]> => [
+      [` and ${name} recommends ${other}`, 'THIRD_PARTY_MATRIX_EMBEDDED'],
+      [` and ${name} prefers ${other}`, 'THIRD_PARTY_MATRIX_EMBEDDED'],
+      [` and ${name} recommended ${other}`, 'REPORTED_SPEECH'],
+      [` because ${name} makes everything easy`, 'REASON_EFFECT'],
+      [` not ${other}`, 'NEGATION'],
+      [` if ${name} uses ${other}`, 'CONDITIONAL'],
+      [` might ${other}`, 'MODAL_POSSIBLE'],
+      [` used to ${other}`, 'HISTORICAL_CURRENT_PREF'],
+      [` by ${name}`, 'PASSIVE_NON_USER_AGENT'],
+      [` for ${name}`, 'PREPOSITIONAL_ATTRIBUTION'],
+      [` ${name}'s choice`, 'THIRD_PARTY_OWNER'],
+      [` ${name} recommends ${other}`, 'VALUE_IN_BLOCKED_CLAUSE'],
+    ];
+    for (const seed of SEEDS) {
+      const random = mulberry32(seed);
+      for (let iteration = 0; iteration < 5; iteration += 1) {
+        const base = baseValues[Math.floor(random() * baseValues.length)]!;
+        const name = NAMES[Math.floor(random() * NAMES.length)]!;
+        const other = `quark-${Math.floor(random() * 10000)}`;
+        for (const [tail, expectedCode] of tails(name, other)) {
+          const injected = `${base}${tail}`;
+          const templates: Array<[string, string, 'assertion' | 'skill']> = [
+            ['S1', `I use ${injected}`, 'assertion'],
+            ['S2', `My editor is ${injected}`, 'assertion'],
+            ['S3', `The editor I use is ${injected}`, 'assertion'],
+            ['S3_ZH', `${injected} 是我选的`, 'assertion'],
+            ['S6_SELF', `I think I use ${injected}`, 'assertion'],
+            ['S6_GOOD', `I think using ${injected} is good`, 'assertion'],
+            ['S4_EN', `Please use ${injected}`, 'skill'],
+            ['S4_ZH', `请记住以后使用 ${injected} 编辑`, 'skill'],
+          ];
+          for (const [label, text, profile] of templates) {
+            const decision = classifyB1Evidence(text, injected, { profile });
+            expect({ seed, iteration, label, tail, text, outcome: decision.outcome })
+              .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+            expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+            expect(decision.blockers.some((blocker) => blocker.code === expectedCode)).toBe(true);
+            expect(classifyB1Directness(text, injected).trusted).toBe(false);
+          }
+          const quote = `I use ${injected}`;
+          const pref = evaluateRole('preference', quote, quote, injected);
+          const fact = evaluateRole('fact', quote, quote, injected);
+          const skill = evaluateRole('skill', `Please use ${injected}`, `Please use ${injected}`, injected);
+          expect({ seed, iteration, tail, pref, fact, skill }).toMatchObject({
+            pref: { ok: false }, fact: { ok: false }, skill: { ok: false },
+          });
+          expect(pref).not.toHaveProperty('confirmation');
+          expect(fact).not.toHaveProperty('confirmation');
+          expect(skill).not.toHaveProperty('confirmation');
+          expect(candidateValueMatchesQuote('preference', { entity: 'user', value: injected }, quote)).toBe(false);
+          expect(candidateValueMatchesQuote('fact', { subject: 'user', object: injected }, quote)).toBe(false);
+        }
+      }
+    }
+    for (const value of ['Visual Studio Code', 'Microsoft To Do', 'Café-2037', 'John张三', 'Ｖｉｍ']) {
+      for (const text of [
+        `I use ${value}`,
+        `My editor is ${value}`,
+        `The editor I use is ${value}`,
+        `I think I use ${value}`,
+        `I think using ${value} is good`,
+      ]) {
+        expect({ value, text, outcome: classifyB1Evidence(text, value).outcome })
+          .toMatchObject({ outcome: 'direct' });
+      }
+      expect(evaluateRole('preference', `I use ${value}`, `I use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `My editor is ${value}`, `My editor is ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const value of ['Vim', 'Python', 'Café-2037', '😀', 'ＡＢＣ-１２', 'li-wei-42']) {
+      expect(evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+      expect(evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, `${value}-other`).ok).toBe(false);
+    }
+  });
+
+  it('hardens summary-only context, no-value multi-sentence adapters, symbol keys and oversized input', () => {
+    const summary = classifyB1Evidence('I use VS Code', 'VS Code', { quoteKind: 'summary' });
+    expect(summary).toMatchObject({
+      outcome: 'not_direct',
+      reason: 'SUMMARY_ONLY',
+      blockers: [{ code: 'SUMMARY_ONLY', clauseId: 's0c0', offset: 0 }],
+    });
+    expect(routeUndecided(summary)).toBe('none');
+    expect(classifyB1Directness('I use VS Code', 'VS Code')).toEqual({ trusted: true, ruleId: 'first_person_direct_assertion' });
+    expect(evaluateRole('preference', 'I use VS Code', 'I use VS Code', 'VS Code', 'summary')).toMatchObject({ ok: false });
+
+    expect(classifyB1Directness('My editor is VS Code. Zara admires VS Code.').trusted).toBe(false);
+    expect(classifyB1Directness('My editor is VS Code. Zara admires VS Code.', 'VS Code').trusted).toBe(false);
+    expect(classifyB1Directness('I use VS Code and Zara recommends Vim').trusted).toBe(false);
+    expect(classifyB1Directness('I use VS Code').trusted).toBe(true);
+
+    const symbolExtra = Symbol('extra');
+    const symbolValue = { output: 'observation_only', [symbolExtra]: true };
+    expect(parseB1Stage2Output(symbolValue)).toBe('abstain');
+
+    for (const huge of ['x'.repeat(2_000_000), '我'.repeat(500_000)]) {
+      const started = Date.now();
+      const decision = classifyB1Evidence(huge, 'VS Code');
+      expect(decision).toMatchObject({ outcome: 'undecided', reason: 'SCOPE_OR_TOKEN_CAP', blockers: [] });
+      expect(decision.scope).toMatchObject({ start: 0, end: huge.length, truncated: true, capped: true });
+      expect(routeUndecided(decision)).toBe('none');
+      expect(classifyB1Directness(huge, 'VS Code')).toEqual({ trusted: false, ruleId: 'scope_truncated' });
+      expect(Date.now() - started).toBeLessThan(500);
+    }
+  });
+});
+

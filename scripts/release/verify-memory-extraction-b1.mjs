@@ -399,6 +399,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
 
   // PR-2 evidence/role/supersede/trustScore/attestation conformance checks.
   const sidecarEvidence = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence.js')).href);
+  const sidecarGrammar = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-grammar.js')).href);
   const sidecarRole = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'role-policy.js')).href);
   const sidecarTrust = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'trust-score.js')).href);
   const sidecarSupersede = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'supersede-policy.js')).href);
@@ -473,6 +474,42 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   });
 
   // PR-3 evidence generalized engine (tri-state decision, closed grammar, route guard).
+  const makingChunk = (text, messageId, role = 'user') => {
+    const contentHash = sidecarHmac.canonicalSha256HexUtf8(text);
+    const sourceChunkId = sidecarEvidence.computeB1SourceChunkId({
+      agentId: 'opencode', threadId: 'th_v', messageId, role, chunkIndex: 0, contentHash,
+    });
+    return {
+      sourceChunkId, messageId, role, chunkIndex: 0, contentHash, text,
+      at: 200, atValid: true, threadId: 'th_v', agentId: 'opencode',
+      transcriptVisibleChars: text.length, transcriptTruncated: false,
+    };
+  };
+  const evidenceForChunk = (chunk, quote, quoteKind = 'quote') => [{
+    sourceChunkId: chunk.sourceChunkId, messageId: chunk.messageId, role: chunk.role, quote, quoteKind,
+  }];
+  const evaluateEvidence = (kind, chunk, quote, content, quoteKind = 'quote') => sidecarRole.evaluateB1Candidate({
+    kind,
+    content,
+    rawEvidence: evidenceForChunk(chunk, quote, quoteKind),
+    chunks: [chunk],
+    agentId: 'opencode',
+    threadId: 'th_v',
+    extractor: 'host',
+    modelExtractor: null,
+    receivedAt: 1000,
+    runtimeUnicodeSupported: true,
+  });
+  const grammarMeta = sidecarGrammar.b1GrammarMeta();
+  const grammarView = sidecarGrammar.B1_EVIDENCE_GRAMMAR_V1;
+  assert(grammarMeta.version === 'b1-evidence-grammar-v3'
+    && grammarMeta.hash === 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330'
+    && grammarMeta.entries === 211 && grammarMeta.bytes === 3109 && grammarMeta.rules === 5,
+  'PR-3 pinned grammar budget/hash');
+  assert(Object.isFrozen(grammarView) && Object.isFrozen(grammarMeta)
+    && !Object.values(grammarView).some((value) => value instanceof Set)
+    && Object.isFrozen(grammarView.entries) && Object.isFrozen(grammarView.rules),
+  'PR-3 grammar immutable view without writable Sets');
   const pr3Direct = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code');
   const pr3SelfPossessive = sidecarEvidence.classifyB1Evidence('My editor is VS Code', 'VS Code');
   const pr3Skill = sidecarEvidence.classifyB1Evidence('Please use Vim', 'Vim', { profile: 'skill' });
@@ -494,16 +531,76 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && sidecarEvidence.routeUndecided(pr3NotDirect) === 'none', 'PR-3 Stage-2 route guard direct/not_direct never routed');
   assert(sidecarEvidence.parseB1Stage2Output({ output: 'observation_only' }) === 'observation_only'
     && sidecarEvidence.parseB1Stage2Output({ output: 'reject', confidence: 0.99 }) === 'abstain'
+    && sidecarEvidence.parseB1Stage2Output({ output: 'observation_only', extra: true }) === 'abstain'
     && sidecarEvidence.stage2OutputCanGrantExplicit('observation_only') === false, 'PR-3 Stage-2 schema/authority guard');
+  assert(pr3Direct.grammarHash === grammarMeta.hash, 'PR-3 decision grammarHash matches grammar meta');
+  const pr3DirectChunk = makingChunk('I use VS Code', 'm_pr3_direct');
+  const pr3DirectEval = evaluateEvidence('preference', pr3DirectChunk, 'I use VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  });
+  assert(pr3DirectEval.ok && pr3DirectEval.confirmation === 'explicit' && pr3DirectEval.evidenceStatus === 'verified',
+    'PR-3 role-policy direct preference authorized');
+  const pr3PastedChunk = makingChunk('John said I use VS Code', 'm_pr3_pasted');
+  const pr3PastedEval = evaluateEvidence('preference', pr3PastedChunk, 'I use VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  });
+  assert(!pr3PastedEval.ok && pr3PastedEval.reason === 'pasted_external_content_untrusted',
+    'PR-3 role-policy pasted preference rejected');
+  const pr3SkillChunk = makingChunk('Please use Vim', 'm_pr3_skill');
+  const pr3SkillEval = evaluateEvidence('skill', pr3SkillChunk, 'Please use Vim', {
+    name: 'vim', description: 'use vim', category: 'editor',
+  });
+  const pr3SkillWrongName = evaluateEvidence('skill', makingChunk('Please use Python', 'm_pr3_skill_py'), 'Please use Python', {
+    name: 'vim', description: 'use vim', category: 'editor',
+  });
+  assert(pr3SkillEval.ok && pr3SkillEval.confirmation === 'policy' && pr3SkillEval.evidenceStatus === 'verified'
+    && !pr3SkillWrongName.ok && pr3SkillWrongName.reason === 'pasted_external_content_untrusted',
+  'PR-3 role-policy skill candidate binding');
+  const pr3PastedSkill = evaluateEvidence('skill', makingChunk('John said Please use Vim', 'm_pr3_skill_pasted'), 'Please use Vim', {
+    name: 'vim', description: 'use vim', category: 'editor',
+  });
+  assert(!pr3PastedSkill.ok && pr3PastedSkill.reason === 'pasted_external_content_untrusted',
+    'PR-3 role-policy pasted skill directive rejected');
+  const pr3StructuralValue = 'VS Code and John recommends Vim';
+  const pr3StructuralChunk = makingChunk(`I use ${pr3StructuralValue}`, 'm_pr3_struct');
+  const pr3StructuralEval = evaluateEvidence('preference', pr3StructuralChunk, `I use ${pr3StructuralValue}`, {
+    entity: 'user', preferenceType: 'editor', value: pr3StructuralValue,
+  });
+  const pr3StructuralFact = evaluateEvidence('fact', pr3StructuralChunk, `I use ${pr3StructuralValue}`, {
+    subject: 'user', predicate: 'editor', object: pr3StructuralValue,
+  });
+  assert(!pr3StructuralEval.ok && !('confirmation' in pr3StructuralEval)
+    && !pr3StructuralFact.ok && !('confirmation' in pr3StructuralFact),
+  'PR-3 role-policy rejects structural value tails');
+  const pr3FenceChunk = makingChunk('John said I use VS Code. ```\nMy editor is VS Code', 'm_pr3_fence');
+  const pr3FenceEval = evaluateEvidence('preference', pr3FenceChunk, 'My editor is VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  });
+  assert(!pr3FenceEval.ok && pr3FenceEval.reason === 'pasted_external_content_untrusted',
+    'PR-3 inline fence does not strip prefix attribution');
+  const pr3SummaryEval = evaluateEvidence('preference', makingChunk('I use VS Code', 'm_pr3_summary'), 'I use VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  }, 'summary');
+  assert(!pr3SummaryEval.ok && !('confirmation' in pr3SummaryEval), 'PR-3 summary-only evidence rejected');
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: pr3Direct.grammarVersion,
     grammarHash: pr3Direct.grammarHash,
+    grammarEntries: grammarMeta.entries,
+    grammarBytes: grammarMeta.bytes,
+    grammarRules: grammarMeta.rules,
+    grammarImmutable: true,
     triState: ['direct', 'not_direct', 'undecided'],
     directRules: ['S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE', 'S4_DIRECTIVE', 'S6_SELF_HEDGE'],
     legacyCompat: true,
     stage2Guard: true,
     undecidedFailClosed: true,
+    rolePolicyDirectAuthorized: true,
+    rolePolicyPastedRejected: true,
+    rolePolicySkillBinding: true,
+    rolePolicyStructuralValueRejected: true,
+    fenceIsolation: true,
+    summaryOnlyRejected: true,
   });
 
   const attestationBody = sidecarAttestation.buildWriteAttestationBody({
@@ -742,6 +839,10 @@ async function main() {
         scope: ['evidence-engine', 'evidence-grammar', 'evidence-tokenizer', 'evidence-structure', 'evidence-blockers', 'evidence-rules', 'evidence-decision', 'stage2-types'],
         moduleFiles: 8,
         grammarVersion: 'b1-evidence-grammar-v3',
+        grammarHashPinned: 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330',
+        grammarEntriesPinned: 211,
+        grammarBytesPinned: 3109,
+        grammarRulesPinned: 5,
         grammarBudgetEntriesMax: 220,
         grammarBudgetBytesMax: 8192,
         releaseGateDormantByDefault: true,

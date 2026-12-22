@@ -1,7 +1,7 @@
 // B1 evidence Phase B closed positive rules (S1, S2, S3, S4, S6).
 import { type B1EvidenceSupportCode } from './evidence-types.js';
 import { b1GrammarList } from './evidence-grammar.js';
-import { tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
+import { b1ValueTextHasBlockedStructure, tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
 import {
   b1ChineseDirectiveSlotText,
   b1ClausePlainTokens,
@@ -162,6 +162,7 @@ export function matchB1S3Chinese(sentence: B1SentenceView, assertedValue: string
   const valueSlot = trimB1EdgePunctuation(valuePart);
   if (!valueSlot) return false;
   if (typeof assertedValue === 'string' && assertedValue.trim().length > 0) {
+    if (b1ValueTextHasBlockedStructure(assertedValue) || b1ValueTextHasBlockedStructure(valueSlot)) return false;
     return compactB1Normalized(valueSlot) === compactB1Normalized(assertedValue);
   }
   return true;

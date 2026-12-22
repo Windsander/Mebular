@@ -1,12 +1,12 @@
 // B1 evidence Phase B closed positive rules (S1, S2, S3, S4, S6).
 import { type B1EvidenceSupportCode } from './evidence-types.js';
-import { b1GrammarList } from './evidence-grammar.js';
-import { b1ValueTextHasBlockedStructure, tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
+import { b1SpanFindClosedCue, b1ValueTextHasBlockedStructure, tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
 import {
   b1ChineseDirectiveSlotText,
   b1ClausePlainTokens,
   b1DirectiveSlotText,
   b1ListedPhrase,
+  b1SentenceHasCategoryCue,
   b1SentencePlainTokens,
   b1SlotMatchesValue,
   b1TextHasCategoryToken,
@@ -73,7 +73,7 @@ export function matchB1S1EnglishClause(sentence: B1SentenceView, assertedValue: 
   }
   if (verbIndex >= tokens.length - 1) return false;
   if (!b1TokenInCategory(tokens[verbIndex]!, 'enAssertVerbs')) return false;
-  if (sentence.text.toLowerCase().includes(' because ')) return false;
+  if (b1SentenceHasCategoryCue(sentence, 'enReason')) return false;
   const verbNorm = tokens[verbIndex]!.norm;
   const verbEnd = sentence.clauses[0]?.tokens.find((token) => token.norm === verbNorm)?.end ?? 0;
   const slot = sentence.text.slice(verbEnd);
@@ -81,7 +81,7 @@ export function matchB1S1EnglishClause(sentence: B1SentenceView, assertedValue: 
 }
 
 export function matchB1S1English(sentence: B1SentenceView, assertedValue: string | undefined): boolean {
-  if (sentence.text.toLowerCase().includes(' because ')) return false;
+  if (b1SentenceHasCategoryCue(sentence, 'enReason')) return false;
   return matchB1S1EnglishClause(sentence, assertedValue);
 }
 
@@ -171,25 +171,11 @@ export function matchB1S3Chinese(sentence: B1SentenceView, assertedValue: string
 export function b1TokensAreDirectiveMarkers(tokens: readonly B1Token[]): boolean {
   let index = 0;
   while (index < tokens.length) {
-    let phraseMatched = false;
-    for (const phrase of b1GrammarList('enDirectivePhrases')) {
-      const parts = phrase.split(' ');
-      if (parts.length < 2 || index + parts.length > tokens.length) continue;
-      let matches = true;
-      for (let offset = 0; offset < parts.length; offset += 1) {
-        const token = tokens[index + offset]!;
-        if (token.kind !== 'word' || token.norm !== parts[offset]!.toLowerCase()) {
-          matches = false;
-          break;
-        }
-      }
-      if (matches) {
-        index += parts.length;
-        phraseMatched = true;
-        break;
-      }
+    const match = b1SpanFindClosedCue(tokens, index, tokens.length, 'enDirectivePhrases');
+    if (match && match.startToken === index && match.clean) {
+      index = match.endToken + 1;
+      continue;
     }
-    if (phraseMatched) continue;
     const token = tokens[index]!;
     if (token.kind !== 'word' || !b1TokenInCategory(token, 'enDirectiveMarkers')) return false;
     index += 1;
@@ -264,7 +250,7 @@ export function matchB1S6HedgeEnglish(sentence: B1SentenceView, assertedValue: s
   if (tokens[2]!.norm === 'i' || tokens[2]!.norm === 'we') {
     if (tokens.length < 5) return false;
     if (!b1TokenInCategory(tokens[3]!, 'enAssertVerbs')) return false;
-    if (sentence.text.toLowerCase().includes(' because ')) return false;
+    if (b1SentenceHasCategoryCue(sentence, 'enReason')) return false;
     const verbEnd = sentence.clauses[0]?.tokens.find((token) => token.norm === tokens[3]!.norm)?.end ?? 0;
     return b1SlotMatchesValue(sentence.text.slice(verbEnd), assertedValue, true);
   }

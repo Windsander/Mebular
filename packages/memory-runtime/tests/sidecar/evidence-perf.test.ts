@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from '@jest/globals';
 import {
   b1ContentHashHex,
+  candidateValueMatchesQuote,
   classifyB1Evidence,
   classifyB1Directness,
   computeB1SourceChunkId,
@@ -99,6 +100,58 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     expect(Date.now() - evalStarted).toBeLessThan(2000);
   });
 
+  it('keeps canonical cue scans linear and blocks values above 8192 immediately', () => {
+    b1ValueTextHasBlockedStructure('q'.repeat(1000));
+    const tokenTime = (length: number): number => {
+      const token = 'q'.repeat(length);
+      const samples: number[] = [];
+      for (let round = 0; round < 5; round += 1) {
+        const started = process.hrtime.bigint();
+        for (let rep = 0; rep < 3; rep += 1) {
+          expect(b1ValueTextHasBlockedStructure(token)).toBe(false);
+        }
+        samples.push(Number(process.hrtime.bigint() - started) / 1e6 / 3);
+      }
+      samples.sort((left, right) => left - right);
+      return samples[2]!;
+    };
+    const smallTokenMs = tokenTime(1000);
+    const largeTokenMs = tokenTime(8000);
+    expect(largeTokenMs).toBeLessThan(120);
+    expect(largeTokenMs).toBeLessThan(Math.max(smallTokenMs * 12, 40));
+
+    const multiTime = (count: number): number => {
+      const value = Array.from({ length: count }, (_, index) => `q${index % 10}`).join(' ');
+      const samples: number[] = [];
+      for (let round = 0; round < 3; round += 1) {
+        const started = process.hrtime.bigint();
+        expect(b1ValueTextHasBlockedStructure(value)).toBe(false);
+        samples.push(Number(process.hrtime.bigint() - started) / 1e6);
+      }
+      samples.sort((left, right) => left - right);
+      return samples[1]!;
+    };
+    const smallMultiMs = multiTime(64);
+    const largeMultiMs = multiTime(256);
+    expect(largeMultiMs).toBeLessThan(250);
+    expect(largeMultiMs).toBeLessThan(Math.max(smallMultiMs * 12, 120));
+
+    const longTokenStarted = Date.now();
+    expect(b1ValueTextHasBlockedStructure('a'.repeat(8000))).toBe(false);
+    expect(Date.now() - longTokenStarted).toBeLessThan(100);
+    for (const length of [8193, 20000]) {
+      const value = 'a'.repeat(length);
+      const started = Date.now();
+      expect(b1ValueTextHasBlockedStructure(value)).toBe(true);
+      const decision = classifyB1Evidence('I use VS Code', value);
+      expect(decision.outcome).toBe('not_direct');
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness('I use VS Code', value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { value }, 'I use VS Code')).toBe(false);
+      expect(Date.now() - started).toBeLessThan(250);
+    }
+  });
+
   it('fails closed on oversized context chunk in O(1) without scanning or OOM', () => {
     const hugeChunk = '```\n' + 'x'.repeat(2_000_000);
     const started = Date.now();
@@ -137,7 +190,7 @@ function load(rel) {
   return mod.exports;
 }
 const ev = load('./evidence.js');
-const values = ['zephyr-42', 'Ｖｉｍ', '😀', 'A\\u030Angela', 'John张三', '妈妈', 'x'.repeat(80)];
+const values = ['zephyr-42', 'Ｖｉｍ', '😀', 'A\\u030Angela', 'John张三', '妈妈', 'x'.repeat(80), 'a\\u200bpple', 'VS Code no\\u200blonger John'];
 const texts = [
   'I use VALUE', 'My editor is VALUE', 'The editor I recommend is VALUE',
   'My friend uses VALUE', 'John said I use VALUE', "I don't use VALUE",
@@ -195,6 +248,12 @@ for (let i = 0; i < 5; i += 1) {
   const longTokenDecision = ev.classifyB1Evidence(longToken, 'VS Code');
   if (longTokenDecision.outcome === 'direct') throw new Error('long token budget failed');
 }
+const r6PhraseDecision = ev.classifyB1Evidence('I use VS Code no\\u200blonger John', 'VS Code no\\u200blonger John');
+if (r6PhraseDecision.outcome === 'direct') throw new Error('r6 phrase split failed');
+const r6OverDecision = ev.classifyB1Evidence('I use VS Code', 'a'.repeat(20000));
+if (r6OverDecision.outcome !== 'not_direct') throw new Error('r6 over-limit value failed');
+const r6DetDecision = ev.classifyB1Evidence('I use a\\u200bpple', 'a\\u200bpple');
+if (r6DetDecision.outcome !== 'direct') throw new Error('r6 leading det positive failed');
 process.stdout.write(JSON.stringify({
   base, after1, after2, delta: after2 - after1,
   hugeReason: hugeDecision.reason, hugeCapped: hugeDecision.scope.capped,

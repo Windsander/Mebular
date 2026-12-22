@@ -765,6 +765,75 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(sidecarEvidence.classifyB1Evidence('I use VS Code', 'a'.repeat(4096)).outcome !== 'direct'
     && Date.now() - pr3LongValueClassifyStarted < 2000,
   'PR-3 long candidate value classify bounded');
+  const pr3R6PhraseValue = 'VS Code no\u200blonger chose Vim';
+  const pr3R6PhraseText = `I use ${pr3R6PhraseValue}`;
+  const pr3R6PhraseDecision = sidecarEvidence.classifyB1Evidence(pr3R6PhraseText, pr3R6PhraseValue);
+  const pr3R6PhrasePref = evaluateEvidence('preference', makingChunk(pr3R6PhraseText, 'm_pr3_r6_phrase'),
+    pr3R6PhraseText, { entity: 'user', preferenceType: 'editor', value: pr3R6PhraseValue });
+  const pr3R6PhraseSentence = sidecarEvidence.classifyB1Evidence('I use VS Code no\u200blonger John', 'VS Code');
+  assert(pr3R6PhraseDecision.outcome !== 'direct'
+    && pr3R6PhraseDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && pr3R6PhraseSentence.outcome !== 'direct'
+    && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3R6PhraseValue }, pr3R6PhraseText) === false
+    && !pr3R6PhrasePref.ok && !('confirmation' in pr3R6PhrasePref),
+  'PR-3 r6 multiword phrase split rejected');
+  const pr3R6AttributionTexts = [
+    'I use VS Code b y John',
+    'I use VS Code becaus e John likes it',
+    'I use VS Code 张三认 为',
+    '我使用 VS Code 按 照 John',
+    "I use VS Code John\u200b's editor",
+  ];
+  assert(pr3R6AttributionTexts.every((text) => {
+    const decision = sidecarEvidence.classifyB1Evidence(text, 'VS Code');
+    const role = evaluateEvidence('preference', makingChunk(text, `m_pr3_r6_attr_${text.length}`), text, {
+      entity: 'user', preferenceType: 'editor', value: 'VS Code',
+    });
+    return decision.outcome !== 'direct'
+      && decision.blockers.length > 0
+      && sidecarEvidence.classifyB1Directness(text, 'VS Code').trusted === false
+      && !role.ok && !('confirmation' in role);
+  }), 'PR-3 r6 attribution/possessive/Chinese splits rejected');
+  const pr3R6DetPositives = ['a\u200bpple', 'Ange\u200bla', 'da\u200bta', 'The New York Times', 'Microsoft To Do'];
+  assert(pr3R6DetPositives.every((value) => {
+    const text = `I use ${value}`;
+    const role = evaluateEvidence('preference', makingChunk(text, `m_pr3_r6_det_${text.length}`), text, {
+      entity: 'user', preferenceType: 'editor', value,
+    });
+    return sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === false
+      && sidecarEvidence.classifyB1Evidence(text, value).outcome === 'direct'
+      && sidecarEvidence.classifyB1Directness(text, value).trusted === true
+      && sidecarEvidence.candidateValueMatchesQuote('preference', { value }, text) === true
+      && role.ok && role.confirmation === 'explicit';
+  }), 'PR-3 r6 leading determiner and frozen products recovered');
+  const pr3R6DetNegatives = ['a\u200bJohn', 'a\u200dJohn'];
+  assert(pr3R6DetNegatives.every((value) => {
+    const text = `I use ${value}`;
+    const decision = sidecarEvidence.classifyB1Evidence(text, value);
+    return sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === true
+      && decision.outcome === 'not_direct'
+      && decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+      && sidecarEvidence.classifyB1Directness(text, value).trusted === false;
+  }), 'PR-3 r6 glued leading determiner names rejected');
+  const pr3R6OverStarted = Date.now();
+  assert([8193, 20000].every((length) => {
+    const value = 'a'.repeat(length);
+    const decision = sidecarEvidence.classifyB1Evidence('I use VS Code', value);
+    const role = evaluateEvidence('preference', makingChunk('I use VS Code', `m_pr3_r6_over_${length}`),
+      'I use VS Code', { entity: 'user', preferenceType: 'editor', value });
+    return sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === true
+      && decision.outcome === 'not_direct'
+      && decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+      && sidecarEvidence.classifyB1Directness('I use VS Code', value).trusted === false
+      && sidecarEvidence.candidateValueMatchesQuote('preference', { value }, 'I use VS Code') === false
+      && !role.ok && !('confirmation' in role);
+  }) && Date.now() - pr3R6OverStarted < 2000,
+  'PR-3 r6 over-limit value blocked immediately');
+  const pr3R6Wide = 'x '.repeat(600);
+  assert(sidecarTokenizer.b1ValueTextHasBlockedStructure(pr3R6Wide) === true
+    && sidecarEvidence.classifyB1Evidence('I use VS Code', pr3R6Wide).outcome === 'not_direct'
+    && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3R6Wide }, 'I use VS Code') === false,
+  'PR-3 r6 wide token value fails closed');
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: pr3Direct.grammarVersion,
@@ -795,6 +864,12 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     bareSymbolDigitsRejected: true,
     zeroWidthJoinedRejected: true,
     longValueBounded: true,
+    phraseSplitRejected: true,
+    attributionSplitRejected: true,
+    leadingDetRecovered: true,
+    leadingDetGlueRejected: true,
+    overLimitValueRejected: true,
+    wideFilterFailClosed: true,
     derivedFormsRejected: true,
     fenceIsolation: true,
     crlfFenceIsolation: true,

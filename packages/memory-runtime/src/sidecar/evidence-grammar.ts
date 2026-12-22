@@ -99,6 +99,28 @@ const B1_GRAMMAR_MAX_HINT_LENGTH = (() => {
   return Math.max(16, max + 4);
 })();
 
+const B1_GRAMMAR_MAX_CUE_LENGTH = (() => {
+  let max = 0;
+  for (const entries of Object.values(raw)) {
+    for (const entry of entries) {
+      const joined = entry.replace(/\s+/gu, '').length;
+      if (joined > max) max = joined;
+    }
+  }
+  return Math.max(B1_GRAMMAR_MAX_HINT_LENGTH, max);
+})();
+
+const B1_GRAMMAR_MAX_CUE_TOKENS = (() => {
+  let max = 1;
+  for (const entries of Object.values(raw)) {
+    for (const entry of entries) {
+      const words = entry.trim().split(/\s+/u).filter(Boolean).length;
+      if (words > max) max = words;
+    }
+  }
+  return Math.max(max, B1_GRAMMAR_MAX_CUE_LENGTH);
+})();
+
 const rules = [
   { id: 'S1_FIRST_PERSON_ASSERTION', template: ['PRON1', 'ADV*', 'STANCE_OP', 'VALUE'], profile: 'assertion', outcome: 'direct', priority: 1 },
   { id: 'S2_SELF_POSSESSIVE', template: ['PRON1_POSSESSIVE', 'SCHEMA_HEAD', 'AUX', 'VALUE'], profile: 'assertion', outcome: 'direct', priority: 2 },
@@ -240,6 +262,12 @@ export function b1GrammarIsClosedWord(token: string): boolean {
 }
 export function b1GrammarMaxHintLength(): number {
   return B1_GRAMMAR_MAX_HINT_LENGTH;
+}
+export function b1GrammarMaxCueLength(): number {
+  return B1_GRAMMAR_MAX_CUE_LENGTH;
+}
+export function b1GrammarMaxCueTokens(): number {
+  return B1_GRAMMAR_MAX_CUE_TOKENS;
 }
 export function b1GrammarLongestCjkPrefix(text: string, index: number): string | null {
   const maxLen = Math.min(4, text.length - index);

@@ -8,12 +8,14 @@ import {
 } from './evidence-types.js';
 import {
   b1GrammarIsClosedWord,
-  b1GrammarList,
   isB1GrammarToken,
   type B1GrammarCategory,
 } from './evidence-grammar.js';
 import {
+  b1SpanFindClosedCue,
+  b1SpanHasLeadingDetArticleGlue,
   b1ValueTextHasBlockedStructure,
+  foldB1SurfaceText,
   markB1ValueOverlay,
   tokenHasB1GluedClosedStructure,
   tokenIsGerundClosedVerb,
@@ -24,9 +26,12 @@ import {
 } from './evidence-tokenizer.js';
 import {
   b1ChineseDirectiveSlotFromText,
+  b1ClauseHasCategoryCue,
   b1ClausePlainTokens,
   b1ContainsPhrase,
   b1ListedPhrase,
+  b1SentenceHasCategoryCue,
+  b1TokensHaveAnomalousCue,
   b1SentenceHasAnaphor,
   b1ScanLineFences,
   b1SentencePlainTokens,
@@ -109,25 +114,38 @@ export function clauseHasB1VendorOrigin(clause: B1ClauseView): boolean {
 function sentenceClausesHaveTokenCategory(
   sentence: B1SentenceView,
   category: B1GrammarCategory,
-  skipValue = true,
+  _skipValue = true,
 ): boolean {
-  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
-    (token.kind === 'word' || token.kind === 'cjk')
-    && !(skipValue && token.isValue)
-    && b1TokenInCategory(token, category)));
+  return sentence.clauses.some((clause) => b1ClauseHasCategoryCue(clause, category));
 }
 function sentenceHasClosedPhraseCue(sentence: B1SentenceView, category: B1GrammarCategory): boolean {
-  const text = sentence.text.toLowerCase();
-  for (const phrase of b1GrammarList(category)) {
-    if (text.includes(phrase.toLowerCase())) return true;
+  return b1SentenceHasCategoryCue(sentence, category);
+}
+function clauseHasAnomalousCategoryCue(
+  clause: B1ClauseView,
+  category: B1GrammarCategory,
+  cue?: string,
+): boolean {
+  let cursor = 0;
+  while (cursor < clause.tokens.length) {
+    const match = b1SpanFindClosedCue(clause.tokens, cursor, clause.tokens.length, category);
+    if (!match) return false;
+    if (match.anomalous && (!cue || match.cue === cue)) {
+      let hasNonValue = false;
+      for (let index = match.startToken; index <= match.endToken; index += 1) {
+        if (!clause.tokens[index]!.isValue) hasNonValue = true;
+      }
+      if (hasNonValue) return true;
+    }
+    cursor = match.endToken + 1;
   }
   return false;
 }
 export function hasB1NegationCue(sentence: B1SentenceView): boolean {
   if (sentenceClausesHaveTokenCategory(sentence, 'zhNeg')) return true;
+  if (sentenceClausesHaveTokenCategory(sentence, 'enNeg')) return true;
   return sentence.clauses.some((clause) => clause.tokens.some((token) =>
-    !token.isValue && token.kind === 'word'
-    && (b1TokenInCategory(token, 'enNeg') || token.norm.endsWith("n't"))));
+    !token.isValue && token.kind === 'word' && token.norm.endsWith("n't")));
 }
 export function hasB1HistoryCue(sentence: B1SentenceView): boolean {
   return b1ContainsPhrase(sentence.text, 'enHistory')
@@ -146,7 +164,7 @@ export function hasB1ConditionalCue(sentence: B1SentenceView): boolean {
 }
 export function hasB1ModalCue(sentence: B1SentenceView): boolean {
   if (b1ContainsPhrase(sentence.text, 'zhModal')) return true;
-  return sentence.clauses.some((clause) => b1ClausePlainTokens(clause).some((token) => b1TokenInCategory(token, 'enModal')));
+  return b1ContainsPhrase(sentence.text, 'enModal');
 }
 function hasB1ReasonCue(sentence: B1SentenceView): boolean {
   if (b1ContainsPhrase(sentence.text, 'zhReason')) return true;
@@ -183,14 +201,15 @@ export function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boo
     if (isB1GrammarToken('enDet', next.norm)) continue;
     return true;
   }
-  return false;
+  return sentence.clauses.some((clause) => clauseHasAnomalousCategoryCue(clause, 'enAttributionPreps', 'by'));
 }
 
 export function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boolean {
-  if (!sentence.text.includes("'") && !sentence.text.includes('’')) return false;
-  const re = /(^|[^\p{L}\p{M}\p{N}'’._-])([\p{L}\p{M}\p{N}'’._-]{1,64})\s*['’]\s*s(?![\p{L}\p{M}\p{N}])/gu;
+  const cleaned = foldB1SurfaceText(sentence.text);
+  if (!cleaned.includes("'") && !cleaned.includes('’')) return false;
+  const re = /(^|[^\p{L}\p{N}'’._-])([\p{L}\p{N}'’._-]{1,64})\s*['’]\s*s(?![\p{L}\p{N}])/gu;
   let match: RegExpExecArray | null;
-  while ((match = re.exec(sentence.text)) !== null) {
+  while ((match = re.exec(cleaned)) !== null) {
     const owner = (match[2] ?? '').toLowerCase();
     if (owner === 'my' || owner === 'our' || owner === 'it' || owner === 'there' || owner === 'what') continue;
     return true;
@@ -213,7 +232,7 @@ export function sentenceHasB1PrepositionalAttribution(sentence: B1SentenceView):
     if (next.kind !== 'word' && next.kind !== 'cjk') continue;
     return true;
   }
-  return false;
+  return sentence.clauses.some((clause) => clauseHasAnomalousCategoryCue(clause, 'enAttributionPreps'));
 }
 
 export function sentenceHasB1SchemaHeadReference(sentence: B1SentenceView): boolean {
@@ -221,14 +240,16 @@ export function sentenceHasB1SchemaHeadReference(sentence: B1SentenceView): bool
     token.kind === 'word' && !token.isValue && b1TokenInCategory(token, 'schemaEn')));
 }
 export function sentenceHasB1ReportVerb(sentence: B1SentenceView): boolean {
-  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
-    token.kind === 'word' && !token.isValue
-    && (b1TokenInCategory(token, 'enReportVerbs') || tokenIsInflectedClosedVerb(token.norm))));
+  return sentence.clauses.some((clause) => b1ClauseHasCategoryCue(clause, 'enReportVerbs')
+    || clause.tokens.some((token) =>
+      token.kind === 'word' && !token.isValue
+      && (b1TokenInCategory(token, 'enReportVerbs') || tokenIsInflectedClosedVerb(token.norm))));
 }
 export function sentenceHasB1PerceptionCue(sentence: B1SentenceView): boolean {
-  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
-    token.kind === 'word' && !token.isValue
-    && (b1TokenInCategory(token, 'enPerception') || tokenIsInflectedClosedVerb(token.norm, 'enPerception'))));
+  return sentence.clauses.some((clause) => b1ClauseHasCategoryCue(clause, 'enPerception')
+    || clause.tokens.some((token) =>
+      token.kind === 'word' && !token.isValue
+      && (b1TokenInCategory(token, 'enPerception') || tokenIsInflectedClosedVerb(token.norm, 'enPerception'))));
 }
 export function b1SentenceHasFirstPersonMarker(sentence: B1SentenceView): boolean {
   for (const clause of sentence.clauses) {
@@ -483,6 +504,8 @@ function collectSentenceStructuralState(
 }
 
 function clauseHasB1GluedStructure(clause: B1ClauseView): boolean {
+  if (b1TokensHaveAnomalousCue(clause.tokens)) return true;
+  if (b1SpanHasLeadingDetArticleGlue(clause.tokens, 0, clause.tokens.length)) return true;
   return clause.tokens.some((token) =>
     !token.isValue && token.kind === 'word' && tokenHasB1GluedClosedStructure(token));
 }

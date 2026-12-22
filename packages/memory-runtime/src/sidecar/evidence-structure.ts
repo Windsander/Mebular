@@ -3,6 +3,8 @@ import { normalizeB1 } from './normalization.js';
 import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
 import { b1GrammarList, isB1GrammarToken, type B1GrammarCategory } from './evidence-grammar.js';
 import {
+  b1SpanFindClosedCue,
+  b1SpanHasClosedCue,
   b1ValueTextHasBlockedStructure,
   foldB1ClosedToken,
   markB1ValueOverlay,
@@ -245,9 +247,37 @@ export function b1ListedPhrase(text: string, category: B1GrammarCategory): strin
 }
 
 export function b1ContainsPhrase(text: string, category: B1GrammarCategory): boolean {
-  const lower = text.toLowerCase();
-  for (const phrase of b1GrammarList(category)) {
-    if (lower.includes(phrase.toLowerCase())) return true;
+  const { tokens } = tokenizeB1Capped(text);
+  return b1SpanHasClosedCue(tokens, 0, tokens.length, category)
+    || tokens.some((token) => token.kind !== 'punct' && b1TokenInCategory(token, category));
+}
+export function b1TextHasClosedCue(text: string, category?: B1GrammarCategory): boolean {
+  const { tokens } = tokenizeB1Capped(text);
+  return b1SpanHasClosedCue(tokens, 0, tokens.length, category);
+}
+export function b1TokensHaveCategoryCue(tokens: readonly B1Token[], category: B1GrammarCategory): boolean {
+  return b1SpanHasClosedCue(tokens, 0, tokens.length, category)
+    || tokens.some((token) => token.kind !== 'punct' && b1TokenInCategory(token, category));
+}
+export function b1ClauseHasCategoryCue(clause: B1ClauseView, category: B1GrammarCategory): boolean {
+  return b1TokensHaveCategoryCue(clause.tokens, category);
+}
+export function b1SentenceHasCategoryCue(sentence: B1SentenceView, category: B1GrammarCategory): boolean {
+  return sentence.clauses.some((clause) => b1ClauseHasCategoryCue(clause, category));
+}
+export function b1TokensHaveAnomalousCue(tokens: readonly B1Token[]): boolean {
+  let cursor = 0;
+  while (cursor < tokens.length) {
+    const match = b1SpanFindClosedCue(tokens, cursor, tokens.length);
+    if (!match) return false;
+    if (match.anomalous) {
+      let hasNonValue = false;
+      for (let index = match.startToken; index <= match.endToken; index += 1) {
+        if (!tokens[index]!.isValue) hasNonValue = true;
+      }
+      if (hasNonValue) return true;
+    }
+    cursor = match.endToken + 1;
   }
   return false;
 }
@@ -260,7 +290,7 @@ export function b1TokenInCategory(token: B1Token, category: B1GrammarCategory): 
 }
 export function b1TextHasCategoryToken(text: string, category: B1GrammarCategory): boolean {
   const { tokens } = tokenizeB1Capped(text);
-  return tokens.some((token) => token.kind !== 'punct' && b1TokenInCategory(token, category));
+  return b1TokensHaveCategoryCue(tokens, category);
 }
 
 export function b1ClausePlainTokens(clause: B1ClauseView): B1Token[] {
@@ -294,10 +324,7 @@ export function b1ClauseHasAnaphor(clause: B1ClauseView): boolean {
     if (token.kind !== 'word') continue;
     if (token.norm === 'it' || token.norm === 'them' || token.norm === 'this' || token.norm === 'that' || token.norm === 'these' || token.norm === 'those') return true;
   }
-  for (const phrase of b1GrammarList('zhAnaphor')) {
-    if (clause.text.includes(phrase)) return true;
-  }
-  return false;
+  return b1SpanHasClosedCue(clause.tokens, 0, clause.tokens.length, 'zhAnaphor');
 }
 
 export function b1SentenceHasAnaphor(sentence: B1SentenceView): boolean {

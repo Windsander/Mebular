@@ -15,6 +15,13 @@ import {
   type B1EvidenceDecision,
 } from '../../src/sidecar/evidence.js';
 import { evaluateB1Candidate } from '../../src/sidecar/role-policy.js';
+import { b1GrammarList, type B1GrammarCategory } from '../../src/sidecar/evidence-grammar.js';
+import {
+  b1SpanFindClosedCue,
+  b1ValueTextHasBlockedStructure,
+  markB1ValueOverlay,
+  tokenizeB1Capped,
+} from '../../src/sidecar/evidence-tokenizer.js';
 
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -1322,6 +1329,432 @@ describe('evidence/properties: round-5 zero-width joined prefix/suffix closure',
     }
     for (const value of ['V\u200BS Code', 'A\u030Angela-9931', 'A\u0301ngela-9931']) {
       expect(classifyB1Evidence(`I use ${value}`, value).outcome).toBe('direct');
+    }
+  });
+});
+
+describe('evidence/properties: round-6 canonical closed-cue scanner and split closure', () => {
+  const CATEGORIES: readonly B1GrammarCategory[] = [
+    'enFirstPerson', 'enDet', 'enConj', 'enNeg', 'enCopula', 'enAttributionPreps',
+    'enReportVerbs', 'enPerception', 'enExternalPhrases', 'enDirectivePhrases',
+    'zhFirstPerson', 'schemaEn', 'schemaZh', 'enAssertVerbs', 'zhAssertVerbs',
+    'zhAssertAux', 'zhConj', 'enDirectiveVerb', 'enAdverbs', 'enDirectiveMarkers',
+    'enHistory', 'zhAnaphor', 'zhQuestion', 'zhAttributionMarkers', 'zhReason',
+    'enConditional', 'zhConditional', 'enModal', 'zhModal', 'enPronOther',
+    'enDirectiveFrame', 'enAuxDo', 'enHedge', 'zhHedge', 'enReason', 'zhNeg',
+    'zhHistory', 'zhAttributionPreps', 'zhPerception',
+  ];
+  const PHRASES = [
+    'no longer', 'at one time', 'in the past', 'used to', 'previously', 'according to',
+    'from now on', '以前', '因为', '如果', '我觉得', '按照', '认为', 'recommend',
+    'because', 'since', 'after', 'before', 'and', 'not',
+  ];
+
+  function splitForms(phrase: string): Array<[string, string]> {
+    const forms: Array<[string, string]> = [];
+    const add = (label: string, form: string): void => {
+      if (!forms.some(([, known]) => known === form)) forms.push([label, form]);
+    };
+    const compact = phrase.replace(/\s+/gu, '');
+    add('clean', phrase);
+    add('no-space', compact);
+    if (compact.length > 1) {
+      add('zw-first', compact.slice(0, 1) + '\u200b' + compact.slice(1));
+      const mid = Math.floor(compact.length / 2);
+      add('zw-mid', compact.slice(0, mid) + '\u200b' + compact.slice(mid));
+      add('space-first', compact.slice(0, 1) + ' ' + compact.slice(1));
+      add('space-all', Array.from(compact).join(' '));
+      add('combining', compact.slice(0, 1) + '\u0301' + compact.slice(1));
+      add('word-joiner', compact.slice(0, 1) + '\u2060' + compact.slice(1));
+      add('bom', compact.slice(0, 1) + '\ufeff' + compact.slice(1));
+      add('soft-hyphen', compact.slice(0, 1) + '\u00ad' + compact.slice(1));
+      if (/[A-Za-z0-9]/u.test(phrase)) {
+        add('fullwidth', Array.from(phrase).map((ch) => (
+          /[A-Za-z0-9]/u.test(ch) ? String.fromCharCode(ch.charCodeAt(0) + 0xfee0) : ch
+        )).join(''));
+      }
+    }
+    if (/\s/u.test(phrase)) {
+      add('hyphen', phrase.replace(/\s+/gu, '-'));
+      add('underscore', phrase.replace(/\s+/gu, '_'));
+      add('apostrophe', phrase.replace(/\s+/gu, "'"));
+      add('multi-space', phrase.replace(/\s+/gu, '  '));
+    }
+    return forms;
+  }
+
+  function expectRolesRejected(kind: 'preference' | 'fact' | 'skill', text: string, quote: string, value: string): void {
+    const result = evaluateRole(kind, text, quote, value);
+    expect({ kind, value, ok: result.ok, confirmation: 'confirmation' in result })
+      .toMatchObject({ ok: false, confirmation: false });
+  }
+
+  function expectValueRejected(value: string, includeValueInText = true): void {
+    expect(b1ValueTextHasBlockedStructure(value)).toBe(true);
+    const text = includeValueInText ? `I use ${value}` : 'I use VS Code';
+    const decision = classifyB1Evidence(text, value);
+    expect({ value, outcome: decision.outcome }).toMatchObject({
+      outcome: expect.not.stringMatching(/^direct$/u),
+    });
+    expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+    expect(classifyB1Directness(text, value).trusted).toBe(false);
+    expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(false);
+    expect(candidateValueMatchesQuote('fact', { object: value }, text)).toBe(false);
+    expectRolesRejected('preference', text, text, value);
+    expectRolesRejected('fact', text, text, value);
+    expectRolesRejected('skill', `Please use ${value}`, `Please use ${value}`, value);
+    const tokens = tokenizeB1Capped(text).tokens;
+    markB1ValueOverlay(tokens, value);
+    expect(tokens.slice(2).some((token) => !token.isValue)).toBe(true);
+  }
+
+  it('scans every closed grammar entry and split form through one canonical cue table', () => {
+    for (const category of CATEGORIES) {
+      for (const entry of b1GrammarList(category)) {
+        for (const [label, form] of splitForms(entry)) {
+          const { tokens, capped } = tokenizeB1Capped(form);
+          expect(capped).toBe(false);
+          const match = b1SpanFindClosedCue(tokens, 0, tokens.length, category);
+          expect({ category, entry, label, found: match !== null }).toMatchObject({ found: true });
+          expect(match!.categories).toContain(category);
+          expect(match!.offset).toBe(0);
+          if (label === 'clean') {
+            expect({ category, entry, clean: match!.clean, anomalous: match!.anomalous })
+              .toMatchObject({ clean: true, anomalous: false });
+          } else if (['no-space', 'space-first', 'space-all', 'hyphen', 'underscore', 'apostrophe',
+            'zw-first', 'zw-mid', 'word-joiner', 'bom', 'soft-hyphen', 'combining', 'fullwidth'].includes(label)) {
+            expect({ category, entry, label, anomalous: match!.anomalous })
+              .toMatchObject({ anomalous: true });
+          }
+        }
+      }
+    }
+  });
+
+  it('rejects multiword phrase splits across zero-width, Cf, combining, separator, fullwidth, no-space and space forms', () => {
+    const phraseBlockers: Record<string, string> = {
+      'no longer': 'HISTORICAL_CURRENT_PREF',
+      'at one time': 'HISTORICAL_CURRENT_PREF',
+      'in the past': 'HISTORICAL_CURRENT_PREF',
+      'used to': 'HISTORICAL_CURRENT_PREF',
+      previously: 'HISTORICAL_CURRENT_PREF',
+      'according to': 'EXTERNAL_SOURCE_FRAME',
+      以前: 'HISTORICAL_CURRENT_PREF',
+      因为: 'REASON_EFFECT',
+      如果: 'CONDITIONAL',
+      认为: 'THIRD_PARTY_SUBJECT',
+      because: 'REASON_EFFECT',
+      not: 'NEGATION',
+    };
+    for (const phrase of PHRASES) {
+      for (const [label, form] of splitForms(phrase)) {
+        const value = `VS Code ${form} tail`;
+        expectValueRejected(value);
+        expect(b1ValueTextHasBlockedStructure(form)).toBe(true);
+        const sentence = `I use VS Code ${form} tail`;
+        const decision = classifyB1Evidence(sentence, 'VS Code');
+        if (label !== 'clean' && label !== 'multi-space') {
+          expect({ phrase, label, form, outcome: decision.outcome }).toMatchObject({
+            outcome: 'not_direct',
+          });
+          expect(decision.blockers.length).toBeGreaterThan(0);
+        } else {
+          expect({ phrase, label, form, outcome: decision.outcome }).toMatchObject({
+            outcome: expect.not.stringMatching(/^direct$/u),
+          });
+        }
+        const expectedBlocker = phraseBlockers[phrase];
+        if (expectedBlocker && (label !== 'clean' || phrase !== 'from now on')) {
+          expect({ phrase, label, form, codes: decision.blockers.map((blocker) => blocker.code) })
+            .toMatchObject({ codes: expect.arrayContaining([expectedBlocker]) });
+        }
+        expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+        const role = evaluateRole('preference', sentence, sentence, 'VS Code');
+        expect({ phrase, label, form, ok: role.ok, confirmation: 'confirmation' in role })
+          .toMatchObject({ ok: false, confirmation: false });
+      }
+    }
+  });
+
+  it('rejects split attribution, possessive and Chinese cues across every public entry', () => {
+    const zeroWidths = ['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'];
+    const cues = ['since', 'because', 'after', 'before', 'and', 'not', 'recommend'];
+    for (const cue of cues) {
+      const forms = new Set<string>();
+      for (let index = 1; index < cue.length; index += 1) {
+        forms.add(cue.slice(0, 1) + '\u200b' + cue.slice(1));
+        forms.add(`${cue.slice(0, index)} ${cue.slice(index)}`);
+        forms.add(`${cue.slice(0, index)}-${cue.slice(index)}`);
+        forms.add(`${cue.slice(0, index)}_${cue.slice(index)}`);
+        forms.add(`${cue.slice(0, index)}'${cue.slice(index)}`);
+        forms.add(cue.slice(0, index) + '\u0301' + cue.slice(index));
+        forms.add(cue.slice(0, index) + '\ufeff' + cue.slice(index));
+      }
+      for (const zw of zeroWidths) forms.add(cue.slice(0, 1) + zw + cue.slice(1));
+      for (const form of forms) {
+        expectValueRejected(`VS Code ${form} tail`);
+        const sentence = `I use VS Code ${form} John`;
+        const decision = classifyB1Evidence(sentence, 'VS Code');
+        expect({ cue, form, outcome: decision.outcome }).toMatchObject({
+          outcome: expect.not.stringMatching(/^direct$/u),
+        });
+        expect(decision.blockers.length).toBeGreaterThan(0);
+        if (!form.includes('\u0301')) {
+          expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+        }
+        expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+        const role = evaluateRole('preference', sentence, sentence, 'VS Code');
+        expect({ cue, form, ok: role.ok, confirmation: 'confirmation' in role })
+          .toMatchObject({ ok: false, confirmation: false });
+      }
+    }
+    for (const zw of zeroWidths) {
+      for (const form of [`John${zw}'s`, `John${zw}' s`, `John'${zw}s`, `John${zw}’s`]) {
+        expectValueRejected(`VS Code ${form} editor`);
+        const sentence = `I use VS Code ${form} editor`;
+        const decision = classifyB1Evidence(sentence, 'VS Code');
+        expect({ form, outcome: decision.outcome }).toMatchObject({
+          outcome: expect.not.stringMatching(/^direct$/u),
+        });
+        expect(decision.blockers.some((blocker) => blocker.code === 'THIRD_PARTY_OWNER')).toBe(true);
+        expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+        expectRolesRejected('preference', sentence, sentence, 'VS Code');
+      }
+    }
+    for (const form of ['John\u0301\'s', "John\u0301's editor"]) {
+      expectValueRejected(`VS Code ${form}`);
+      expect(classifyB1Evidence(`I use VS Code ${form}`, 'VS Code').blockers
+        .some((blocker) => blocker.code === 'THIRD_PARTY_OWNER')).toBe(true);
+    }
+    const chineseCases: Array<[string, string[]]> = [
+      ['张 三认 为', ['THIRD_PARTY_SUBJECT', 'VALUE_IN_BLOCKED_CLAUSE']],
+      ['张三认 为', ['THIRD_PARTY_SUBJECT', 'VALUE_IN_BLOCKED_CLAUSE']],
+      ['按 照', ['THIRD_PARTY_SUBJECT', 'VALUE_IN_BLOCKED_CLAUSE']],
+      ['因 为', ['REASON_EFFECT', 'VALUE_IN_BLOCKED_CLAUSE']],
+      ['以 前', ['HISTORICAL_CURRENT_PREF', 'VALUE_IN_BLOCKED_CLAUSE']],
+      ['我 觉得', ['THIRD_PARTY_SUBJECT', 'VALUE_IN_BLOCKED_CLAUSE']],
+    ];
+    for (const [form, expected] of chineseCases) {
+      for (const zw of ['\u200b', '\u2060', '\ufeff', '\u0301']) {
+        const variant = form.replace(/ /gu, zw);
+        expectValueRejected(`VS Code ${variant} tail`);
+      }
+      const sentence = `我使用 VS Code ${form} John`;
+      const decision = classifyB1Evidence(sentence, 'VS Code');
+      expect({ form, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      const codes = decision.blockers.map((blocker) => blocker.code);
+      for (const expectedCode of expected) expect(codes).toContain(expectedCode);
+      expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+      expectRolesRejected('preference', sentence, sentence, 'VS Code');
+    }
+  });
+
+  it('recovers leading determiner zero-width words while keeping glued determiner names and To Do/New York Times frozen', () => {
+    const positiveTemplates: Array<[string, string, 'assertion' | 'skill', string]> = [
+      ['S1', 'I use VALUE', 'assertion', 'S1_FIRST_PERSON_ASSERTION'],
+      ['S2', 'My editor is VALUE', 'assertion', 'S2_SELF_POSSESSIVE'],
+      ['S3', 'The editor I recommend is VALUE', 'assertion', 'S3_VALUE_FIRST_RELATIVE'],
+      ['S6', 'I think I use VALUE', 'assertion', 'S6_SELF_HEDGE'],
+      ['S1_ZH', '我使用 VALUE', 'assertion', 'S1_FIRST_PERSON_ASSERTION'],
+      ['S4', 'Please use VALUE', 'skill', 'S4_DIRECTIVE'],
+    ];
+    const positives = [
+      'a\u200bpple', 'a\u2060pple', 'a\ufeffpple', 'a\u0301pple',
+      'Ange\u200bla', 'da\u200bta', 'The New York Times', 'Microsoft To Do',
+      'V\u200bS Code', 'Caf\u200be-2037', 'li\u200b-wei-42',
+    ];
+    for (const value of positives) {
+      expect({ value, blocked: b1ValueTextHasBlockedStructure(value) }).toMatchObject({ blocked: false });
+      for (const [label, template, profile, rule] of positiveTemplates) {
+        const text = template.replace('VALUE', value);
+        const decision = classifyB1Evidence(text, value, { profile });
+        expect({ value, label, outcome: decision.outcome, ruleId: decision.ruleId }).toMatchObject({
+          outcome: 'direct',
+          ruleId: `b1-auth-v1:${rule}`,
+        });
+        expect(decision.blockers).toEqual([]);
+        if (profile === 'assertion') {
+          expect(classifyB1Directness(text, value).trusted).toBe(true);
+          expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(true);
+        }
+      }
+      const roleText = `I use ${value}`;
+      expect(evaluateRole('preference', roleText, roleText, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `My editor is ${value}`, `My editor is ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      const tokens = tokenizeB1Capped(roleText).tokens;
+      markB1ValueOverlay(tokens, value);
+      expect({ value, marked: tokens.slice(2).every((token) => token.isValue) }).toMatchObject({ marked: true });
+    }
+    for (const value of [
+      'a\u200bJohn', 'a\u2060John', 'a\ufeffJohn', 'a\u200dJohn', 'a\u200cJohn', 'a\u00adJohn',
+      'a_John', 'a-John', "a'John", 'aJohn', 'a\u0301John', 'a\u200bJackson', 'an\u200bJohn', 'A\u200bJohn',
+    ]) {
+      expectValueRejected(value);
+      expect(classifyB1Evidence(value, value).outcome).not.toBe('direct');
+      const sentence = `I use VS Code ${value}`;
+      const decision = classifyB1Evidence(sentence, 'VS Code');
+      expect({ value, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+      expectRolesRejected('preference', sentence, sentence, 'VS Code');
+    }
+  });
+
+  it('fails closed immediately above 8192 code units and on wide capped values while 8000/4096 stay unblocked and fast', () => {
+    for (const length of [8193, 20000]) {
+      const value = 'a'.repeat(length);
+      const started = Date.now();
+      expectValueRejected(value, false);
+      const hugeTokens = tokenizeB1Capped(`I use ${value}`).tokens;
+      markB1ValueOverlay(hugeTokens, value);
+      expect(hugeTokens.some((token) => token.isValue)).toBe(false);
+      const hugeTextDecision = classifyB1Evidence(`I use ${value}`, value);
+      expect({ length, outcome: hugeTextDecision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(Date.now() - started).toBeLessThan(500);
+    }
+    for (const length of [4096, 8000]) {
+      const value = 'a'.repeat(length);
+      const started = Date.now();
+      expect(b1ValueTextHasBlockedStructure(value)).toBe(false);
+      const tokens = tokenizeB1Capped(`I use ${value}`).tokens;
+      markB1ValueOverlay(tokens, value);
+      expect(Date.now() - started).toBeLessThan(500);
+    }
+    const longValue = 'a'.repeat(4096);
+    const classifyStarted = Date.now();
+    expect(classifyB1Evidence('I use VS Code', longValue).outcome).not.toBe('direct');
+    expect(Date.now() - classifyStarted).toBeLessThan(500);
+    for (const wide of ['x '.repeat(600), 'ａ '.repeat(600)]) {
+      const started = Date.now();
+      expect(b1ValueTextHasBlockedStructure(wide)).toBe(true);
+      const decision = classifyB1Evidence('I use VS Code', wide);
+      expect(decision.outcome).toBe('not_direct');
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(candidateValueMatchesQuote('preference', { value: wide }, 'I use VS Code')).toBe(false);
+      expectRolesRejected('preference', 'I use VS Code', 'I use VS Code', wide);
+      expect(Date.now() - started).toBeLessThan(500);
+    }
+  });
+});
+
+describe('evidence/properties: round-6 seeded public-entry fuzz gate', () => {
+  type TemplateSpec = {
+    label: string;
+    profile: 'assertion' | 'skill';
+    rule: string;
+    render: (value: string) => string;
+  };
+  const TEMPLATES: readonly TemplateSpec[] = [
+    { label: 'S1_EN', profile: 'assertion', rule: 'S1_FIRST_PERSON_ASSERTION', render: (v) => `I use ${v}` },
+    { label: 'S1_ZH', profile: 'assertion', rule: 'S1_FIRST_PERSON_ASSERTION', render: (v) => `我使用 ${v}` },
+    { label: 'S2_EN', profile: 'assertion', rule: 'S2_SELF_POSSESSIVE', render: (v) => `My editor is ${v}` },
+    { label: 'S2_ZH', profile: 'assertion', rule: 'S2_SELF_POSSESSIVE', render: (v) => `我的编辑器是 ${v}` },
+    { label: 'S3_EN', profile: 'assertion', rule: 'S3_VALUE_FIRST_RELATIVE', render: (v) => `The editor I recommend is ${v}` },
+    { label: 'S3_ZH', profile: 'assertion', rule: 'S3_VALUE_FIRST_RELATIVE', render: (v) => `${v} 是我选的` },
+    { label: 'S4_EN', profile: 'skill', rule: 'S4_DIRECTIVE', render: (v) => `Please use ${v}` },
+    { label: 'S4_EN_FRAME', profile: 'skill', rule: 'S4_DIRECTIVE', render: (v) => `I want you to use ${v}` },
+    { label: 'S4_ZH', profile: 'skill', rule: 'S4_DIRECTIVE', render: (v) => `请记住以后使用 ${v} 编辑` },
+    { label: 'S6_EN', profile: 'assertion', rule: 'S6_SELF_HEDGE', render: (v) => `I think I use ${v}` },
+    { label: 'S6_EN_GOOD', profile: 'assertion', rule: 'S6_SELF_HEDGE', render: (v) => `I think using ${v} is good` },
+    { label: 'S6_ZH', profile: 'assertion', rule: 'S6_SELF_HEDGE', render: (v) => `我觉得我喜欢使用 ${v}` },
+  ];
+  const ROOTS = ['zephyr', 'quark', 'mint', 'orbital', 'northwind', 'canopy', 'zephyrix'];
+  const CUES = ['no longer', 'at one time', 'in the past', 'used to', 'according to', 'from now on', 'because', 'recommend', '因为', '按照', '我觉得'];
+  const TRANSFORMS = [
+    (cue: string) => cue.replace(/\s+/gu, ''),
+    (cue: string) => cue.replace(/\s+/gu, '-'),
+    (cue: string) => cue.replace(/\s+/gu, '_'),
+    (cue: string) => cue.replace(/\s+/gu, "'"),
+    (cue: string) => cue.slice(0, 1) + '\u200b' + cue.slice(1),
+    (cue: string) => cue.slice(0, 1) + '\u2060' + cue.slice(1),
+    (cue: string) => cue.slice(0, 1) + '\ufeff' + cue.slice(1),
+    (cue: string) => cue.slice(0, 1) + '\u0301' + cue.slice(1),
+    (cue: string) => cue.slice(1).length > 0 ? Array.from(cue.replace(/\s+/gu, '')).join(' ') : cue,
+    (cue: string) => Array.from(cue).map((ch) => (
+      /[A-Za-z0-9]/u.test(ch) ? String.fromCharCode(ch.charCodeAt(0) + 0xfee0) : ch
+    )).join(''),
+  ];
+
+  function fuzzyFiller(random: () => number, iteration: number): string {
+    const root = ROOTS[Math.floor(random() * ROOTS.length)]!;
+    const suffix = Math.floor(random() * 100000);
+    const alphabet = 'qxzvjk';
+    const salt = Array.from({ length: 4 }, () => alphabet[Math.floor(random() * alphabet.length)]).join('');
+    const forms = [
+      `${root}-${suffix}`,
+      `${root}_${salt}${suffix}`,
+      `${root}-${salt}-${suffix}`,
+      `q-${salt}-${suffix}-${iteration}`,
+      `Ｖｉｍ-${suffix}`,
+      `Caf\u00e9-${suffix}`,
+      `k-${'z'.repeat(24)}-${suffix}`,
+      `qxz${salt}${suffix}`,
+    ];
+    return forms[Math.floor(random() * forms.length)]!;
+  }
+
+  it('keeps clean templates direct and rejects seeded split-cue values and sentence tails across public entries', () => {
+    for (const seed of SEEDS) {
+      const random = mulberry32(seed);
+      for (let iteration = 0; iteration < 5; iteration += 1) {
+        const value = fuzzyFiller(random, iteration);
+        for (const template of TEMPLATES) {
+          const text = template.render(value);
+          const decision = classifyB1Evidence(text, value, { profile: template.profile });
+          expect({ seed, iteration, value, label: template.label, outcome: decision.outcome, ruleId: decision.ruleId })
+            .toMatchObject({ outcome: 'direct', ruleId: `b1-auth-v1:${template.rule}` });
+          expect(decision.blockers).toEqual([]);
+          assertDecisionShape(decision, text);
+          expect(classifyB1Evidence(text, value, { profile: template.profile })).toEqual(decision);
+          if (template.profile === 'assertion') {
+            expect(classifyB1Directness(text, value).trusted).toBe(true);
+            expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(true);
+            const role = evaluateRole('preference', text, text, value);
+            expect({ seed, iteration, value, label: template.label, ok: role.ok, confirmation: 'confirmation' in role ? role.confirmation : null })
+              .toMatchObject({ ok: true, confirmation: 'explicit' });
+          } else {
+            const role = evaluateRole('skill', text, text, value);
+            expect({ seed, iteration, value, label: template.label, ok: role.ok, confirmation: 'confirmation' in role ? role.confirmation : null })
+              .toMatchObject({ ok: true, confirmation: 'policy' });
+          }
+        }
+        const cue = CUES[Math.floor(random() * CUES.length)]!;
+        const transform = TRANSFORMS[Math.floor(random() * TRANSFORMS.length)]!;
+        const splitCue = transform(cue);
+        const blockedValue = `${value} ${splitCue} tail`;
+        expect(b1ValueTextHasBlockedStructure(blockedValue)).toBe(true);
+        for (const template of TEMPLATES) {
+          const blockedText = template.render(blockedValue);
+          const decision = classifyB1Evidence(blockedText, blockedValue, { profile: template.profile });
+          expect({ seed, iteration, blockedValue, label: template.label, outcome: decision.outcome })
+            .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+          expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+          expect(classifyB1Directness(blockedText, blockedValue).trusted).toBe(false);
+          expect(candidateValueMatchesQuote('preference', { value: blockedValue }, blockedText)).toBe(false);
+          expect(candidateValueMatchesQuote('fact', { object: blockedValue }, blockedText)).toBe(false);
+          const role = evaluateRole(template.profile === 'skill' ? 'skill' : 'preference', blockedText, blockedText, blockedValue);
+          expect({ seed, iteration, blockedValue, label: template.label, ok: role.ok, confirmation: 'confirmation' in role })
+            .toMatchObject({ ok: false, confirmation: false });
+        }
+        const cleanText = TEMPLATES[0]!.render(value);
+        const blockedSentence = `${cleanText} ${splitCue} ${NAMES[iteration % NAMES.length]!}`;
+        const sentenceDecision = classifyB1Evidence(blockedSentence, value);
+        expect({ seed, iteration, value, blockedSentence, outcome: sentenceDecision.outcome })
+          .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+        expect(classifyB1Directness(blockedSentence, value).trusted).toBe(false);
+        expect(candidateValueMatchesQuote('preference', { value }, blockedSentence)).toBe(true);
+        const sentenceRole = evaluateRole('preference', blockedSentence, blockedSentence, value);
+        expect({ seed, iteration, blockedSentence, ok: sentenceRole.ok, confirmation: 'confirmation' in sentenceRole })
+          .toMatchObject({ ok: false, confirmation: false });
+      }
     }
   });
 });

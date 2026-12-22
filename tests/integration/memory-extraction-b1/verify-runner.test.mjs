@@ -146,6 +146,9 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.gluedClosedAtomRejected === true && check.mixedCaseGluedRejected === true
       && check.gluedCategoryAudit === true && check.bareSymbolDigitsRejected === true
       && check.zeroWidthJoinedRejected === true && check.longValueBounded === true
+      && check.phraseSplitRejected === true && check.attributionSplitRejected === true
+      && check.leadingDetRecovered === true && check.leadingDetGlueRejected === true
+      && check.overLimitValueRejected === true && check.wideFilterFailClosed === true
       && check.derivedFormsRejected === true
       && check.fenceIsolation === true && check.crlfFenceIsolation === true
       && check.contextInputCap === true

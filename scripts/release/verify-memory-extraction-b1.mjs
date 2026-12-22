@@ -62,6 +62,7 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/b1-ingest.ts',
   'packages/memory-runtime/src/sidecar/candidates.ts',
   'packages/memory-runtime/src/sidecar/extraction-batch-ledger.ts',
+  'packages/memory-runtime/src/sidecar/deletion-mirror.ts',
   'packages/memory-runtime/src/sidecar/capability-client.ts',
   'packages/memory-runtime/src/sidecar/ingest.ts',
   'packages/memory-runtime/src/sidecar/recall.ts',

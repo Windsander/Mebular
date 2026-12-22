@@ -92,6 +92,7 @@ import type {
   SidecarInferenceProvider,
 } from './inference-provider.js';
 import { redactText } from './text.js';
+import type { DiagnosticLog } from './diagnostic-log.js';
 import {
   ExtractionBatchLedger,
   type ExtractionBatchMode,
@@ -285,6 +286,8 @@ export interface IngestServiceOptions {
   extractionTtlMs?: number;
   /** Durable write-ahead extraction batch ledger; defaults to local.root. */
   batchLedger?: ExtractionBatchLedger | null;
+  /** Optional diagnostic log sink for safe deletion-exclusion audit events. */
+  diagnostics?: DiagnosticLog | null;
 }
 
 interface LedgerBatchContext {
@@ -835,6 +838,7 @@ export class IngestService {
   private readonly idempotencyTtlMs: number;
   private readonly extractionTtlMs: number;
   private readonly batchLedger: ExtractionBatchLedger;
+  private readonly diagnostics: DiagnosticLog | null;
   private tail: Promise<void> = Promise.resolve();
 
   private ingested = 0;
@@ -870,6 +874,7 @@ export class IngestService {
     this.extractionTtlMs = options.extractionTtlMs ?? EXTRACTION_TTL_MS;
     this.batchLedger = options.batchLedger
       ?? new ExtractionBatchLedger({ dataDir: options.local.root, now: () => this.now() });
+    this.diagnostics = options.diagnostics ?? null;
     // putStagingChunk 已在 ingest chain 内；只能使用 unlocked 变体避免 self-chain 死锁。
     this.local.setStagingDependencyHandler((ids) => this.expireStagingDependenciesUnlocked(ids));
     this.local.setMaintenanceDependencyHandler((ids) => this.expireStagingDependencies(ids));
@@ -907,6 +912,33 @@ export class IngestService {
     return new LocalDeletionMirror(this.local.root);
   }
 
+  private emitDeletionExcluded(kind: string, skipped: number, action: string, endpoint?: string, itemId?: string): void {
+    try {
+      void this.diagnostics?.append('info', 'deletion_target_excluded', {
+        kind,
+        skipped,
+        action,
+        ...(endpoint ? { endpoint } : {}),
+        ...(itemId ? { itemId } : {}),
+      }).catch(() => undefined);
+    } catch {
+      // Diagnostics must never block deletion cleanup.
+    }
+  }
+
+  private async clearStagingForDeletionStrict(ids: readonly string[]): Promise<void> {
+    const unique = [...new Set(ids.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (unique.length === 0) return;
+    try {
+      await this.local.clearStaging(unique);
+    } catch {
+      throw new SidecarSettlementError('staging_cleanup_failed', '删除命中目标后清理 staging 失败，保留重试', {
+        status: 503,
+        retryable: true,
+      });
+    }
+  }
+
   private loadDeletionEntriesOrThrow(): DeletionMirrorEntry[] {
     const loaded = this.deletionMirror().load();
     if (!loaded.available) {
@@ -937,7 +969,7 @@ export class IngestService {
     };
   }
 
-  private deletionOriginForWriteItem(item: CapabilityWriteItem, batchId?: string | null) {
+  private deletionOriginForWriteItem(item: CapabilityWriteItem, batchId?: string | null, fallbackRequestId?: string | null) {
     const raw = item as unknown as Record<string, unknown>;
     const provenance = isObject(raw.provenance) ? raw.provenance : {};
     const extraction = isObject(raw.extraction) ? raw.extraction : {};
@@ -951,21 +983,31 @@ export class IngestService {
     ];
     const sourceChunkIds: unknown[] = [];
     if (Array.isArray(provenance.sourceChunkIds)) sourceChunkIds.push(...provenance.sourceChunkIds);
-    if (Array.isArray(provenance.evidence)) {
-      for (const entry of provenance.evidence) {
+    for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+      if (!Array.isArray(provenance[field])) continue;
+      for (const entry of provenance[field] as unknown[]) {
         if (isObject(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
       }
     }
+    const requestIds = [
+      ...(typeof raw.requestId === 'string' ? [raw.requestId] : []),
+      ...(typeof provenance.requestId === 'string' ? [provenance.requestId] : []),
+      ...(typeof fallbackRequestId === 'string' && fallbackRequestId.length > 0 ? [fallbackRequestId] : []),
+    ];
     return {
       clientItemId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
       contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
       batchIds,
       sourceChunkIds: sourceChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0),
-      requestIds: typeof raw.requestId === 'string' ? [raw.requestId] : [],
+      requestIds: [...new Set(requestIds)],
+      ...(typeof raw.domain === 'string' && raw.domain.length > 0 ? { domain: raw.domain } : {}),
+      ...(typeof raw.threadId === 'string' && raw.threadId.length > 0
+        ? { threadId: raw.threadId }
+        : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0 ? { threadId: provenance.threadId } : {})),
     };
   }
 
-  private deletionOriginForDetailItem(item: CapabilityDetailWriteItem, batchId?: string | null) {
+  private deletionOriginForDetailItem(item: CapabilityDetailWriteItem, batchId?: string | null, fallbackRequestId?: string | null) {
     const raw = item as unknown as Record<string, unknown>;
     const provenance = isObject(raw.provenance) ? raw.provenance : {};
     const sourceChunkIds: string[] = [];
@@ -980,6 +1022,11 @@ export class IngestService {
     const recordIds = Array.isArray(raw.recordIds)
       ? raw.recordIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
       : [];
+    const requestIds = [
+      ...(typeof raw.requestId === 'string' ? [raw.requestId] : []),
+      ...(typeof provenance.requestId === 'string' ? [provenance.requestId] : []),
+      ...(typeof fallbackRequestId === 'string' && fallbackRequestId.length > 0 ? [fallbackRequestId] : []),
+    ];
     return {
       clientItemId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
       detailId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
@@ -987,7 +1034,11 @@ export class IngestService {
       contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
       batchIds: typeof batchId === 'string' && batchId.length > 0 ? [batchId] : [],
       sourceChunkIds,
-      requestIds: typeof raw.requestId === 'string' ? [raw.requestId] : [],
+      requestIds: [...new Set(requestIds)],
+      ...(typeof raw.domain === 'string' && raw.domain.length > 0 ? { domain: raw.domain } : {}),
+      ...(typeof raw.threadId === 'string' && raw.threadId.length > 0
+        ? { threadId: raw.threadId }
+        : (typeof provenance.threadId === 'string' && provenance.threadId.length > 0 ? { threadId: provenance.threadId } : {})),
     };
   }
 
@@ -1016,6 +1067,7 @@ export class IngestService {
     if (skipped > 0) {
       this.deletedTargetSkipped += skipped;
       appendWarnings(warnings, ['deleted_target_skipped']);
+      this.emitDeletionExcluded('chunk', skipped, 'skipped', '/ingest');
     }
     return kept;
   }
@@ -1039,6 +1091,7 @@ export class IngestService {
     if (skipped > 0) {
       this.deletedTargetSkipped += skipped;
       appendWarnings(warnings, ['deleted_target_skipped']);
+      this.emitDeletionExcluded('write', skipped, 'skipped', '/write');
     }
     return kept;
   }
@@ -1069,6 +1122,7 @@ export class IngestService {
     if (skipped > 0) {
       this.deletedTargetSkipped += skipped;
       appendWarnings(warnings, ['deleted_target_skipped']);
+      this.emitDeletionExcluded('detail', skipped, 'skipped', '/detail');
     }
     return kept;
   }
@@ -1080,46 +1134,185 @@ export class IngestService {
     if (items.length === 0) return { action: 'allow' };
     const entries = this.loadDeletionEntriesOrThrow();
     const meta = isObject(item.meta) ? item.meta : {};
-    const batchId = typeof meta.batchId === 'string' ? meta.batchId : null;
-    const kept: Record<string, unknown>[] = [];
-    for (const raw of items) {
-      let matched = false;
-      if (item.endpoint === '/write') {
-        const origin = this.deletionOriginForWriteItem(raw as unknown as CapabilityWriteItem, batchId);
-        matched = Boolean(findDeletionMatch(entries, origin));
-      } else {
-        const origin = this.deletionOriginForDetailItem(raw as unknown as CapabilityDetailWriteItem, batchId);
-        matched = entries.some((entry) => Boolean(entry.recordId && origin.recordIds.includes(entry.recordId)))
-          || Boolean(findDeletionMatch(entries, {
-            clientItemId: origin.clientItemId,
-            contentHash: origin.contentHash,
-            batchIds: origin.batchIds,
-            sourceChunkIds: origin.sourceChunkIds,
-            requestIds: origin.requestIds,
-          }));
+    const b1Extraction = isObject(meta.b1Extraction) ? meta.b1Extraction : null;
+    const bodyExtraction = isObject(body.extraction) ? body.extraction : null;
+    const batchId = typeof b1Extraction?.batchId === 'string' && b1Extraction.batchId.length > 0
+      ? b1Extraction.batchId
+      : (typeof meta.batchId === 'string' && meta.batchId.length > 0
+        ? meta.batchId
+        : (typeof meta.ledgerBatchId === 'string' && meta.ledgerBatchId.length > 0
+          ? meta.ledgerBatchId
+          : (typeof bodyExtraction?.batchId === 'string' && bodyExtraction.batchId.length > 0
+            ? bodyExtraction.batchId : null)));
+    const isDetail = item.endpoint === '/detail';
+    const matchesItem = (raw: Record<string, unknown>): boolean => {
+      if (isDetail) {
+        const origin = this.deletionOriginForDetailItem(raw as unknown as CapabilityDetailWriteItem, batchId, item.requestId);
+        return entries.some((entry) => Boolean(entry.recordId && origin.recordIds.includes(entry.recordId)))
+          || Boolean(findDeletionMatch(entries, origin));
       }
-      if (matched) continue;
+      const origin = this.deletionOriginForWriteItem(raw as unknown as CapabilityWriteItem, batchId, item.requestId);
+      return Boolean(findDeletionMatch(entries, origin));
+    };
+    const kept: Record<string, unknown>[] = [];
+    const removedClientIds = new Set<string>();
+    for (const raw of items) {
+      if (matchesItem(raw)) {
+        if (typeof raw.clientItemId === 'string' && raw.clientItemId.length > 0) removedClientIds.add(raw.clientItemId);
+        continue;
+      }
       kept.push(raw);
     }
     const skipped = items.length - kept.length;
     if (skipped === 0) return { action: 'allow' };
-    this.deletedTargetSkipped += skipped;
-    if (kept.length === 0) {
-      return { action: 'settled' };
-    }
-    const newRequestId = `${item.requestId}_del_${sha256Hex(canonicalJson(kept)).slice(0, 16)}`;
-    const newBody: Record<string, unknown> = { ...body, items: kept, requestId: newRequestId };
-    const keptClientItemIds = new Set(kept
-      .map((entry) => (typeof entry.clientItemId === 'string' ? entry.clientItemId : null))
-      .filter((value): value is string => Boolean(value)));
-    const nextMeta: Record<string, unknown> = { ...meta };
-    if (isObject(meta.evidence)) {
-      const evidence: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(meta.evidence)) {
-        if (keptClientItemIds.has(key)) evidence[key] = value;
+    // P1-B: immediately and physically purge deleted staging bodies before any
+    // settled/rebatched return. Deletion wins over in-use references.
+    const allStagingIds = Array.isArray(meta.stagingChunkIds)
+      ? meta.stagingChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    const evidence = isObject(meta.evidence) ? meta.evidence : {};
+    const removedEvidenceIds = new Set<string>();
+    const keptEvidenceIds = new Set<string>();
+    for (const [key, value] of Object.entries(evidence)) {
+      if (!isObject(value) || !Array.isArray(value.stagingChunkIds)) continue;
+      const target = removedClientIds.has(key) ? removedEvidenceIds : keptEvidenceIds;
+      for (const id of value.stagingChunkIds) {
+        if (typeof id === 'string' && id.length > 0) target.add(id);
       }
-      nextMeta.evidence = evidence;
     }
+    const chunks = allStagingIds.length > 0 ? await this.stagedChunksFor(allStagingIds) : [];
+    const matchedChunkIds = new Set<string>();
+    const matchedSourceChunkIds = new Set<string>();
+    const deletionBatchCtx: LedgerBatchContext = {
+      batchId: batchId ?? '',
+      requestId: item.requestId,
+      mode: 'host',
+      bodyHash: '',
+    };
+    for (const chunk of chunks) {
+      const origin = this.deletionOriginForChunk(chunk, deletionBatchCtx);
+      if (findDeletionMatch(entries, origin)) {
+        matchedChunkIds.add(chunk.id);
+        if (typeof chunk.sourceChunkId === 'string' && chunk.sourceChunkId.length > 0) {
+          matchedSourceChunkIds.add(chunk.sourceChunkId);
+        }
+      }
+    }
+    const deleteStagingIds = new Set<string>();
+    if (kept.length === 0) {
+      for (const id of allStagingIds) deleteStagingIds.add(id);
+      for (const id of removedEvidenceIds) deleteStagingIds.add(id);
+    } else {
+      // Matched bodies are always purged (deletion wins); removed-item-only
+      // evidence bodies are dropped unless still shared with a kept item.
+      for (const id of matchedChunkIds) deleteStagingIds.add(id);
+      for (const id of removedEvidenceIds) if (!keptEvidenceIds.has(id) && !matchedChunkIds.has(id)) {
+        // Check whether chunk exists and was not matched; keeping is safe only if shared.
+        deleteStagingIds.add(id);
+      }
+    }
+    if (deleteStagingIds.size > 0) {
+      await this.clearStagingForDeletionStrict([...deleteStagingIds]);
+    }
+    this.deletedTargetSkipped += skipped;
+    this.emitDeletionExcluded(
+      'outbox',
+      skipped,
+      kept.length === 0 ? 'settled' : 'rebatched',
+      item.endpoint,
+      item.id,
+    );
+    if (kept.length === 0) return { action: 'settled' };
+    const newRequestId = `${item.requestId}_del_${sha256Hex(canonicalJson(kept)).slice(0, 16)}`;
+    const clientIdMap = new Map<number, string>();
+    const normalizedKept = kept.map((raw, index) => {
+      const newClientItemId = `ci_${sha256Hex(`${newRequestId}:${index}:${String(raw.clientItemId ?? '')}`).slice(0, 24)}`;
+      clientIdMap.set(index, newClientItemId);
+      const copy: Record<string, unknown> = { ...raw, clientItemId: newClientItemId };
+      delete copy.requestId;
+      if (matchedSourceChunkIds.size > 0 && isObject(copy.provenance)) {
+        const provenance = { ...copy.provenance };
+        if (Array.isArray(provenance.sourceChunkIds)) {
+          provenance.sourceChunkIds = provenance.sourceChunkIds.filter((id) => (
+            typeof id !== 'string' || !matchedSourceChunkIds.has(id)
+          ));
+        }
+        for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+          if (!Array.isArray(provenance[field])) continue;
+          provenance[field] = (provenance[field] as unknown[]).filter((entry) => (
+            !(isObject(entry) && typeof entry.sourceChunkId === 'string'
+              && matchedSourceChunkIds.has(entry.sourceChunkId))
+          ));
+        }
+        copy.provenance = provenance;
+      }
+      return copy;
+    });
+    const newBody: Record<string, unknown> = { ...body, items: normalizedKept, requestId: newRequestId };
+    delete newBody.clientItemId;
+    delete newBody.clientItemIds;
+    const isDeletedOriginId = (kind: 'batch' | 'request' | 'client', value: unknown): boolean => {
+      if (typeof value !== 'string' || value.length === 0) return false;
+      const origin = kind === 'batch'
+        ? { batchIds: [value] }
+        : kind === 'request'
+          ? { requestIds: [value] }
+          : { clientItemId: value };
+      return Boolean(findDeletionMatch(entries, origin));
+    };
+    const nextMeta: Record<string, unknown> = { ...meta };
+    delete nextMeta.requestId;
+    delete nextMeta.clientItemId;
+    delete nextMeta.capabilityScope;
+    nextMeta.clientItemIds = normalizedKept
+      .map((raw) => raw.clientItemId)
+      .filter((value): value is string => typeof value === 'string' && value.length > 0);
+    const nextEvidence: Record<string, unknown> = {};
+    for (let index = 0; index < kept.length; index += 1) {
+      const raw = kept[index]!;
+      const oldKey = typeof raw.clientItemId === 'string' ? raw.clientItemId : null;
+      const value = oldKey && isObject(evidence[oldKey]) ? evidence[oldKey] : null;
+      if (!value) continue;
+      const filteredStaging = Array.isArray(value.stagingChunkIds)
+        ? value.stagingChunkIds.filter((id): id is string => typeof id === 'string' && !deleteStagingIds.has(id))
+        : [];
+      const nextValue: Record<string, unknown> = { ...value, stagingChunkIds: filteredStaging };
+      if (Array.isArray(value.b1Evidence)) {
+        nextValue.b1Evidence = value.b1Evidence.filter((entry) => {
+          if (!isObject(entry)) return true;
+          const sourceChunkId = entry.sourceChunkId;
+          return !(typeof sourceChunkId === 'string' && matchedSourceChunkIds.has(sourceChunkId));
+        });
+      }
+      nextEvidence[clientIdMap.get(index)!] = nextValue;
+    }
+    if (Object.keys(evidence).length > 0) nextMeta.evidence = nextEvidence;
+    const keptStagingIds = [...new Set([
+      ...allStagingIds.filter((id) => !deleteStagingIds.has(id)),
+      ...Object.values(nextEvidence).flatMap((value) => (
+        isObject(value) && Array.isArray(value.stagingChunkIds) ? value.stagingChunkIds : []
+      )),
+    ])].filter((id): id is string => typeof id === 'string' && id.length > 0 && !deleteStagingIds.has(id));
+    if (keptStagingIds.length > 0) nextMeta.stagingChunkIds = keptStagingIds;
+    else delete nextMeta.stagingChunkIds;
+    for (const field of ['batchId', 'ledgerBatchId', 'extractionBatchId']) {
+      if (isDeletedOriginId('batch', nextMeta[field])) delete nextMeta[field];
+    }
+    if (isDeletedOriginId('request', nextMeta.ledgerRequestId)) delete nextMeta.ledgerRequestId;
+    if (isObject(nextMeta.b1Extraction)) {
+      const nextB1 = { ...nextMeta.b1Extraction };
+      if (isDeletedOriginId('batch', nextB1.batchId)) nextB1.batchId = null;
+      nextMeta.b1Extraction = nextB1;
+    }
+    if (isObject(newBody.extraction) && isDeletedOriginId('batch', newBody.extraction.batchId)) {
+      const nextExtraction = { ...newBody.extraction };
+      delete nextExtraction.batchId;
+      newBody.extraction = nextExtraction;
+    }
+    Object.assign(
+      nextMeta,
+      capabilityScopeFor(this.client, isDetail ? 'detail:write' : 'write', newRequestId, newBody) ?? {},
+    );
     const id = `ob_${sha256Hex(`${newRequestId}\u0000${item.endpoint}`).slice(0, 40)}`;
     await this.local.outbox.enqueue({
       id,
@@ -1131,6 +1324,12 @@ export class IngestService {
       ...(typeof item.expiresAt === 'number' ? { expiresAt: item.expiresAt } : {}),
       meta: nextMeta as OutboxItem['meta'],
     });
+    const extractionIds = Array.isArray(meta.extractionIds)
+      ? meta.extractionIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    for (const extractionId of extractionIds) {
+      try { await this.linkExtractionToOutbox(keptStagingIds, extractionId); } catch { /* non-fatal */ }
+    }
     return { action: 'settled' };
   }
 
@@ -2746,8 +2945,18 @@ export class IngestService {
       }
       const deletionWarnings: string[] = [];
       const staged = this.filterChunksForDeletion(stagedAll, deletionWarnings, ledgerCtx);
+      const keptStagingIds = staged.map((chunk) => chunk.id);
+      const keptStagingIdSet = new Set(keptStagingIds);
+      const deletedStagingIds = stagedAll
+        .filter((chunk) => !keptStagingIdSet.has(chunk.id))
+        .map((chunk) => chunk.id);
+      if (deletedStagingIds.length > 0) {
+        // P1-B: physically purge matched staging bodies before failed/settled return.
+        await this.clearStagingForDeletionStrict(deletedStagingIds);
+        this.emitDeletionExcluded('extraction-staging', deletedStagingIds.length, 'cleared', '/extraction', extraction.id);
+      }
       if (staged.length === 0 && deletionWarnings.length > 0) {
-        const failed = await this.failExtraction(extraction, 'deleted_target_skipped');
+        const failed = await this.failExtraction(extraction, 'deleted_target_skipped', { stagingChunkIds: [] });
         if (ledgerCtx) {
           await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
             recordsCount: 0,
@@ -2759,7 +2968,7 @@ export class IngestService {
           extraction: this.extractionView(failed),
           queued: false,
           degraded: true,
-          warnings: [...failed.warnings],
+          warnings: [...new Set([...failed.warnings, ...deletionWarnings])],
         };
       }
       const safeCandidates = minimizeValue(candidates);
@@ -2827,7 +3036,7 @@ export class IngestService {
         ...(extraction.agentName ? { agentName: extraction.agentName } : {}),
         threadId: b1GateOn ? extractionThreadId : extraction.threadId ?? null,
         messageIds: extraction.messageIds,
-        stagingChunkIds: extraction.stagingChunkIds,
+        stagingChunkIds: keptStagingIds,
         extractionId: extraction.id,
         extractor: 'host',
         model: 'host-provided',
@@ -2839,7 +3048,7 @@ export class IngestService {
       if (ledgerCtx) {
         await this.recordLedgerIngestingOrThrow(ledgerCtx, {
           stagingRef: extraction.id,
-          outboxRef: extraction.stagingChunkIds[0] ?? null,
+          outboxRef: keptStagingIds[0] ?? null,
         });
       }
       const outcome = await this.settle(routed, baseContext);
@@ -2863,13 +3072,13 @@ export class IngestService {
         : outcome.status === 'failed' || detailOutcome.failed > 0 ? 'failed' : 'completed';
       if (nextStatus === 'completed' && outcome.records.length > 0 && !outcome.queued
         && outcome.failed === 0 && detailOutcome.queued === 0 && detailOutcome.failed === 0
-        && extraction.stagingChunkIds.length > 0) {
-        await this.clearStaging(extraction.stagingChunkIds, warnings, {
+        && keptStagingIds.length > 0) {
+        await this.clearStaging(keptStagingIds, warnings, {
           excludeExtractionIds: [extraction.id],
         });
       } else if (nextStatus === 'completed' && outcome.records.length === 0 && !outcome.queued
-        && detailOutcome.queued === 0 && extraction.stagingChunkIds.length > 0) {
-        await this.clearStaging(extraction.stagingChunkIds, warnings, {
+        && detailOutcome.queued === 0 && keptStagingIds.length > 0) {
+        await this.clearStaging(keptStagingIds, warnings, {
           excludeExtractionIds: [extraction.id],
         });
       }
@@ -2885,8 +3094,10 @@ export class IngestService {
         detailFailures: detailOutcome.unknown ? [] : [...detailOutcome.failures],
         permanentFailures,
         degraded: outcome.degraded || detailOutcome.queued > 0 || detailOutcome.failed > 0,
+        stagingChunkIds: keptStagingIds,
+        messageIds: extraction.messageIds,
       });
-      await this.linkExtractionToOutbox(extraction.stagingChunkIds, updated.id);
+      await this.linkExtractionToOutbox(keptStagingIds, updated.id);
       if (ledgerCtx) {
         if (queued) {
           await this.recordLedgerTerminalOrThrow(ledgerCtx, 'queued', {
@@ -5053,7 +5264,11 @@ export class IngestService {
     return `extraction:v1:${id}`;
   }
 
-  private async failExtraction(extraction: StoredExtraction, code: string): Promise<StoredExtraction> {
+  private async failExtraction(
+    extraction: StoredExtraction,
+    code: string,
+    options: { stagingChunkIds?: string[] } = {},
+  ): Promise<StoredExtraction> {
     // drain 后不覆盖 cache；恢复后由 staging 缺失重新显式失败。
     if (this.lifecycle && !this.lifecycle.acceptsWork()) return extraction;
     const warnings = [...extraction.warnings];
@@ -5065,6 +5280,9 @@ export class IngestService {
       detailIds: [...extraction.detailIds],
       warnings,
       degraded: true,
+      ...(options.stagingChunkIds !== undefined
+        ? { stagingChunkIds: [...options.stagingChunkIds], rawChunkIds: [...options.stagingChunkIds] }
+        : {}),
     };
     const ttlMs = extraction.expiresAt - this.now();
     if (ttlMs <= 0) {

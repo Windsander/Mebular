@@ -642,10 +642,14 @@ describe('AB P1/P2 修复回归：/sync 无锁网络、单 batch、restart 重�
 
       const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
       try {
+        // r12 §5.7.5 (Chief ruling): deleted-origin write replay is 409 even on
+        // cold cache/L2 loss; delete replay keeps its idempotent 200 semantics.
         const writeReplay = await reopened.post('/write', writeBodyReq, writeHeaders);
-        expect(writeReplay.status).toBe(200);
-        expect(writeReplay.body.data.replayed).toBe(true);
-        expect(writeReplay.body.data.results.map((r) => r.id)).toEqual(firstIds);
+        expect(writeReplay.status).toBe(409);
+        expect(writeReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+        for (const id of firstIds) expect((await reopened.app.graph.getNode(id))?.deletedAt).toBeDefined();
         const deleteReplay = await reopened.post('/delete', delBody, delHeaders);
         expect(deleteReplay.status).toBe(200);
         expect(deleteReplay.body.data.replayed).toBe(true);
@@ -691,10 +695,14 @@ describe('AB P1/P2 修复回归：/sync 无锁网络、单 batch、restart 重�
       cleanups.pop();
       const reopened = await startCapability({ home: ctx.home, storageAdapter: 'json', deviceId: 'device-ab' });
       try {
+        // Chief ruling r12 §5.7.5: even with L2 still present, deleted write
+        // replay must be 409; delete replay remains 200 replayed=true.
         const writeReplay = await reopened.post('/write', writeBodyReq, writeHeaders);
-        expect(writeReplay.status).toBe(200);
-        expect(writeReplay.body.data.replayed).toBe(true);
-        expect(writeReplay.body.data.results.map((r) => r.id)).toEqual(firstIds);
+        expect(writeReplay.status).toBe(409);
+        expect(writeReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+        expect(await reopened.app.storage.getCommittedWriteEpoch()).toBe(epochAfter);
+        expect((await reopened.app.storage.listEvents()).length).toBe(eventsAfter);
+        for (const id of firstIds) expect((await reopened.app.graph.getNode(id))?.deletedAt).toBeDefined();
         const deleteReplay = await reopened.post('/delete', deleteBodyReq, deleteHeaders);
         expect(deleteReplay.status).toBe(200);
         expect(deleteReplay.body.data.replayed).toBe(true);

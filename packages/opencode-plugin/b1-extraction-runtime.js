@@ -30,6 +30,9 @@ export const B1_MIN_GENERATE_REMAINING_MS = 3_000;
 export const B1_MIN_INGEST_REMAINING_MS = 1_000;
 export const B1_MAX_INGEST_ATTEMPTS_PER_CYCLE = 2;
 export const B1_BACKOFF_BASE_MS = 250;
+export const B1_DELETION_QUERY_PAGE_LIMIT = 100;
+export const B1_DELETION_QUERY_MAX_PAGES = 20;
+export const B1_DELETION_QUERY_BACKOFF_MAX_MS = 500;
 export const B1_QUEUE_MAX = 8;
 export const B1_MAX_CYCLES = B1_SPOOL_MAX_CYCLES;
 export const B1_MAX_CYCLE_ATTEMPTS = B1_SPOOL_MAX_CYCLE_ATTEMPTS;
@@ -100,6 +103,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
   const onDeadLetter = typeof dependencies.onDeadLetter === 'function' ? dependencies.onDeadLetter : null;
   const onTerminal = typeof dependencies.onTerminal === 'function' ? dependencies.onTerminal : null;
   const getFallbackChunks = typeof dependencies.getFallbackChunks === 'function' ? dependencies.getFallbackChunks : () => undefined;
+  const clearFallbackChunks = typeof dependencies.clearFallbackChunks === 'function' ? dependencies.clearFallbackChunks : () => undefined;
   const isClosed = typeof dependencies.isClosed === 'function' ? dependencies.isClosed : () => false;
   const trackTask = typeof dependencies.trackTask === 'function' ? dependencies.trackTask : null;
 
@@ -208,43 +212,78 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     return { cache: new Map() };
   }
 
+  function cleanupFallbackChunks(batchId) {
+    if (typeof batchId !== 'string' || batchId.length === 0) return;
+    try { clearFallbackChunks(batchId); } catch { /* ignore */ }
+  }
+
   async function queryDeletions(filters, pass) {
     const key = JSON.stringify(Object.keys(filters).sort().map((field) => [field, filters[field]]));
     if (pass && pass.cache.has(key)) return pass.cache.get(key);
-    stats.deletionQueries += 1;
-    let result;
-    try {
-      result = await requestJson('/deletions/query', filters, {
-        timeoutMs: Math.max(500, Math.min(ingestTimeoutMs, 2000)),
-      });
-    } catch {
-      stats.deletionQueryFailures += 1;
-      const error = new Error('deletion_query_unavailable');
-      error.code = 'deletion_query_unavailable';
-      throw error;
-    }
-    const data = isObject(result?.data) ? result.data : {};
-    if (!result?.ok || !isObject(result.data) || data.status !== 'ok') {
-      stats.deletionQueryFailures += 1;
-      const error = new Error('deletion_query_unavailable');
-      error.code = 'deletion_query_unavailable';
-      throw error;
-    }
     const matches = [];
     const seen = new Set();
     const pushMatch = (entry) => {
       if (!isObject(entry)) return;
-      const keyId = `${entry.state ?? ''}:${entry.tombstoneId ?? ''}:${entry.operationId ?? ''}:${entry.recordId ?? ''}:${entry.detailId ?? ''}`;
+      const keyId = `${entry.state ?? ''}:${entry.tombstoneId ?? ''}:${entry.operationId ?? ''}:${entry.recordId ?? ''}:${entry.detailId ?? ''}:${entry.scope ?? ''}`;
       if (seen.has(keyId)) return;
       seen.add(keyId);
       matches.push(entry);
     };
-    for (const entry of Array.isArray(data.matches) ? data.matches : []) pushMatch(entry);
-    for (const entry of Array.isArray(data.committed) ? data.committed : []) {
-      if (entry?.contentHashOnly === true) continue;
-      pushMatch(entry);
+    try {
+      let offset = 0;
+      for (let page = 0; page < B1_DELETION_QUERY_MAX_PAGES; page += 1) {
+        stats.deletionQueries += 1;
+        const result = await requestJson('/deletions/query', {
+          ...filters,
+          limit: B1_DELETION_QUERY_PAGE_LIMIT,
+          offset,
+        }, {
+          timeoutMs: Math.max(500, Math.min(ingestTimeoutMs, 2000)),
+        });
+        if (!result?.ok || !isObject(result.data) || result.data.status !== 'ok') {
+          const error = new Error('deletion_query_unavailable');
+          error.code = 'deletion_query_unavailable';
+          throw error;
+        }
+        const data = result.data;
+        for (const entry of Array.isArray(data.matches) ? data.matches : []) pushMatch(entry);
+        for (const entry of Array.isArray(data.committed) ? data.committed : []) {
+          if (entry?.contentHashOnly === true) continue;
+          pushMatch(entry);
+        }
+        for (const entry of Array.isArray(data.pendingIntents) ? data.pendingIntents : []) pushMatch(entry);
+        const hasMore = data.hasMore === true;
+        const rawNext = data.nextOffset;
+        const fullPageWithoutFlag = !hasMore && data.hasMore === undefined
+          && Array.isArray(data.matches) && data.matches.length >= B1_DELETION_QUERY_PAGE_LIMIT;
+        const nextOffset = Number.isInteger(rawNext) && rawNext > offset
+          ? rawNext
+          : (hasMore || fullPageWithoutFlag ? offset + B1_DELETION_QUERY_PAGE_LIMIT : null);
+        if (!hasMore && !fullPageWithoutFlag) break;
+        if (nextOffset === null || nextOffset <= offset) {
+          if (hasMore) {
+            const error = new Error('deletion_query_pagination_stalled');
+            error.code = 'deletion_query_unavailable';
+            throw error;
+          }
+          break;
+        }
+        if (page === B1_DELETION_QUERY_MAX_PAGES - 1) {
+          const error = new Error('deletion_query_pagination_limit');
+          error.code = 'deletion_query_unavailable';
+          throw error;
+        }
+        offset = nextOffset;
+      }
+    } catch (error) {
+      if (error?.code !== 'deletion_query_unavailable') {
+        // normalize network/client errors
+      }
+      stats.deletionQueryFailures += 1;
+      const failure = new Error('deletion_query_unavailable');
+      failure.code = 'deletion_query_unavailable';
+      throw failure;
     }
-    for (const entry of Array.isArray(data.pendingIntents) ? data.pendingIntents : []) pushMatch(entry);
     if (pass) pass.cache.set(key, matches);
     return matches;
   }
@@ -311,12 +350,34 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     for (const clientItemId of candidateClientIds) {
       await addQuery({ clientItemId }, 'clientItem');
     }
+    const threadId = typeof current.threadId === 'string' && current.threadId.length > 0
+      ? current.threadId
+      : (typeof current.sessionKey === 'string' && current.sessionKey.length > 0 ? current.sessionKey : null);
+    if (threadId) await addQuery({ threadId }, 'thread');
+    const domain = typeof current.domain === 'string' && current.domain.length > 0
+      ? current.domain
+      : (typeof current.agentId === 'string' && current.agentId.length > 0 ? `agent:${current.agentId}` : null);
+    if (domain) await addQuery({ domain }, 'domain');
     if (matches.length === 0) return { action: 'proceed' };
     const matchedSourceChunkIds = new Set();
     const matchedClientItemIds = new Set();
     let wholeBatch = false;
     for (const { match, scope, filters } of matches) {
       if (scope === 'request' || scope === 'clientItem') wholeBatch = wholeBatch || !Array.isArray(match.sourceChunkIds) || match.sourceChunkIds.length === 0;
+      if ((scope === 'thread' || scope === 'domain') && (match.scope === 'thread' || match.scope === 'domain')) {
+        const deletedAt = Number.isFinite(match.deletedAt) ? match.deletedAt
+          : (Number.isFinite(match.requestedAt) ? match.requestedAt : null);
+        const createdAt = Number.isFinite(current.createdAt) ? current.createdAt : null;
+        if (deletedAt !== null && createdAt !== null && createdAt > deletedAt) {
+          continue;
+        }
+        const hasExplicit = (Array.isArray(match.sourceChunkIds) && match.sourceChunkIds.length > 0)
+          || (typeof match.clientItemId === 'string' && match.clientItemId.length > 0);
+        if (!hasExplicit) {
+          wholeBatch = true;
+          continue;
+        }
+      }
       if (Array.isArray(match.sourceChunkIds)) {
         for (const id of match.sourceChunkIds) {
           if (typeof id === 'string' && id.length > 0) matchedSourceChunkIds.add(id);
@@ -404,6 +465,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         deletedTargetSkipped: skippedTargets,
         updatedAt: now(),
       };
+      cleanupFallbackChunks(current.batchId);
       const write = spool.writeEntry(next, { now: now() });
       if (!write.ok) return { action: 'done', ok: false, reason: write.reason };
       if (state === 'pending_extraction') return { action: 'proceed' };
@@ -422,12 +484,8 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     }
     if (keptChunks.length === 0) {
       stats.deletedBatchesCancelled += 1;
-      spool.deadLetterEntry(current, {
-        now: now(),
-        reason: 'deleted_target_skipped',
-        state,
-      });
-      return { action: 'done', ok: true, state: 'cancelled', cancelled: true };
+      const dead = deadLetter(current, 'deleted_target_skipped');
+      return { action: 'done', ...dead, state: 'cancelled', cancelled: true };
     }
     const identity = computeBatchIdentity({
       agentId: current.agentId ?? config.agentId ?? 'opencode',
@@ -479,13 +537,15 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     delete next.fbTimedOut;
     delete next.fbUnknown;
     delete next.fbRetried;
+    delete next.deletionRetry;
+    delete next.deletionResumeState;
+    delete next.lastErrorCode;
+    delete next.logicalCancelRequested;
+    delete next.logicalCancelAt;
+    delete next.lateGuardRequired;
     const write = spool.writeEntry(next, { now: nowMs });
     if (!write.ok) return { action: 'done', ok: false, reason: write.reason };
-    spool.deadLetterEntry(current, {
-      now: nowMs,
-      reason: 'deleted_target_skipped',
-      state: state,
-    });
+    deadLetter(current, 'deleted_target_skipped');
     stats.deletedPartialRebatched += 1;
     void enqueue(next.batchId);
     return {
@@ -584,6 +644,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
 
   function deadLetter(entry, reason, extra = {}) {
     const current = loadEntry(entry.batchId) ?? entry;
+    cleanupFallbackChunks(current.batchId);
     const audit = spool.deadLetterEntry(current, {
       now: now(),
       reason,
@@ -615,6 +676,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       if (!step.ok) return step;
       if (nextState === 'ack') {
         stats.lastReason = reason;
+        cleanupFallbackChunks(current.batchId);
         onTerminal?.(current, reason);
         scheduled.delete(current.batchId);
         return step;
@@ -905,6 +967,68 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     });
     if (step.ok) scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
     return step;
+  }
+
+  /** P1-3: bounded reconcile/deletion-query retry budget with cycle advancement + capped backoff. */
+  function failBoundedReconcile(entry, reason, extra = {}) {
+    const current = loadEntry(entry.batchId) ?? entry;
+    if (now() >= current.expiresAt) return deadLetter(current, 'expired');
+    const stateNow = normalizeSpoolState(current.state);
+    if (stateNow === 'awaiting_b1_sidecar') {
+      return { ok: false, code: reason, state: stateNow };
+    }
+    let cycles = Number.isFinite(current.totalCycles) ? current.totalCycles : 0;
+    let attempts = Number.isFinite(current.cycleAttempts) ? current.cycleAttempts : 0;
+    if (cycles <= 0) cycles = 1;
+    attempts += 1;
+    if (attempts >= B1_MAX_CYCLE_ATTEMPTS) {
+      if (cycles >= maxCycles) return deadLetter(current, reason);
+      cycles += 1;
+      attempts = 0;
+    }
+    const delay = Math.min(
+      B1_DELETION_QUERY_BACKOFF_MAX_MS,
+      B1_BACKOFF_BASE_MS * 2 ** Math.min(3, Math.max(0, (cycles - 1) + Math.max(0, attempts - 1))),
+    );
+    const resumeState = typeof current.deletionResumeState === 'string' && current.deletionResumeState.length > 0
+      ? current.deletionResumeState
+      : stateNow;
+    const transitionExtra = {
+      ...extra,
+      ...(extra.deletionRetry === true && resumeState && resumeState !== 'reconcile_wait'
+        ? { deletionResumeState: resumeState }
+        : {}),
+    };
+    const patch = {
+      ...transitionExtra,
+      lastErrorCode: reason,
+      totalCycles: cycles,
+      cycleAttempts: attempts,
+      nextAttemptAt: now() + delay,
+      ...(Number.isFinite(current.cycleDeadlineAt) && current.cycleDeadlineAt > now()
+        ? {}
+        : { cycleStartedAt: now(), cycleDeadlineAt: Math.min(current.expiresAt, now() + cycleDeadlineMs) }),
+    };
+    if (stateNow === 'reconcile_wait') {
+      const patched = persistPatch(current, patch);
+      if (!patched.ok) return patched;
+      scheduleRetry(current.batchId, delay);
+      return { ok: true, state: 'reconcile_wait', reason };
+    }
+    const wait = transitionTo(current, 'reconcile_wait', {
+      lastErrorCode: reason,
+      ...transitionExtra,
+    });
+    if (!wait.ok) return deadLetter(current, reason);
+    const latest = loadEntry(current.batchId) ?? wait.entry ?? current;
+    const patched = persistPatch(latest, patch);
+    if (!patched.ok) return patched;
+    scheduleRetry(current.batchId, delay);
+    return { ok: true, state: 'reconcile_wait', reason };
+  }
+
+  function failDeletionQuery(entry) {
+    return failBoundedReconcile(entry, 'deletion_query_unavailable', { deletionRetry: true });
   }
 
   function pendingRequestInfo(entry) {
@@ -1439,21 +1563,28 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         const outcome = await applyDeletionFilter(current, activeDeletionPass ?? createDeletionPass());
         if (outcome.action === 'done') return outcome;
       } catch {
-        const cycles = Number.isFinite(current.totalCycles) ? current.totalCycles : 0;
-        if (cycles >= maxCycles) return deadLetter(current, 'cycle_exhausted');
-        scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
-        return { ok: true, state: 'reconcile_wait', reason: 'deletion_query_unavailable' };
+        return failDeletionQuery(loadEntry(current.batchId) ?? current);
       }
       const resume = normalizeSpoolState(current.deletionResumeState);
       const restore = resume && ['buffered', 'generating', 'generated', 'candidates_stored',
-        'prewrite_rejected', 'retry_wait', 'fallback_metadata', 'ingesting_fallback'].includes(resume)
+        'prewrite_rejected', 'retry_wait', 'fallback_metadata', 'ingesting_fallback',
+        'pending_extraction', 'queued', 'host_terminal'].includes(resume)
         ? resume
         : 'buffered';
+      const restoredNow = now();
+      const deadlineExpired = !Number.isFinite(current.cycleDeadlineAt) || restoredNow >= current.cycleDeadlineAt;
       const restored = {
         ...current,
         state: restore,
         lastErrorCode: null,
-        updatedAt: now(),
+        updatedAt: restoredNow,
+        cycleAttempts: 0,
+        ...(deadlineExpired
+          ? {
+            cycleStartedAt: restoredNow,
+            cycleDeadlineAt: Math.min(current.expiresAt, restoredNow + cycleDeadlineMs),
+          }
+          : {}),
       };
       delete restored.deletionRetry;
       delete restored.deletionResumeState;
@@ -1506,13 +1637,8 @@ export function createB1ExtractionRuntime(dependencies = {}) {
           if (!pendingStep.ok) return pendingStep;
           return pollPendingExtraction(loadEntry(latest.batchId) ?? latest);
         }
-        // intent/unknown -> fail-closed reconcile_wait, never retry/regen.
-        const waitStep = transitionTo(latest, 'reconcile_wait', {
-          lastErrorCode: 'ledger_unknown',
-          fallbackMode: true,
-        });
-        if (waitStep.ok) scheduleRetry(latest.batchId, B1_BACKOFF_BASE_MS * 2);
-        return waitStep;
+        // intent/unknown -> fail-closed bounded reconcile_wait, never retry/regen.
+        return failBoundedReconcile(latest, 'ledger_unknown', { fallbackMode: true });
       }
       const status = result?.status;
       const details = isObject(result?.document?.error?.details) ? result.document.error.details : {};
@@ -1539,13 +1665,8 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         const retryEntry = loadEntry(latest.batchId) ?? latest;
         return sendFallbackRetryOnly(retryEntry, { chunksOverride: bufferChunks });
       }
-      // ledger unavailable/timeout/unexpected -> fail-closed reconcile_wait
-      const waitStep = transitionTo(latest, 'reconcile_wait', {
-        lastErrorCode: asText(result?.code) || 'ledger_unavailable',
-        fallbackMode: true,
-      });
-      if (waitStep.ok) scheduleRetry(latest.batchId, B1_BACKOFF_BASE_MS * 2);
-      return waitStep;
+      // ledger unavailable/timeout/unexpected -> fail-closed bounded reconcile_wait
+      return failBoundedReconcile(latest, asText(result?.code) || 'ledger_unavailable', { fallbackMode: true });
     }
     const requestId = fallbackMode ? current.requestIdFb : current.requestIdH;
     const since = Number.isFinite(current.createdAt) ? current.createdAt : now();
@@ -1712,37 +1833,8 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     try {
       deletionResult = await applyDeletionFilter(entry, deletionPass);
     } catch {
-      const current = loadEntry(entry.batchId) ?? entry;
-      const stateNow = normalizeSpoolState(current.state);
       stats.lastReason = 'deletion_query_unavailable';
-      if (stateNow === 'awaiting_b1_sidecar') {
-        return { ok: false, code: 'deletion_query_unavailable', state: stateNow };
-      }
-      if (stateNow === 'reconcile_wait') {
-        const cycleAttempts = (Number.isFinite(current.cycleAttempts) ? current.cycleAttempts : 0) + 1;
-        const patched = persistPatch(current, { lastErrorCode: 'deletion_query_unavailable', cycleAttempts });
-        if (!patched.ok) return patched;
-        const next = loadEntry(current.batchId) ?? patched.entry ?? current;
-        if (Number.isFinite(next.totalCycles) && next.totalCycles >= maxCycles) {
-          return deadLetter(next, 'cycle_exhausted');
-        }
-        scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
-        return { ok: true, state: 'reconcile_wait', reason: 'deletion_query_unavailable' };
-      }
-      const waitStep = transitionTo(current, 'reconcile_wait', {
-        lastErrorCode: 'deletion_query_unavailable',
-        deletionRetry: true,
-        deletionResumeState: stateNow,
-      });
-      if (waitStep.ok) {
-        const next = loadEntry(current.batchId) ?? waitStep.entry ?? current;
-        if (Number.isFinite(next.totalCycles) && next.totalCycles >= maxCycles) {
-          return deadLetter(next, 'cycle_exhausted');
-        }
-        scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
-        return { ok: true, state: 'reconcile_wait', reason: 'deletion_query_unavailable' };
-      }
-      return deadLetter(current, 'deletion_query_unavailable');
+      return failDeletionQuery(loadEntry(entry.batchId) ?? entry);
     }
     if (deletionResult?.action === 'done') return deletionResult;
 

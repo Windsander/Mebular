@@ -171,14 +171,20 @@ describe('capability DeletionLedger integration', () => {
     expect(ledgerText).toContain('"event":"committed"');
     expect(ledgerText).not.toContain('shared same content rewrite marker');
 
-    // Cached idempotent replay (same scope/key/body hash) still returns cached 200 replayed=true.
+    // Chief ruling (r12 §5.7.5): cached idempotent replay of a deleted origin is
+    // rejected before ANY cache/opIndex/L1/L2/marker hit can return 200.
+    const epochBeforeReplay = await app.storage.getCommittedWriteEpoch();
+    const eventsBeforeReplay = (await app.storage.listEvents()).length;
+    const liveBeforeReplay = (await app.graph.listNodes()).filter((node) => !node.deletedAt).length;
     const cachedReplay = await callCapability(handler, {
       path: '/internal/memory/v1/write',
       payload: writePayload({ requestId: record.requestId, clientItemId: record.clientItemId, object: record.object }),
     });
-    expect(cachedReplay.status).toBe(200);
-    expect(cachedReplay.body.data.replayed).toBe(true);
-    expect(cachedReplay.body.data.results[0].id).toBe(record.recordId);
+    expect(cachedReplay.status).toBe(409);
+    expect(cachedReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect(await app.storage.getCommittedWriteEpoch()).toBe(epochBeforeReplay);
+    expect((await app.storage.listEvents()).length).toBe(eventsBeforeReplay);
+    expect((await app.graph.listNodes()).filter((node) => !node.deletedAt).length).toBe(liveBeforeReplay);
     expect((await app.graph.getNode(record.recordId)).deletedAt).toBeDefined();
     // Cache-miss old-origin replay (same clientItemId, fresh requestId/key) rejected with tombstone code.
     const oldReplay = await callCapability(handler, {
@@ -310,6 +316,49 @@ describe('capability DeletionLedger integration', () => {
     expect(query.pendingIntents).toHaveLength(0);
   });
 
+  it('normal un-deleted replay stays 200 replayed=true; deleted record/detail hot and cold replay stays 409', async () => {
+    const normal = await writeRecord({ object: 'normal unchanged replay' });
+    const epochBefore = await app.storage.getCommittedWriteEpoch();
+    const eventsBefore = (await app.storage.listEvents()).length;
+    const normalReplay = await callCapability(handler, {
+      path: '/internal/memory/v1/write',
+      payload: writePayload({ requestId: normal.requestId, clientItemId: normal.clientItemId, object: normal.object }),
+    });
+    expect(normalReplay.status).toBe(200);
+    expect(normalReplay.body.data.replayed).toBe(true);
+    expect(normalReplay.body.data.results[0].id).toBe(normal.recordId);
+    expect(await app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+    expect((await app.storage.listEvents()).length).toBe(eventsBefore);
+
+    // Detail without clientItemId: hot cached replay after delete is also 409.
+    const detailRecord = await writeRecord({ object: 'detail replay origin' });
+    const detailWriteReq = {
+      requestId: nextId('req_det_hot'),
+      actor: { type: 'agent', agentId: 'opencode' },
+      op: 'write',
+      items: [{
+        domain: 'agent:opencode',
+        detailKind: 'raw_chunk',
+        role: 'user',
+        text: `detail hot replay ${nextId('d')}`,
+        recordIds: [detailRecord.recordId],
+        provenance: { source: 'runtime', writerType: 'agent', writerId: 'opencode', at: Date.now() },
+      }],
+    };
+    const detailWrite = await callCapability(handler, { path: '/internal/memory/v1/detail', payload: detailWriteReq });
+    expect(detailWrite.status).toBe(200);
+    const detailId = detailWrite.body.data.results[0].id;
+    const detailDeleted = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: { requestId: nextId('req_det_del'), actor: { type: 'user' }, op: 'delete', ids: [detailId] },
+    });
+    expect(detailDeleted.status).toBe(200);
+    const detailHotReplay = await callCapability(handler, { path: '/internal/memory/v1/detail', payload: detailWriteReq });
+    expect(detailHotReplay.status).toBe(409);
+    expect(detailHotReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect((await app.graph.getNode(detailId)).deletedAt).toBeDefined();
+  });
+
   it('persists tombstones across handler restart and keeps rejecting old replay', async () => {
     const record = await writeRecord({ object: 'restart replay tombstone marker' });
     expect((await deleteRecords([record.recordId])).status).toBe(200);
@@ -407,8 +456,8 @@ describe('capability DeletionLedger integration', () => {
       path: '/internal/memory/v1/write',
       payload: writePayload({ requestId: record.requestId, clientItemId: record.clientItemId, object: record.object }),
     });
-    expect(cachedReplay.status).toBe(200);
-    expect(cachedReplay.body.data.replayed).toBe(true);
+    expect(cachedReplay.status).toBe(409);
+    expect(cachedReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
     const oldReplay = await callCapability(handler, {
       path: '/internal/memory/v1/write',
       payload: writePayload({ requestId: nextId('req_sync_old_replay'), clientItemId: record.clientItemId, object: record.object }),

@@ -4,7 +4,8 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from '@jest/globals';
@@ -15,6 +16,8 @@ import { SidecarLocalLayer } from '../../src/sidecar/local-layer.js';
 import { SidecarServer } from '../../src/sidecar/server.js';
 import { SettlementRuntime } from '../../src/sidecar/settlement.js';
 import { EXTRACTION_BATCH_LEDGER_FILE } from '../../src/sidecar/extraction-batch-ledger.js';
+import { DiagnosticLog } from '../../src/sidecar/diagnostic-log.js';
+import { canonicalJsonV1 } from '../../src/sidecar/hmac-canonical.js';
 
 interface StubCapability {
   url: string;
@@ -133,12 +136,13 @@ interface Harness {
   local: SidecarLocalLayer;
   runtime: SettlementRuntime;
   server: SidecarServer;
+  diagnostics?: DiagnosticLog;
   close: () => Promise<void>;
 }
 
 const harnesses: Harness[] = [];
 
-async function setup(options: { corruptLedger?: boolean; now?: () => number; home?: string } = {}): Promise<Harness> {
+async function setup(options: { corruptLedger?: boolean; now?: () => number; home?: string; withDiagnostics?: boolean } = {}): Promise<Harness> {
   const home = options.home ?? await mkdtemp(join(tmpdir(), 'b1-batch-http-'));
   dirsToCleanup.push(home);
   const dataDir = join(home, 'memory-runtime');
@@ -154,6 +158,9 @@ async function setup(options: { corruptLedger?: boolean; now?: () => number; hom
   const identity = { cloudId: 'cl_test', profileId: 'default', hostId: 'h_test' };
   const config = defaultSidecarConfig();
   config.http.port = 0;
+  const diagnostics = options.withDiagnostics
+    ? new DiagnosticLog({ dir: join(dataDir, 'diagnostic-logs'), now })
+    : undefined;
   const runtime = new SettlementRuntime({
     config,
     local,
@@ -162,6 +169,7 @@ async function setup(options: { corruptLedger?: boolean; now?: () => number; hom
     policy: defaultSidecarPolicy(),
     autoStartReplayer: false,
     now,
+    ...(diagnostics ? { diagnostics } : {}),
     dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true, runtimeUnicodeVersion: '15.1.0' },
   });
   await runtime.init();
@@ -189,6 +197,7 @@ async function setup(options: { corruptLedger?: boolean; now?: () => number; hom
   await server.listen();
   const harness: Harness = {
     home, dataDir, stub, local, runtime, server,
+    ...(diagnostics ? { diagnostics } : {}),
     close: async () => {
       await runtime.stop().catch(() => undefined);
       await server.close().catch(() => undefined);
@@ -208,6 +217,30 @@ afterEach(async () => {
   }
 });
 const dirsToCleanup: string[] = [];
+const LEDGER_GENESIS = '0'.repeat(64);
+
+function canonicalSha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+async function writeCanonicalDeletionLedger(dataDir: string, records: Array<Record<string, unknown>>): Promise<void> {
+  let seq = 0;
+  let prevHash = LEDGER_GENESIS;
+  const meta = { recordType: 'meta', ledgerVersion: 1, schema: 1, createdAt: 1_700_000_000_000, seq: 0, prevHash: LEDGER_GENESIS };
+  const metaChecksum = canonicalSha256(canonicalJsonV1(meta));
+  const lines = [canonicalJsonV1({ ...meta, checksum: metaChecksum })];
+  prevHash = metaChecksum;
+  for (const record of records) {
+    seq += 1;
+    const base = { recordType: 'deletion', ledgerVersion: 1, seq, prevHash, ...record };
+    base.seq = seq;
+    base.prevHash = prevHash;
+    const checksum = canonicalSha256(canonicalJsonV1(base));
+    lines.push(canonicalJsonV1({ ...base, checksum }));
+    prevHash = checksum;
+  }
+  await writeFile(join(dataDir, 'deletion-ledger.jsonl'), `${lines.join('\n')}\n`, { mode: 0o600 });
+}
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return { authorization: 'Bearer host-token', 'content-type': 'application/json', ...extra };
@@ -220,6 +253,7 @@ function b1Body(options: {
   extractor?: string;
   agentId?: string;
   text?: string;
+  chunks?: Array<Record<string, unknown>>;
 }): Record<string, unknown> {
   return {
     requestId: options.requestId,
@@ -227,7 +261,7 @@ function b1Body(options: {
     agentName: 'OpenCode',
     threadId: 'th_batch_http',
     extractor: options.extractor ?? 'host',
-    chunks: [{
+    chunks: options.chunks ?? [{
       role: 'user',
       text: options.text ?? 'hello batch ledger',
       messageId: `m_${options.requestId}`,
@@ -524,12 +558,9 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
     expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
   });
 
-  it('filters deleted staging chunks and outbox items using the local deletion ledger mirror', async () => {
-    const harness = await setup();
-    const ledgerPath = join(harness.dataDir, 'deletion-ledger.jsonl');
-    await writeFile(ledgerPath, `${JSON.stringify({
-      recordType: 'deletion',
-      ledgerVersion: 1,
+  it('filters deleted staging chunks and reports deletion audit using the canonical local mirror', async () => {
+    const harness = await setup({ withDiagnostics: true });
+    await writeCanonicalDeletionLedger(harness.dataDir, [{
       event: 'committed',
       operationId: 'delop_1',
       tombstoneId: 'del_1',
@@ -540,7 +571,8 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
       batchIds: ['b_chunk_filter'],
       requestIds: ['req_deleted'],
       deletedAt: 1_700_000_000_000,
-    })}\n`, { mode: 0o600 });
+      reason: 'record_deleted',
+    }]);
     const skipped = await postJson(
       `${harness.server.url}/ingest`,
       b1Body({ batchId: 'b_chunk_filter', requestId: 'opc_chunk_filter_h', candidates: [], extractor: 'host' }),
@@ -553,34 +585,280 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
     expect(harness.stub.writeCalls).toBe(0);
     expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
     expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+  });
 
-    const enqueued = await harness.local.outbox.enqueue({
-      id: 'ob_del_filter_1',
-      requestId: 'req_del_filter_1',
+  it('P1-B completeExtraction physically purges deleted staging bodies for whole and partial hits', async () => {
+    const harness = await setup();
+    const c1 = `c_${'a'.repeat(40)}`;
+    const c2 = `c_${'b'.repeat(40)}`;
+    const pendingWhole = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({
+        batchId: 'b_ext_whole_del',
+        requestId: 'req_ext_whole_del',
+        extractor: 'host',
+        chunks: [{ role: 'user', text: 'secret-whole-deleted-text', messageId: 'm_w', chunkIndex: 0, sourceChunkId: c1 }],
+      }),
+      authHeaders({ 'idempotency-key': 'req_ext_whole_del' }),
+    );
+    expect(pendingWhole.status).toBe(202);
+    const wholeExtractionId = pendingWhole.body.data.extraction.id;
+    await writeCanonicalDeletionLedger(harness.dataDir, [{
+      event: 'committed',
+      operationId: 'delop_ext_whole',
+      tombstoneId: 'del_ext_whole',
+      scope: 'record',
+      targetType: 'record',
+      recordId: 'rec_ext_whole',
+      domain: 'agent:opencode',
+      batchIds: ['b_ext_whole_del'],
+      deletedAt: 1_700_000_000_000,
+      reason: 'record_deleted',
+    }]);
+    const wholeComplete = await postJson(
+      `${harness.server.url}/extractions/${wholeExtractionId}`,
+      { candidates: [] },
+      authHeaders(),
+    );
+    expect(wholeComplete.status).toBe(200);
+    expect(wholeComplete.body.data.extraction.status).toBe('failed');
+    expect(wholeComplete.body.data.extraction.warnings).toContain('deleted_target_skipped');
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+    const stagingText = await readFile(join(harness.dataDir, 'staging', 'chunks.jsonl'), 'utf8').catch(() => '');
+    expect(stagingText).not.toContain('secret-whole-deleted-text');
+
+    // Partial hit: only matched chunk body is purged; kept chunk never leaks deleted text.
+    const pendingPartial = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({
+        batchId: 'b_ext_partial_del',
+        requestId: 'req_ext_partial_del',
+        extractor: 'host',
+        chunks: [
+          { role: 'user', text: 'secret-partial-deleted-text', messageId: 'm_p1', chunkIndex: 0, sourceChunkId: c1 },
+          { role: 'user', text: 'keep-partial-staging-text', messageId: 'm_p2', chunkIndex: 1, sourceChunkId: c2 },
+        ],
+      }),
+      authHeaders({ 'idempotency-key': 'req_ext_partial_del' }),
+    );
+    expect(pendingPartial.status).toBe(202);
+    const partialExtractionId = pendingPartial.body.data.extraction.id;
+    await writeCanonicalDeletionLedger(harness.dataDir, [{
+      event: 'committed',
+      operationId: 'delop_ext_partial',
+      tombstoneId: 'del_ext_partial',
+      scope: 'record',
+      targetType: 'record',
+      recordId: 'rec_ext_partial',
+      domain: 'agent:opencode',
+      sourceChunkIds: [c1],
+      deletedAt: 1_700_000_000_000,
+      reason: 'record_deleted',
+    }]);
+    const partialComplete = await postJson(
+      `${harness.server.url}/extractions/${partialExtractionId}`,
+      { candidates: [] },
+      authHeaders(),
+    );
+    expect(partialComplete.status).toBe(200);
+    expect(partialComplete.body.data.warnings).toContain('deleted_target_skipped');
+    const remainingStaging = await harness.local.store.listStagingChunks({ includeExpired: true });
+    expect(remainingStaging.some((chunk) => chunk.sourceChunkId === c1)).toBe(false);
+    const stagingTextAfter = await readFile(join(harness.dataDir, 'staging', 'chunks.jsonl'), 'utf8').catch(() => '');
+    expect(stagingTextAfter).not.toContain('secret-partial-deleted-text');
+    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+  });
+
+  async function waitForDiagnostic(harness: Harness, needle: string): Promise<string> {
+    const path = harness.diagnostics?.currentPath;
+    if (!path) throw new Error('diagnostics missing');
+    const deadline = Date.now() + 1500;
+    for (;;) {
+      try {
+        const text = await readFile(path, 'utf8');
+        if (text.includes(needle)) return text;
+      } catch { /* not written yet */ }
+      if (Date.now() >= deadline) {
+        throw new Error(`diagnostic event not written: ${needle}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  it('P1-B real replayer lease+replayOnce partial deletion purges staging, rebatches new ids, finalizes extraction and audits', async () => {
+    const harness = await setup({ withDiagnostics: true });
+    const c1 = `c_${'d'.repeat(40)}`;
+    const c2 = `c_${'e'.repeat(40)}`;
+    const pending = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({
+        batchId: 'b_replay_partial_del',
+        requestId: 'req_replay_partial_del',
+        extractor: 'host',
+        chunks: [
+          { role: 'user', text: 'secret-replay-deleted-text', messageId: 'm_r1', chunkIndex: 0, sourceChunkId: c1 },
+          { role: 'user', text: 'keep-replay-staging-text', messageId: 'm_r2', chunkIndex: 1, sourceChunkId: c2 },
+        ],
+      }),
+      authHeaders({ 'idempotency-key': 'req_replay_partial_del' }),
+    );
+    expect(pending.status).toBe(202);
+    const extractionId = pending.body.data.extraction.id;
+    const stagingChunkIds = pending.body.data.stagingChunkIds as string[];
+    expect(stagingChunkIds).toHaveLength(2);
+    await writeCanonicalDeletionLedger(harness.dataDir, [{
+      event: 'committed',
+      operationId: 'delop_replay_partial',
+      tombstoneId: 'del_replay_partial',
+      scope: 'record',
+      targetType: 'record',
+      recordId: 'rec_replay_deleted',
+      domain: 'agent:opencode',
+      clientItemId: 'ci_deleted_item',
+      requestIds: ['req_deleted_old'],
+      sourceChunkIds: [c1],
+      deletedAt: 1_700_000_000_000,
+      reason: 'record_deleted',
+    }]);
+    const original = await harness.local.outbox.enqueue({
+      id: 'ob_replay_partial_del',
+      requestId: 'req_outbox_partial',
       endpoint: '/write',
       method: 'POST',
       body: {
-        requestId: 'req_del_filter_1',
+        requestId: 'req_outbox_partial',
         actor: { type: 'agent', agentId: 'opencode' },
         items: [
-          { clientItemId: 'ci_deleted', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'deleted' } },
-          { clientItemId: 'ci_kept', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'kept' } },
+          { clientItemId: 'ci_deleted_item', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'secret-replay-deleted-text' } },
+          { clientItemId: 'ci_kept_item', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'keep-replay-staging-text' } },
         ],
       },
       createdAt: 1_700_000_000_000,
-      meta: { kind: 'record' },
+      expiresAt: 1_700_100_000_000,
+      meta: {
+        kind: 'record',
+        stagingChunkIds,
+        extractionIds: [extractionId],
+        evidence: {
+          ci_deleted_item: { stagingChunkIds: [stagingChunkIds[0]!], messageIds: ['m_r1'] },
+          ci_kept_item: { stagingChunkIds: [stagingChunkIds[1]!], messageIds: ['m_r2'] },
+        },
+        clientItemIds: ['ci_deleted_item', 'ci_kept_item'],
+        requestId: 'req_outbox_partial',
+        clientItemId: 'ci_deleted_item',
+        ledgerRequestId: 'req_deleted_old',
+        capabilityScope: { v: 1, scopeHash: 'old-scope', route: 'write', requestId: 'req_outbox_partial', bodyHash: 'old-body' },
+      } as any,
     });
-    expect(enqueued.duplicate).toBe(false);
-    const decision = await harness.runtime.ingest.prepareOutboxReplayForDeletion(enqueued.item);
-    expect(decision).toEqual({ action: 'settled' });
+    expect(original.duplicate).toBe(false);
+    harness.runtime.replayer.start({ registerReader: false });
+    let summary;
+    try {
+      summary = await harness.runtime.replayer.replayOnce();
+    } finally {
+      await harness.runtime.replayer.stop({ flushMs: 0 });
+    }
     const active = await harness.local.outbox.list();
-    // Direct hook call enqueues the filtered replacement; the real replayer then
-    // settles the old leased item (idempotency/lease completion is covered elsewhere).
-    const replacement = active.find((item) => item.requestId !== 'req_del_filter_1');
-    expect(replacement).toBeTruthy();
-    const body = replacement?.body as { items?: Array<{ clientItemId?: string }> } | undefined;
-    expect(body?.items?.map((item) => item.clientItemId)).toEqual(['ci_kept']);
-    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(2);
+    expect(active.find((item) => item.id === 'ob_replay_partial_del')).toBeUndefined();
+    expect(active).toHaveLength(1);
+    const replacement = active[0]!;
+    expect(replacement.requestId).not.toBe('req_outbox_partial');
+    const replacementBody = replacement.body as { requestId?: string; items?: Array<{ clientItemId?: string }> };
+    expect(replacementBody.requestId).toBe(replacement.requestId);
+    expect(replacementBody.items).toHaveLength(1);
+    const newClientId = replacementBody.items![0]!.clientItemId as string;
+    expect(typeof newClientId).toBe('string');
+    expect(newClientId).not.toBe('ci_kept_item');
+    expect(newClientId).not.toBe('ci_deleted_item');
+    expect((replacement.meta as any).clientItemIds).toEqual([newClientId]);
+    expect((replacement.meta as any).requestId).toBeUndefined();
+    expect((replacement.meta as any).clientItemId).toBeUndefined();
+    expect((replacement.meta as any).ledgerRequestId).toBeUndefined();
+    expect((replacement.meta as any).stagingChunkIds).toEqual([stagingChunkIds[1]!]);
+    expect(Object.keys((replacement.meta as any).evidence)).toEqual([newClientId]);
+    expect((replacement.meta as any).evidence[newClientId].stagingChunkIds).toEqual([stagingChunkIds[1]!]);
+    expect((replacement.meta as any).capabilityScope?.requestId ?? replacement.requestId).toBe(replacement.requestId);
+    const replacementText = JSON.stringify(replacement);
+    expect(replacementText).not.toContain('ci_deleted_item');
+    expect(replacementText).not.toContain('req_deleted_old');
+    expect(replacementText).not.toContain('secret-replay-deleted-text');
+    // Physical staging cleanup: only kept body remains; deleted body gone from store/file.
+    const staging = await harness.local.store.listStagingChunks({ includeExpired: true });
+    expect(staging.map((chunk) => chunk.sourceChunkId)).toEqual([c2]);
+    const stagingText = await readFile(join(harness.dataDir, 'staging', 'chunks.jsonl'), 'utf8');
+    expect(stagingText).not.toContain('secret-replay-deleted-text');
+    expect(stagingText).toContain('keep-replay-staging-text');
+    // Extraction stays pending linked to replacement; finalize cleanup ran.
+    const extraction = await harness.runtime.ingest.getExtraction(extractionId);
+    expect(extraction?.status).toBe('pending');
+    expect(extraction?.warnings).toContain('replay_dependency_pending');
+    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+    expect(harness.stub.writeCalls).toBe(0);
+    expect(summary?.remaining).toBe(1);
+    const diagText = await waitForDiagnostic(harness, 'deletion_target_excluded');
+    expect(diagText).toContain('deletion_target_excluded');
+    expect(diagText).toContain('rebatched');
+  });
+
+  it('P1-B real replayer whole-hit deletion settles, cleans staging/extraction and never sends', async () => {
+    const harness = await setup({ withDiagnostics: true });
+    const c1 = `c_${'f'.repeat(40)}`;
+    const pending = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({
+        batchId: 'b_replay_whole_del',
+        requestId: 'req_replay_whole_del',
+        extractor: 'host',
+        chunks: [{ role: 'user', text: 'secret-whole-replay-text', messageId: 'm_w1', chunkIndex: 0, sourceChunkId: c1 }],
+      }),
+      authHeaders({ 'idempotency-key': 'req_replay_whole_del' }),
+    );
+    expect(pending.status).toBe(202);
+    const extractionId = pending.body.data.extraction.id;
+    const stagingChunkIds = pending.body.data.stagingChunkIds as string[];
+    await writeCanonicalDeletionLedger(harness.dataDir, [{
+      event: 'committed',
+      operationId: 'delop_replay_whole',
+      tombstoneId: 'del_replay_whole',
+      scope: 'record',
+      targetType: 'record',
+      recordId: 'rec_replay_whole',
+      domain: 'agent:opencode',
+      clientItemId: 'ci_whole_deleted',
+      deletedAt: 1_700_000_000_000,
+      reason: 'record_deleted',
+    }]);
+    await harness.local.outbox.enqueue({
+      id: 'ob_replay_whole_del',
+      requestId: 'req_outbox_whole',
+      endpoint: '/write',
+      method: 'POST',
+      body: {
+        requestId: 'req_outbox_whole',
+        actor: { type: 'agent', agentId: 'opencode' },
+        items: [{ clientItemId: 'ci_whole_deleted', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'secret-whole-replay-text' } }],
+      },
+      createdAt: 1_700_000_000_000,
+      expiresAt: 1_700_100_000_000,
+      meta: { kind: 'record', stagingChunkIds, extractionIds: [extractionId] },
+    });
+    harness.runtime.replayer.start({ registerReader: false });
+    try {
+      await harness.runtime.replayer.replayOnce();
+    } finally {
+      await harness.runtime.replayer.stop({ flushMs: 0 });
+    }
+    expect(await harness.local.outbox.list()).toHaveLength(0);
+    expect(await harness.local.outbox.deadStats()).toMatchObject({ items: 0 });
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+    const stagingText = await readFile(join(harness.dataDir, 'staging', 'chunks.jsonl'), 'utf8').catch(() => '');
+    expect(stagingText).not.toContain('secret-whole-replay-text');
+    const extraction = await harness.runtime.ingest.getExtraction(extractionId);
+    expect(extraction?.status).toBe('completed');
+    expect(harness.stub.writeCalls).toBe(0);
+    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+    const diagText = await waitForDiagnostic(harness, 'deletion_target_excluded');
+    expect(diagText).toContain('settled');
   });
 
   it('fails closed with unknown for corrupt ledger and 503 no side effects on new ingest', async () => {

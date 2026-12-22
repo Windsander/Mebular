@@ -502,6 +502,7 @@ export class SettlementRuntime {
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
       ...(options.dependencies ? { dependencies: options.dependencies } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
     };
     this.ingest = new IngestService(ingestOptions);
     this.objects = new MemoryObjectService({

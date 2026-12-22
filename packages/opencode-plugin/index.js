@@ -1996,6 +1996,9 @@ export function createController(dependencies = {}) {
       ?? b1FallbackChunksByBatchId.get(entry?.batchId)
       ?? null
     ),
+    clearFallbackChunks: (batchId) => {
+      if (typeof batchId === 'string' && batchId.length > 0) b1FallbackChunksByBatchId.delete(batchId);
+    },
     onAwaiting: (entry) => {
       syncAwaitingFromSpool();
       const value = extractionAwaiting.awaitingSlots.get(entry.batchId);

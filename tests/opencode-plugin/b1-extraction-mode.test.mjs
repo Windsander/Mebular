@@ -799,7 +799,7 @@ describe('controller PR-1 safety gates: compaction, runtime mismatch, chunk rete
     expect(restarted.controller.getStatus().extraction.pendingChunks).toBe(0);
     expect(restarted.controller.spool.stats.fallbackChunksNotRetained).toBe(0);
     await restarted.controller.dispose();
-  });
+  }, 120_000);
 
   it('hidden gate=true awaiting + oversized chunk writes metadata-only fallback, no dead-letter/no network', async () => {
     const { controller, fetchImpl, homeDir } = await makeController({

@@ -75,7 +75,7 @@ function stringRefs(value, field, { strict = false } = {}) {
   return out;
 }
 
-function validateLedgerRecord(record) {
+export function validateReceiptLedgerRecord(record) {
   if (!isObject(record)) return 'ledger_invalid_record';
   if (record.ledgerVersion !== CAPABILITY_RECEIPT_LEDGER_VERSION) return 'ledger_invalid_version';
   if (record.recordType === 'meta') {
@@ -175,7 +175,7 @@ export class CapabilityReceiptLedger {
     this.ledger = new DurableJsonlLedger({
       filePath: this.filePath,
       now: this.now,
-      validateRecord: validateLedgerRecord,
+      validateRecord: validateReceiptLedgerRecord,
       ...(options.rotateBytes !== undefined ? { rotateBytes: options.rotateBytes } : {}),
     });
     this.initialized = false;
@@ -890,7 +890,7 @@ export class CapabilityReceiptLedger {
     return { status: 'none', items, queryWindow, pins: relevantPins, pinnedUntil, ledgerState: 'healthy' };
   }
 
-  async compact({ now, capabilityRefPredicate, force = false } = {}) {
+  async compact({ now, capabilityRefPredicate } = {}) {
     if (!this.initialized) await this.init();
     const at = isSafeTime(now) ? now : this.now();
     if (!this.ledger.available || !this.ledger.meta) {
@@ -909,7 +909,8 @@ export class CapabilityReceiptLedger {
         const removeRequestIds = new Set();
         let maxDeletedCreatedAt = null;
         let maxDeletedSeq = 0;
-        let predicateProtected = false;
+        let predicateError = false;
+        let protectedByRefs = 0;
         for (const entry of receipts.values()) {
           if (entry.createdAt >= retentionWatermark) continue;
           const matchesPin = protecting.some((pin) => pinMatchesKeys(pin, {
@@ -927,12 +928,16 @@ export class CapabilityReceiptLedger {
                 batchIds: entry.batchIds,
               }) === true;
             } catch {
-              predicateProtected = true;
+              // Predicate uncertainty (corrupt/unreadable ledger) fails closed for
+              // the whole compaction: never remove anything without proof.
+              predicateError = true;
               break;
             }
             if (referenced) {
-              predicateProtected = true;
-              break;
+              // P1-1: skip only this protected receipt and keep compacting other
+              // eligible expired entries; never break the whole pass on first hit.
+              protectedByRefs += 1;
+              continue;
             }
           }
           removeRequestIds.add(entry.requestId);
@@ -945,7 +950,7 @@ export class CapabilityReceiptLedger {
             if (record.seq > maxDeletedSeq) maxDeletedSeq = record.seq;
           }
         }
-        if (predicateProtected) {
+        if (predicateError) {
           return {
             compacted: false,
             removedReceipts: 0,
@@ -954,11 +959,14 @@ export class CapabilityReceiptLedger {
             blockedReason: 'capability_refs',
           };
         }
-        if (removeRequestIds.size === 0 && !force) {
-          return { compacted: false, removedReceipts: 0, records: this.ledger.records.length, meta: this.ledger.meta };
-        }
         if (removeRequestIds.size === 0) {
-          return { compacted: false, removedReceipts: 0, records: this.ledger.records.length, meta: this.ledger.meta };
+          return {
+            compacted: false,
+            removedReceipts: 0,
+            records: this.ledger.records.length,
+            meta: this.ledger.meta,
+            ...(protectedByRefs > 0 ? { blockedReason: 'capability_refs', protectedByRefs } : {}),
+          };
         }
         const retained = this.ledger.records
           .filter((record) => record.recordType !== 'receipt' || !removeRequestIds.has(record.requestId))

@@ -53,6 +53,47 @@ function sha(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
+const LEDGER_GENESIS = '0'.repeat(64);
+
+function writeCanonicalBatchLedger(path, records) {
+  let previousHash = LEDGER_GENESIS;
+  let seq = 0;
+  let out = '';
+  for (const record of records) {
+    seq += 1;
+    const base = {
+      recordType: 'batch',
+      ledgerVersion: 1,
+      seq,
+      prevHash: previousHash,
+      event: 'received',
+      mode: 'host',
+      at: T0,
+      ...record,
+    };
+    base.seq = seq;
+    base.prevHash = previousHash;
+    const checksum = ledgerSha256Hex(canonicalJsonStrict(base));
+    out += `${canonicalJsonStrict({ ...base, checksum })}\n`;
+    previousHash = checksum;
+  }
+  writeFileSync(path, out);
+}
+
+function tamperCanonicalLedger(path, mutate) {
+  const lines = readFileSync(path, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+  mutate(lines);
+  let previousHash = LEDGER_GENESIS;
+  const out = lines.map((line) => {
+    const { checksum: _old, ...rest } = line;
+    const next = { ...rest, prevHash: rest.seq === 0 ? LEDGER_GENESIS : (rest.prevHash ?? previousHash) };
+    const checksum = ledgerSha256Hex(canonicalJsonStrict(next));
+    previousHash = checksum;
+    return `${canonicalJsonStrict({ ...next, checksum })}\n`;
+  }).join('');
+  writeFileSync(path, out);
+}
+
 function newLedger(dir, { now = () => T0, retentionMs } = {}) {
   return new CapabilityReceiptLedger({
     dataDir: dir,
@@ -594,10 +635,11 @@ describe('capability receipt and pin HTTP routes', () => {
 
   it('real capability ref predicate protects compact/reclaim/query and fails closed; pin release requires holderId', async () => {
     const dir = tempDir('b1-receipt-predicate-');
-    const predicate = createCapabilityRefPredicate(dir);
-    writeFileSync(join(dir, 'extraction-batch-ledger.jsonl'), `${JSON.stringify({
-      recordType: 'batch', ledgerVersion: 1, event: 'received', batchId: 'b_active_live', requestId: 'req_live_batch', mode: 'host', at: T0,
-    })}\n`);
+    let clock = T0;
+    const predicate = createCapabilityRefPredicate(dir, { now: () => clock });
+    writeCanonicalBatchLedger(join(dir, 'extraction-batch-ledger.jsonl'), [{
+      event: 'received', batchId: 'b_active_live', requestId: 'req_live_batch', mode: 'host', at: T0,
+    }]);
     mkdirSync(join(dir, 'outbox'), { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, 'outbox', 'ob_live.json'), JSON.stringify({
       requestId: 'req_outbox', body: { items: [{ clientItemId: 'ci_outbox_live' }] },
@@ -613,7 +655,6 @@ describe('capability receipt and pin HTTP routes', () => {
     // contentHash-only/empty key query never invents a reference.
     expect(predicate({ requestIds: [], clientItemIds: [], batchIds: [] })).toBe(false);
 
-    let clock = T0;
     const ledger = new CapabilityReceiptLedger({
       dataDir: dir,
       now: () => clock,
@@ -661,15 +702,13 @@ describe('capability receipt and pin HTTP routes', () => {
     const existed = existsSync(batchLedgerPath);
     const previous = existed ? readFileSync(batchLedgerPath, 'utf8') : null;
     try {
-      writeFileSync(batchLedgerPath, `${JSON.stringify({
-        recordType: 'batch',
-        ledgerVersion: 1,
+      writeCanonicalBatchLedger(batchLedgerPath, [{
         event: 'received',
         batchId: 'b_handler_pred',
         requestId: 'req_handler_pred_live',
         mode: 'host',
         at: T0,
-      })}\n`, { mode: 0o600 });
+      }]);
       const query = await callCapability(handler, {
         path: '/internal/memory/v1/receipts/query',
         payload: { requestIds: ['req_handler_pred_live'], since: T0 },
@@ -724,5 +763,106 @@ describe('capability receipt and pin HTTP routes', () => {
     });
     expect(write.status).toBe(503);
     expect(write.body.error.code).toBe('receipt_ledger_unavailable');
+  });
+
+  it('P1-1 orphan seen does not self-protect; compact cleans expired receipts and skips protected entries', async () => {
+    const dir = tempDir('b1-receipt-orphan-');
+    let clock = T0;
+    const predicate = createCapabilityRefPredicate(dir, { now: () => clock });
+    const ledger = new CapabilityReceiptLedger({
+      dataDir: dir,
+      now: () => clock,
+      retentionMs: 1000,
+      capabilityRefPredicate: predicate,
+    });
+    await ledger.init();
+    // Protected entry first: compact must skip it and continue with later eligible entries.
+    await ledger.recordSeen({ requestId: 'req_protected', clientItemIds: ['ci_protected'], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('p'), capabilityMode: 'legacy', now: T0 });
+    await ledger.recordCommitted({ requestId: 'req_protected', clientItemIds: ['ci_protected'], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('p'), capabilityMode: 'legacy', now: T0 });
+    await ledger.recordSeen({ requestId: 'req_orphan', clientItemIds: [], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('o'), capabilityMode: 'legacy', now: T0 });
+    await ledger.recordSeen({ requestId: 'req_done', clientItemIds: [], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('d'), capabilityMode: 'legacy', now: T0 });
+    await ledger.recordCommitted({ requestId: 'req_done', actor: 'user', route: 'write', bodyHash: sha('d'), capabilityMode: 'legacy', now: T0 });
+    // Active/unexpired seen is an in-flight reference and still protected.
+    expect(predicate({ requestIds: ['req_orphan'], clientItemIds: [], batchIds: [] })).toBe(true);
+    clock = T0 + 5000;
+    await Promise.resolve();
+    // Expired orphan seen no longer self-protects.
+    expect(predicate({ requestIds: ['req_orphan'], clientItemIds: [], batchIds: [] })).toBe(false);
+    const protectedPredicate = (view) => (view.requestIds ?? []).includes('req_protected');
+    const compacted = await ledger.compact({ now: clock, capabilityRefPredicate: protectedPredicate });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.removedReceipts).toBe(2);
+    expect(ledger.ledger.records.some((record) => record.requestId === 'req_orphan')).toBe(false);
+    expect(ledger.ledger.records.some((record) => record.requestId === 'req_protected')).toBe(true);
+    // With the real predicate (external refs only) the remaining expired orphan clears too.
+    const second = await ledger.compact({ now: clock, capabilityRefPredicate: predicate });
+    expect(second.compacted).toBe(true);
+    expect(second.removedReceipts).toBe(1);
+    expect(ledger.ledger.records.some((record) => record.recordType === 'receipt')).toBe(false);
+  });
+
+  it('P1-2 predicate validates canonical batch/receipt ledger chains and fails closed on tamper', async () => {
+    const dir = tempDir('b1-receipt-predicate-tamper-');
+    const batchPath = join(dir, 'extraction-batch-ledger.jsonl');
+    let clock = T0;
+    const predicate = createCapabilityRefPredicate(dir, { now: () => clock });
+    const batchRecords = () => [
+      { event: 'received', batchId: 'b_tamper', requestId: 'req_tamper', mode: 'host', at: T0 },
+      { event: 'staging', batchId: 'b_tamper', requestId: 'req_tamper', mode: 'host', at: T0 + 1 },
+    ];
+    writeCanonicalBatchLedger(batchPath, batchRecords());
+    // Fresh-mutation snapshot cache: each await/yield clears the microtask snapshot.
+    expect(predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(false);
+    expect(predicate({ requestIds: ['req_tamper'], clientItemIds: [], batchIds: [] })).toBe(true);
+    await Promise.resolve();
+
+    const cases = [
+      ['prevHash', (lines) => { lines[1].prevHash = 'f'.repeat(64); }],
+      ['seq', (lines) => { lines[1].seq = 9; }],
+      ['ledgerVersion', (lines) => { lines[1].ledgerVersion = 2; }],
+    ];
+    for (const [name, mutate] of cases) {
+      writeCanonicalBatchLedger(batchPath, batchRecords());
+      // Keep a valid checksum after mutating non-checksum fields so only the
+      // intended chain/validator rule is violated.
+      tamperCanonicalLedger(batchPath, mutate);
+      await Promise.resolve();
+      expect({ name, result: predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] }) })
+        .toEqual({ name, result: true });
+      await Promise.resolve();
+    }
+    // Checksum mismatch with otherwise valid JSON fails closed.
+    writeCanonicalBatchLedger(batchPath, batchRecords());
+    const checksumLines = readFileSync(batchPath, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+    checksumLines[1].checksum = 'f'.repeat(64);
+    writeFileSync(batchPath, `${checksumLines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+    expect(predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(true);
+    // invalid_json / torn / middle corrupt all fail closed.
+    writeCanonicalBatchLedger(batchPath, batchRecords());
+    const validText = readFileSync(batchPath, 'utf8');
+    writeFileSync(batchPath, 'not-json\n');
+    expect(predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(true);
+    writeFileSync(batchPath, validText.trimEnd());
+    expect(predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(true);
+    const lines = validText.trimEnd().split('\n');
+    lines[0] = '{"corrupt":';
+    writeFileSync(batchPath, `${lines.join('\n')}\n`);
+    expect(predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(true);
+
+    // Receipt ledger chain tamper also fails closed.
+    const receiptDir = tempDir('b1-receipt-ledger-tamper-');
+    const receiptLedger = new CapabilityReceiptLedger({ dataDir: receiptDir, now: () => clock });
+    await receiptLedger.init();
+    await receiptLedger.recordSeen({ requestId: 'req_receipt_ok', clientItemIds: [], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('r'), capabilityMode: 'legacy', now: T0 });
+    await receiptLedger.recordCommitted({ requestId: 'req_receipt_ok', actor: 'user', route: 'write', bodyHash: sha('r'), capabilityMode: 'legacy', now: T0 });
+    const receiptPredicate = createCapabilityRefPredicate(receiptDir, { now: () => clock });
+    expect(receiptPredicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(false);
+    await Promise.resolve();
+    const receiptPath = join(receiptDir, CAPABILITY_RECEIPT_LEDGER_FILE);
+    tamperCanonicalLedger(receiptPath, (ledgerLines) => {
+      ledgerLines[ledgerLines.length - 1].prevHash = 'f'.repeat(64);
+    });
+    await Promise.resolve();
+    expect(receiptPredicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(true);
   });
 });

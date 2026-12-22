@@ -99,6 +99,9 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.sourceBuild.distFiles).toHaveLength(324);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
+    expect(manifest.sourceBuild.sourceFiles.some((entry) => (
+      entry.path === 'packages/memory-runtime/src/sidecar/deletion-mirror.ts'
+    ))).toBe(true);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
     expect(manifest.script.sha256).toBe(sha256File(RUNNER));
 

@@ -189,8 +189,9 @@ async function recordRemoteDeletion(
       if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
     }
   }
-  if (Array.isArray(provenance.evidence)) {
-    for (const entry of provenance.evidence) {
+  for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+    if (!Array.isArray(provenance[field])) continue;
+    for (const entry of provenance[field] as unknown[]) {
       if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
         const sourceChunkId = (entry as Record<string, unknown>).sourceChunkId;
         if (typeof sourceChunkId === 'string' && sourceChunkId.length > 0) sourceChunkIds.push(sourceChunkId);

@@ -156,6 +156,65 @@ describe('DetailRecord core model', () => {
     expect(afterDelete?.metadata?.detailAvailable).toBeUndefined();
   });
 
+  it('shared-detail survivor removes deleted record refs in deleteAuthorized and cascadeDetailTombstones', async () => {
+    const marker = `core-survivor-${Date.now()}`;
+    const domain = 'agent:core';
+    const recA = await makeRecord(domain, `${marker}-a`);
+    const recB = await makeRecord(domain, `${marker}-b`);
+    const makeSharedDetail = async (first: string, second: string, tag: string) => {
+      const written = await withLegacyPermit(service, (permit) => service.writeDetails([
+        detailInput(domain, [first, second], `shared detail ${marker}-${tag}`, {
+          provenance: {
+            source: 'runtime',
+            writerType: 'agent',
+            writerId: 'system',
+            at: Date.now(),
+            spans: [
+              { recordId: first, sourceChunkId: `c_s1_${tag}` },
+              { recordId: second, sourceChunkId: `c_s2_${tag}` },
+            ],
+            evidenceRefs: [
+              { recordId: first, sourceChunkId: `c_e1_${tag}` },
+              { recordId: second, sourceChunkId: `c_e2_${tag}` },
+            ],
+          },
+        }),
+      ], { permit, trustedProvenanceAuthority: 'local-attested' }));
+      expect(written.created).toBe(1);
+      return written.results[0]!.id!;
+    };
+    const detailId = await makeSharedDetail(recA, recB, 'del');
+    const before = await app.graph.getNode(detailId);
+    expect((before?.content as { recordIds?: string[] } | undefined)?.recordIds).toEqual([recA, recB]);
+    const deleted = await withLegacyPermit(service, (permit) => service.delete([recA], { permit }));
+    expect(deleted.deleted).toContain(recA);
+    const after = await app.graph.getNode(detailId);
+    expect(after?.deletedAt).toBeUndefined();
+    expect((after?.content as { recordIds?: string[] } | undefined)?.recordIds).toEqual([recB]);
+    expect((after?.metadata as any)?.internalObject?.recordIds).toEqual([recB]);
+    expect((after?.metadata as any)?.provenance?.spans).toEqual([{ recordId: recB, sourceChunkId: 'c_s2_del' }]);
+    expect((after?.metadata as any)?.provenance?.evidenceRefs).toEqual([{ recordId: recB, sourceChunkId: 'c_e2_del' }]);
+    expect(after?.updatedAt).toBeGreaterThanOrEqual(before?.updatedAt ?? 0);
+
+    // Private cascadeDetailTombstones survivor path (same helper) must update refs too.
+    const recC = await makeRecord(domain, `${marker}-c`);
+    const recD = await makeRecord(domain, `${marker}-d`);
+    const cascadeDetailId = await makeSharedDetail(recC, recD, 'cascade');
+    const cascadeBefore = await app.graph.getNode(cascadeDetailId);
+    const cascadeDeleted = await withLegacyPermit(service, (permit) => (
+      (service as unknown as { cascadeDetailTombstones: (ids: string[], p: unknown) => Promise<string[]> })
+        .cascadeDetailTombstones([recC], permit)
+    ));
+    expect(cascadeDeleted).toEqual([]);
+    const cascadeAfter = await app.graph.getNode(cascadeDetailId);
+    expect(cascadeAfter?.deletedAt).toBeUndefined();
+    expect((cascadeAfter?.content as { recordIds?: string[] } | undefined)?.recordIds).toEqual([recD]);
+    expect((cascadeAfter?.metadata as any)?.internalObject?.recordIds).toEqual([recD]);
+    expect((cascadeAfter?.metadata as any)?.provenance?.spans).toEqual([{ recordId: recD, sourceChunkId: 'c_s2_cascade' }]);
+    expect((cascadeAfter?.metadata as any)?.provenance?.evidenceRefs).toEqual([{ recordId: recD, sourceChunkId: 'c_e2_cascade' }]);
+    expect(cascadeAfter?.updatedAt).toBeGreaterThanOrEqual(cascadeBefore?.updatedAt ?? 0);
+  });
+
   it('duplicate 合并超过 200 时只失败该项，同批其他 Detail 仍成功并保留已有关联', async () => {
     const domain = `batch-limit-${Date.now()}`;
     // AB：201 条 seed 一次 writeRecords（402 ops），避免逐条申请写锁/fsync。

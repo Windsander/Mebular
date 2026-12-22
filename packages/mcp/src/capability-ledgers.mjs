@@ -5,11 +5,14 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  CAPABILITY_RECEIPT_LEDGER_RETENTION_MS,
   CapabilityReceiptLedger,
   DurableLedgerError,
   ReceiptLedgerError,
+  validateReceiptLedgerRecord,
 } from './capability-receipt-ledger.mjs';
 import { DELETION_LEDGER_REASONS, DeletionLedger, DeletionLedgerError } from './deletion-ledger.mjs';
+import { LEDGER_GENESIS_HASH, canonicalJsonStrict, ledgerSha256Hex } from './ledger-jsonl.mjs';
 
 const MAX_INTERNAL_COMMIT_OPS = 500;
 const MAX_INTERNAL_COMMIT_BYTES = 1024 * 1024;
@@ -72,8 +75,9 @@ function collectNodeDeletionOrigin(node) {
       if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
     }
   }
-  if (Array.isArray(provenance.evidence)) {
-    for (const entry of provenance.evidence) {
+  for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+    if (!Array.isArray(provenance[field])) continue;
+    for (const entry of provenance[field]) {
       if (isObject(entry) && typeof entry.sourceChunkId === 'string' && entry.sourceChunkId.length > 0) {
         sourceChunkIds.push(entry.sourceChunkId);
       }
@@ -221,116 +225,327 @@ function isConfirmedPreCommitError(error) {
   ]).has(code);
 }
 
-export function createCapabilityRefPredicate(dataDir) {
+const LEDGER_HASH_RE = /^[0-9a-f]{64}$/u;
+const LEDGER_MAX_LINE_BYTES = 64 * 1024;
+
+function validateExtractionBatchLedgerRecord(record) {
+  if (!isObject(record)) return 'ledger_invalid_record';
+  if (record.recordType !== 'batch' || record.ledgerVersion !== 1) return 'ledger_invalid_record';
+  if (typeof record.seq !== 'number' || !Number.isSafeInteger(record.seq) || record.seq <= 0) return 'ledger_invalid_seq';
+  if (typeof record.prevHash !== 'string' || !LEDGER_HASH_RE.test(record.prevHash)) return 'ledger_invalid_prev_hash';
+  if (typeof record.event !== 'string'
+    || !['received', 'staging', 'ingesting', 'pending', 'outcome', 'terminal', 'aborted'].includes(record.event)) {
+    return 'ledger_invalid_event';
+  }
+  if (typeof record.batchId !== 'string' || record.batchId.length === 0
+    || typeof record.requestId !== 'string' || record.requestId.length === 0
+    || (record.mode !== 'host' && record.mode !== 'fallback')
+    || typeof record.at !== 'number' || !Number.isSafeInteger(record.at)) {
+    return 'ledger_invalid_record';
+  }
+  if (record.event === 'terminal'
+    && !['completed', 'terminal_failed', 'queued'].includes(record.terminalOutcome)) {
+    return 'ledger_invalid_terminal';
+  }
+  if (record.event === 'pending' && typeof record.pendingExtractionId !== 'string') return 'ledger_invalid_record';
+  return null;
+}
+
+function readTextFileOrMissing(path) {
+  try {
+    return { ok: true, text: readFileSync(path, 'utf8') };
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { ok: true, text: null };
+    return { ok: false, text: null };
+  }
+}
+
+function parseCanonicalLedgerJsonl(path, { validateRecord, allowLeadingMeta = false, firstSeq = 0 } = {}) {
+  const read = readTextFileOrMissing(path);
+  if (!read.ok) return { ok: false, records: [] };
+  if (read.text === null || read.text.length === 0) return { ok: true, records: [] };
+  if (!read.text.endsWith('\n')) return { ok: false, records: [] };
+  const lines = read.text.slice(0, -1).split('\n');
+  const records = [];
+  let previousSeq = firstSeq === 1 ? 0 : -1;
+  let previousHash = LEDGER_GENESIS_HASH;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line || Buffer.byteLength(line, 'utf8') > LEDGER_MAX_LINE_BYTES) return { ok: false, records: [] };
+    let parsed;
+    try { parsed = JSON.parse(line); } catch { return { ok: false, records: [] }; }
+    if (!isObject(parsed)) return { ok: false, records: [] };
+    const { checksum, ...rest } = parsed;
+    if (typeof checksum !== 'string' || !LEDGER_HASH_RE.test(checksum)) return { ok: false, records: [] };
+    let expected;
+    try { expected = ledgerSha256Hex(canonicalJsonStrict(rest)); } catch { return { ok: false, records: [] }; }
+    if (expected !== checksum) return { ok: false, records: [] };
+    if (typeof parsed.seq !== 'number' || !Number.isSafeInteger(parsed.seq) || parsed.seq < 0) return { ok: false, records: [] };
+    if (typeof parsed.prevHash !== 'string' || !LEDGER_HASH_RE.test(parsed.prevHash)) return { ok: false, records: [] };
+    const invalid = validateRecord(parsed);
+    if (invalid) return { ok: false, records: [] };
+    if (index === 0 && parsed.recordType === 'meta') {
+      if (!allowLeadingMeta || parsed.seq !== 0 || parsed.prevHash !== LEDGER_GENESIS_HASH) return { ok: false, records: [] };
+      previousSeq = 0;
+      previousHash = checksum;
+      continue;
+    }
+    if (parsed.recordType === 'meta') return { ok: false, records: [] };
+    if (parsed.seq !== previousSeq + 1) return { ok: false, records: [] };
+    if (parsed.prevHash !== previousHash) return { ok: false, records: [] };
+    previousSeq = parsed.seq;
+    previousHash = checksum;
+    records.push(parsed);
+  }
+  return { ok: true, records };
+}
+
+function readStagingChunkRefs(path) {
+  const read = readTextFileOrMissing(path);
+  if (!read.ok) return { ok: false, entries: [] };
+  if (read.text === null || read.text.length === 0) return { ok: true, entries: [] };
+  if (!read.text.endsWith('\n')) return { ok: false, entries: [] };
+  const entries = [];
+  for (const line of read.text.slice(0, -1).split('\n')) {
+    if (!line) return { ok: false, entries: [] };
+    let parsed;
+    try { parsed = JSON.parse(line); } catch { return { ok: false, entries: [] }; }
+    if (!isObject(parsed)) return { ok: false, entries: [] };
+    const chunk = isObject(parsed.chunk) ? parsed.chunk : parsed;
+    if (!isObject(chunk)) return { ok: false, entries: [] };
+    const hasRef = ['batchId', 'requestId', 'clientItemId', 'sourceChunkId', 'id'].some((field) => (
+      typeof chunk[field] === 'string' && chunk[field].length > 0
+    ));
+    if (!hasRef) return { ok: false, entries: [] };
+    entries.push({
+      batchId: typeof chunk.batchId === 'string' ? chunk.batchId : null,
+      requestId: typeof chunk.requestId === 'string' ? chunk.requestId : null,
+      clientItemId: typeof chunk.clientItemId === 'string' ? chunk.clientItemId : null,
+    });
+  }
+  return { ok: true, entries };
+}
+
+function collectOutboxRefs(outboxDir) {
+  let entries;
+  try {
+    entries = readdirSync(outboxDir, { withFileTypes: true });
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { ok: true, entries: [] };
+    return { ok: false, entries: [] };
+  }
+  const refs = [];
+  const walk = (value, depth) => {
+    if (depth > 8 || value === null || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const entry of value) walk(entry, depth + 1);
+      return;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === 'requestId' && typeof entry === 'string' && entry.length > 0) refs.push({ kind: 'req', value: entry });
+      else if (key === 'requestIds' && Array.isArray(entry)) {
+        for (const item of entry) if (typeof item === 'string' && item.length > 0) refs.push({ kind: 'req', value: item });
+      } else if (key === 'clientItemId' && typeof entry === 'string' && entry.length > 0) refs.push({ kind: 'ci', value: entry });
+      else if (key === 'clientItemIds' && Array.isArray(entry)) {
+        for (const item of entry) if (typeof item === 'string' && item.length > 0) refs.push({ kind: 'ci', value: item });
+      } else if (key === 'batchId' && typeof entry === 'string' && entry.length > 0) refs.push({ kind: 'batch', value: entry });
+      else if (key === 'batchIds' && Array.isArray(entry)) {
+        for (const item of entry) if (typeof item === 'string' && item.length > 0) refs.push({ kind: 'batch', value: item });
+      } else if (entry && typeof entry === 'object') walk(entry, depth + 1);
+    }
+  };
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(join(outboxDir, entry.name), 'utf8'));
+    } catch {
+      return { ok: false, entries: [] };
+    }
+    if (!isObject(parsed)) return { ok: false, entries: [] };
+    walk(parsed, 0);
+  }
+  return { ok: true, entries: refs };
+}
+
+export async function resolveCapabilityRequestCreatedAt({
+  key,
+  tokenId,
+  payload,
+  requestAttestation,
+  makeScopeHash,
+  sha256Hex,
+  canonicalJson,
+  stripTimeFields,
+  l1CacheGet,
+  getL2,
+  getStorage,
+  ensureIndexesCurrent,
+  lookupMarkers,
+}) {
+  if (key === null) return null;
+  const scopeHash = await makeScopeHash(tokenId);
+  const hashPayload = requestAttestation?.route === '/write'
+    ? stripTimeFields(payload, '/write')
+    : payload;
+  const requestHash = sha256Hex(canonicalJson(hashPayload));
+  const l1 = l1CacheGet(scopeHash, requestHash);
+  if (l1 && Number.isFinite(l1.createdAt)) return l1.createdAt;
+  const l2 = typeof getL2 === 'function' ? getL2() : null;
+  if (l2) {
+    try {
+      const receipt = await l2.lookup(scopeHash);
+      if (receipt && receipt.request_hash === requestHash && Number.isFinite(receipt.created_at)) {
+        return receipt.created_at;
+      }
+    } catch {
+      // Fall through to marker lookup; broken storage fails closed later.
+    }
+  }
+  const storage = typeof getStorage === 'function' ? getStorage() : null;
+  if (storage) {
+    try {
+      await ensureIndexesCurrent(storage);
+      const markers = lookupMarkers(scopeHash);
+      let earliest = null;
+      for (const marker of markers) {
+        if (marker?.requestHash !== requestHash) continue;
+        const at = marker?.marker?.at;
+        if (typeof at === 'number' && Number.isSafeInteger(at) && at >= 0
+          && (earliest === null || at < earliest)) {
+          earliest = at;
+        }
+      }
+      if (earliest !== null) return earliest;
+    } catch {
+      // Keep requestStartedAt fallback; permission/limit checks still follow.
+    }
+  }
+  return null;
+}
+
+export function createCapabilityRefPredicate(dataDir, options = {}) {
   const batchLedgerPath = join(dataDir, 'extraction-batch-ledger.jsonl');
   const stagingPath = join(dataDir, 'staging', 'chunks.jsonl');
   const outboxDir = join(dataDir, 'outbox');
   const receiptLedgerPath = join(dataDir, 'capability-receipt-ledger.jsonl');
-  const readJsonLines = (path) => {
-    let text;
-    try {
-      text = readFileSync(path, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { ok: true, lines: [] };
-      return { ok: false, lines: [] };
-    }
-    const lines = [];
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        lines.push(JSON.parse(line));
-      } catch {
-        return { ok: false, lines: [] };
-      }
-    }
-    return { ok: true, lines };
-  };
-  return (view) => {
-    const refs = {
-      req: new Set((Array.isArray(view?.requestIds) ? view.requestIds : []).filter((v) => typeof v === 'string' && v.length > 0)),
-      ci: new Set((Array.isArray(view?.clientItemIds) ? view.clientItemIds : []).filter((v) => typeof v === 'string' && v.length > 0)),
-      batch: new Set((Array.isArray(view?.batchIds) ? view.batchIds : []).filter((v) => typeof v === 'string' && v.length > 0)),
+  const nowFn = typeof options?.now === 'function' ? options.now : () => Date.now();
+
+  const buildSnapshot = () => {
+    const sets = { req: new Set(), ci: new Set(), batch: new Set() };
+    const add = (kind, value) => {
+      if (typeof value === 'string' && value.length > 0) sets[kind].add(value);
     };
-    if (refs.req.size === 0 && refs.ci.size === 0 && refs.batch.size === 0) return false;
-    const matches = (value, kind) => typeof value === 'string' && value.length > 0 && refs[kind].has(value);
+    // Active sidecar extraction batches (non-terminal, including pending/prewrite_rejected).
+    const batchFile = parseCanonicalLedgerJsonl(batchLedgerPath, {
+      validateRecord: validateExtractionBatchLedgerRecord,
+      firstSeq: 1,
+    });
+    if (!batchFile.ok) return null;
+    const batches = new Map();
+    for (const record of batchFile.records) {
+      let entry = batches.get(record.batchId);
+      if (!entry) {
+        entry = { terminal: false, batchId: record.batchId, req: new Set(), ci: new Set() };
+        batches.set(record.batchId, entry);
+      }
+      if (record.event === 'terminal') entry.terminal = true;
+      if (typeof record.requestId === 'string') entry.req.add(record.requestId);
+      if (typeof record.clientItemId === 'string') entry.ci.add(record.clientItemId);
+    }
+    for (const entry of batches.values()) {
+      if (entry.terminal) continue;
+      add('batch', entry.batchId);
+      for (const value of entry.req) add('req', value);
+      for (const value of entry.ci) add('ci', value);
+    }
+    // Local staging chunks still awaiting settlement.
+    const stagingFile = readStagingChunkRefs(stagingPath);
+    if (!stagingFile.ok) return null;
+    for (const entry of stagingFile.entries) {
+      add('batch', entry.batchId);
+      add('req', entry.requestId);
+      add('ci', entry.clientItemId);
+    }
+    // Active outbox entries (dead/ subdir excluded).
+    const outbox = collectOutboxRefs(outboxDir);
+    if (!outbox.ok) return null;
+    for (const ref of outbox.entries) add(ref.kind, ref.value);
+    // Capability receipt ledger canonical chain (receipts + pins).
+    const receiptFile = parseCanonicalLedgerJsonl(receiptLedgerPath, {
+      validateRecord: validateReceiptLedgerRecord,
+      allowLeadingMeta: true,
+      firstSeq: 0,
+    });
+    if (!receiptFile.ok) return null;
+    const now = nowFn();
+    const receiptState = new Map();
+    const pins = new Map();
+    for (const record of receiptFile.records) {
+      if (record.recordType === 'receipt') {
+        if (record.event === 'committed') {
+          receiptState.set(record.requestId, { state: 'committed', expiresAt: record.expiresAt ?? record.createdAt + CAPABILITY_RECEIPT_LEDGER_RETENTION_MS });
+        } else if (record.event === 'seen' && receiptState.get(record.requestId)?.state !== 'committed') {
+          receiptState.set(record.requestId, {
+            state: 'seen',
+            expiresAt: typeof record.expiresAt === 'number'
+              ? record.expiresAt
+              : record.createdAt + CAPABILITY_RECEIPT_LEDGER_RETENTION_MS,
+          });
+        }
+        continue;
+      }
+      if (record.recordType === 'pin') {
+        let pin = pins.get(record.pinId);
+        if (!pin) {
+          pin = { released: false, reclaimed: false, leaseExpiresAt: record.leaseExpiresAt, req: new Set(), ci: new Set(), batch: new Set() };
+          pins.set(record.pinId, pin);
+        }
+        pin.leaseExpiresAt = Math.max(pin.leaseExpiresAt, record.leaseExpiresAt);
+        for (const value of record.requestIds ?? []) pin.req.add(value);
+        for (const value of record.clientItemIds ?? []) pin.ci.add(value);
+        for (const value of record.batchIds ?? []) pin.batch.add(value);
+        if (record.event === 'pin_release') pin.released = true;
+        else if (record.event === 'pin_reclaim') pin.reclaimed = true;
+      }
+    }
+    for (const [requestId, state] of receiptState) {
+      // P1-1: only an in-flight, unexpired seen-without-committed receipt is a
+      // real external capability reference. Expired orphan seen records must not
+      // permanently protect themselves from compaction.
+      if (state.state === 'seen' && state.expiresAt > now) add('req', requestId);
+    }
+    for (const pin of pins.values()) {
+      if (pin.released || pin.reclaimed || !(pin.leaseExpiresAt > now)) continue;
+      for (const value of pin.req) add('req', value);
+      for (const value of pin.ci) add('ci', value);
+      for (const value of pin.batch) add('batch', value);
+    }
+    return sets;
+  };
+
+  let cachedSnapshot = null;
+  const getSnapshot = () => {
+    if (cachedSnapshot !== null) return cachedSnapshot.snapshot;
+    const snapshot = buildSnapshot();
+    cachedSnapshot = { snapshot };
+    queueMicrotask(() => {
+      if (cachedSnapshot && cachedSnapshot.snapshot === snapshot) cachedSnapshot = null;
+    });
+    return snapshot;
+  };
+
+  return (view) => {
+    const req = (Array.isArray(view?.requestIds) ? view.requestIds : []).filter((v) => typeof v === 'string' && v.length > 0);
+    const ci = (Array.isArray(view?.clientItemIds) ? view.clientItemIds : []).filter((v) => typeof v === 'string' && v.length > 0);
+    const batch = (Array.isArray(view?.batchIds) ? view.batchIds : []).filter((v) => typeof v === 'string' && v.length > 0);
+    if (req.length === 0 && ci.length === 0 && batch.length === 0) return false;
     try {
-      // Active sidecar extraction batches (non-terminal, including pending/prewrite_rejected).
-      const batchFile = readJsonLines(batchLedgerPath);
-      if (!batchFile.ok) return true;
-      const batches = new Map();
-      for (const record of batchFile.lines) {
-        if (!isObject(record) || record.recordType !== 'batch' || typeof record.batchId !== 'string') return true;
-        let entry = batches.get(record.batchId);
-        if (!entry) {
-          entry = { terminal: false, req: new Set(), ci: new Set() };
-          batches.set(record.batchId, entry);
-        }
-        if (record.event === 'terminal') entry.terminal = true;
-        if (typeof record.requestId === 'string') entry.req.add(record.requestId);
-        if (typeof record.clientItemId === 'string') entry.ci.add(record.clientItemId);
-      }
-      for (const [batchId, entry] of batches) {
-        if (entry.terminal) continue;
-        if (matches(batchId, 'batch')) return true;
-        for (const value of entry.req) if (matches(value, 'req')) return true;
-        for (const value of entry.ci) if (matches(value, 'ci')) return true;
-      }
-      // Local staging chunks still awaiting settlement.
-      const stagingFile = readJsonLines(stagingPath);
-      if (!stagingFile.ok) return true;
-      for (const record of stagingFile.lines) {
-        if (!isObject(record)) return true;
-        const chunk = isObject(record.chunk) ? record.chunk : record;
-        if (matches(chunk.batchId, 'batch') || matches(chunk.requestId, 'req') || matches(chunk.clientItemId, 'ci')) return true;
-      }
-      // Active outbox entries (dead/ subdir excluded).
-      let outboxEntries;
-      try {
-        outboxEntries = readdirSync(outboxDir, { withFileTypes: true });
-      } catch (error) {
-        if (error?.code === 'ENOENT') outboxEntries = [];
-        else return true;
-      }
-      const walk = (value, depth) => {
-        if (depth > 8 || value === null || typeof value !== 'object') return false;
-        if (Array.isArray(value)) {
-          for (const entry of value) if (walk(entry, depth + 1)) return true;
-          return false;
-        }
-        for (const [key, entry] of Object.entries(value)) {
-          if (key === 'requestId' && matches(entry, 'req')) return true;
-          if (key === 'requestIds' && Array.isArray(entry) && entry.some((v) => matches(v, 'req'))) return true;
-          if (key === 'clientItemId' && matches(entry, 'ci')) return true;
-          if (key === 'clientItemIds' && Array.isArray(entry) && entry.some((v) => matches(v, 'ci'))) return true;
-          if (key === 'batchId' && matches(entry, 'batch')) return true;
-          if (key === 'batchIds' && Array.isArray(entry) && entry.some((v) => matches(v, 'batch'))) return true;
-          if (entry && typeof entry === 'object' && walk(entry, depth + 1)) return true;
-        }
-        return false;
-      };
-      for (const entry of outboxEntries) {
-        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-        let parsed;
-        try {
-          parsed = JSON.parse(readFileSync(join(outboxDir, entry.name), 'utf8'));
-        } catch {
-          return true;
-        }
-        if (walk(parsed, 0)) return true;
-      }
-      // Capability receipt ledger itself: seen without committed is an unfinalized reference.
-      const receiptFile = readJsonLines(receiptLedgerPath);
-      if (!receiptFile.ok) return true;
-      const receiptState = new Map();
-      for (const record of receiptFile.lines) {
-        if (!isObject(record) || record.recordType !== 'receipt') continue;
-        if (typeof record.requestId !== 'string') return true;
-        if (record.event === 'committed') receiptState.set(record.requestId, 'committed');
-        else if (record.event === 'seen' && receiptState.get(record.requestId) !== 'committed') receiptState.set(record.requestId, 'seen');
-      }
-      for (const [requestId, state] of receiptState) {
-        if (state === 'seen' && matches(requestId, 'req')) return true;
-      }
+      const snapshot = getSnapshot();
+      if (!snapshot) return true;
+      if (req.some((value) => snapshot.req.has(value))) return true;
+      if (ci.some((value) => snapshot.ci.has(value))) return true;
+      if (batch.some((value) => snapshot.batch.has(value))) return true;
       return false;
     } catch {
       return true;
@@ -387,7 +602,7 @@ export function createCapabilityReceiptRuntime({
   getService = () => null,
 }) {
   const capabilityRefPredicate = typeof dataDir === 'string' && dataDir.length > 0
-    ? createCapabilityRefPredicate(dataDir)
+    ? createCapabilityRefPredicate(dataDir, { now: () => now() })
     : null;
   const ledger = typeof dataDir === 'string' && dataDir.length > 0
     ? new CapabilityReceiptLedger({ dataDir, now: () => now(), ...(capabilityRefPredicate ? { capabilityRefPredicate } : {}) })
@@ -867,6 +1082,18 @@ export function createCapabilityReceiptRuntime({
             if (confirmed.length > 0) {
               await deletionLedger.appendCommitted({ operationId: intent.operationId, tombstones: confirmed });
             }
+            if (preCommitFailure !== null && confirmed.length === 0 && modified === false
+              && stillLiveAuthorized.length > 0) {
+              // P2: confirmed pre-commit failure = zero graph modification for
+              // authorized live targets; abort instead of leaving a permanently
+              // retrying pending intent. Unauthorized live targets are also
+              // released fail-closed with explicit audit reason.
+              await deletionLedger.appendAborted({
+                operationId: intent.operationId,
+                reason: stillLiveUnauthorized.length > 0 ? 'recovery_unauthorized_targets' : 'commit_precheck_failed',
+              });
+              return { resolved: true, tombstoned: 0 };
+            }
             if (stillLiveAuthorized.length > 0) {
               return { resolved: false, tombstoned: confirmed.length };
             }
@@ -923,6 +1150,18 @@ export function createCapabilityReceiptRuntime({
           }
         }
         const requestId = key ?? (isObject(payload) && typeof payload.requestId === 'string' ? payload.requestId : null);
+        let originCreatedAt = requestStartedAt;
+        if (deletionLedger.hasScopedTombstones?.() === true
+          && typeof context.resolveRequestCreatedAt === 'function') {
+          try {
+            const resolved = await context.resolveRequestCreatedAt();
+            if (typeof resolved === 'number' && Number.isSafeInteger(resolved) && resolved >= 0) {
+              originCreatedAt = resolved;
+            }
+          } catch {
+            // Keep requestStartedAt; later idempotency reads fail closed if storage is broken.
+          }
+        }
         for (const item of items) {
           const origin = collectItemOrigin(route, item, key, requestId, payload);
           if (!origin) continue;
@@ -934,7 +1173,7 @@ export function createCapabilityReceiptRuntime({
             ...(origin.sourceChunkIds?.length ? { sourceChunkIds: origin.sourceChunkIds } : {}),
             ...(origin.domain ? { domain: origin.domain } : {}),
             ...(origin.threadId ? { threadId: origin.threadId } : {}),
-            createdAt: requestStartedAt,
+            createdAt: originCreatedAt,
           };
           if (route === 'detail:write') {
             const recordIds = Array.isArray(origin.recordIds) ? origin.recordIds : [];
@@ -970,7 +1209,10 @@ export function createCapabilityReceiptRuntime({
       };
       if (!deletionEnabled) return async (session) => runInner(session, null);
       if (!enabled || key === null) {
-        return async (session) => runInner(session, guardDeletion);
+        return async (session) => {
+          await guardDeletion();
+          return runInner(session, null);
+        };
       }
       const at = () => now();
       const hashPayload = requestAttestation?.route === '/write'
@@ -981,6 +1223,9 @@ export function createCapabilityReceiptRuntime({
       const actor = receiptActorLabel(payload);
       const capabilityMode = requestAttestation?.attested === true ? 'b1' : 'legacy';
       return async (session) => {
+        // r12 §5.7.5 (Chief ruling): deleted-origin replay is rejected before ANY
+        // idempotency cache/opIndex/L1/L2/marker hit can return a cached 200.
+        await guardDeletion();
         try {
           await ledger.recordSeen({
             requestId: key,
@@ -998,7 +1243,7 @@ export function createCapabilityReceiptRuntime({
           }
           throw error;
         }
-        const result = await runInner(session, guardDeletion);
+        const result = await runInner(session, null);
         try {
           await ledger.recordCommitted({
             requestId: key,

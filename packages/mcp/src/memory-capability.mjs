@@ -30,7 +30,7 @@ import { ensureCapabilityToken, removeCapabilityToken, verifyCapabilityToken } f
 import { APP_VERSION } from './version.mjs';
 import { openCapabilityBarrier } from './reconcile-barrier.mjs';
 import { createFactRuntime } from './fact-runtime.mjs';
-import { createCapabilityReceiptRuntime } from './capability-ledgers.mjs';
+import { createCapabilityReceiptRuntime, resolveCapabilityRequestCreatedAt } from './capability-ledgers.mjs';
 import { applyL1OnlyDisclosure as applyL1OnlyDisclosureWithMode, idempotencyL2ErrorCodeOf, resolveIdempotencyL1OnlyReason } from './idempotency-l1-reason.mjs';
 import { B1_MAX_CANDIDATES_PER_BATCH, ProvenanceAttestationKeyring, ProvenanceAuthorityError, ProvenanceReplayCache, appendRequestWarnings, buildLegacyRecordProvenance as buildProvenance, buildWriteProvenance, isB1CapabilityGateRequired, prepareProvenanceKeyringForGate, replayReceiptWarnings, detectB1PrivilegedFields, parseProvenanceInput as parseLegacyProvenanceInput, prepareAttestedRouteRequest, rejectUnsupportedAttestationHeaders, stripAttestationTimeFieldsForIdempotency, validateAndFinalizeAttestedDetailProvenance, validateAttestedWriteProvenance } from './provenance-authority.mjs';
 
@@ -4032,7 +4032,14 @@ export function createMemoryCapabilityHandler({
         }
         return replayResult;
       };
-      const run = receiptRuntime.wrapRun({ key, route, payload, requestAttestation, sha256Hex, canonicalJson, stripTimeFields: stripAttestationTimeFieldsForIdempotency }, runInner);
+      const resolveRequestCreatedAt = () => resolveCapabilityRequestCreatedAt({
+        key, tokenId, payload, requestAttestation, sha256Hex, canonicalJson,
+        stripTimeFields: stripAttestationTimeFieldsForIdempotency,
+        makeScopeHash: (keyToken) => options.scopeHash ?? l2ScopeHash(keyToken ?? 'none', route, key),
+        l1CacheGet, getL2: () => l1State.l2, getStorage: () => appValue?.storage,
+        ensureIndexesCurrent, lookupMarkers: (scopeHash) => markerIndex.lookupAll(scopeHash),
+      });
+      const run = receiptRuntime.wrapRun({ key, route, payload, requestAttestation, sha256Hex, canonicalJson, stripTimeFields: stripAttestationTimeFieldsForIdempotency, resolveRequestCreatedAt }, runInner);
       if (coordinator && route !== 'sync') {
         const result = await coordinator.withWriteLock(run, { mode: 'default' });
         return applyL1OnlyDisclosure(result, route);

@@ -804,9 +804,14 @@ export class OutboxReplayer {
     return Math.max(OUTBOX_REPLAY_LEASE_MS, Math.max(0, timeoutMs) + REPLAY_LEASE_MARGIN_MS);
   }
 
-  private async notifyComplete(id: string, outcome: OutboxReplayCompletion): Promise<void> {
-    if (!this.onComplete || outcome === 'settled' || outcome === 'skipped') return;
-    const item = await this.outbox.get(id) ?? await this.outbox.getDead(id);
+  private async notifyComplete(
+    id: string,
+    outcome: OutboxReplayCompletion,
+    options: { includeSettled?: boolean; item?: OutboxItem } = {},
+  ): Promise<void> {
+    if (!this.onComplete || outcome === 'skipped') return;
+    if (outcome === 'settled' && !options.includeSettled) return;
+    const item = options.item ?? await this.outbox.get(id) ?? await this.outbox.getDead(id);
     if (!item) return;
     await this.onComplete(item, outcome);
   }
@@ -849,7 +854,12 @@ export class OutboxReplayer {
             owner,
             now: this.now(),
           });
-          await this.notifyComplete(leased.id, completion);
+          // P1-B: deletion-filtered settled path must still run onComplete
+          // (finalizeReplayedOutbox/pending-extraction cleanup), not skip cleanup.
+          await this.notifyComplete(leased.id, completion, {
+            includeSettled: true,
+            item: leased,
+          });
           return { outcome: completion === 'skipped' ? 'skipped' : 'settled', count: 0 };
         }
       }

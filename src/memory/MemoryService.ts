@@ -2690,8 +2690,9 @@ export class MemoryService {
         if (typeof value === 'string') sourceChunkIds.push(value);
       }
     }
-    if (Array.isArray(provenance.evidence)) {
-      for (const entry of provenance.evidence) {
+    for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+      if (!Array.isArray(provenance[field])) continue;
+      for (const entry of provenance[field]) {
         if (isRecord(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
       }
     }

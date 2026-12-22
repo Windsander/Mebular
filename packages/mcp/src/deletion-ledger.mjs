@@ -111,7 +111,7 @@ function normalizeOrigin(origin) {
   return out;
 }
 
-function validateLedgerRecord(record) {
+export function validateDeletionLedgerRecord(record) {
   if (!isObject(record)) return 'ledger_invalid_record';
   if (record.ledgerVersion !== DELETION_LEDGER_VERSION) return 'ledger_invalid_version';
   if (record.recordType === 'meta') {
@@ -239,6 +239,11 @@ function matchesEntry(entry, origin) {
   if (typeof origin.recordId === 'string' && origin.recordId.length > 0
     && entry.recordId === origin.recordId && entry.targetType !== 'detail') targetMatch = true;
   if (typeof origin.detailId === 'string' && origin.detailId.length > 0 && entry.detailId === origin.detailId) targetMatch = true;
+  // 新显式重写豁免（r12）：全新的 clientItemId+requestId 且未命中
+  // record/detail/client/request 主键，即使旧 batch/source 标识重叠也从
+  // batch/source-only 匹配中豁免（旧规则保持）。
+  const freshExplicit = Boolean(originClient && originRequestIds.length > 0
+    && !clientMatch && !requestMatch && !targetMatch);
   if (entry.scope === 'domain' || entry.scope === 'thread') {
     if (entry.scope === 'domain' && origin.domain !== entry.domain) return false;
     if (entry.scope === 'thread') {
@@ -246,17 +251,15 @@ function matchesEntry(entry, origin) {
       if (entry.threadId && origin.threadId !== entry.threadId) return false;
     }
     const deletedAt = entry.deletedAt ?? entry.requestedAt ?? null;
-    if (deletedAt !== null && isSafeTime(origin.createdAt) && origin.createdAt <= deletedAt) {
-      if (typeof origin.requestId === 'string' && origin.requestId.length > 0
-        && !(entry.requestIds ?? []).includes(origin.requestId) && origin.createdAt === undefined) {
-        return false;
-      }
-      return true;
+    const createdAt = isSafeTime(origin.createdAt) ? origin.createdAt : null;
+    if (deletedAt !== null && createdAt !== null) {
+      // 同毫秒边界：旧请求（非 fresh explicit）仍阻断，fresh explicit 重写放行。
+      if (createdAt < deletedAt || (createdAt === deletedAt && !freshExplicit)) return true;
     }
   }
-  if (!targetMatch && !clientMatch && !requestMatch && originClient && originRequestIds.length > 0) {
-    // New explicit rewrite (fresh clientItemId + fresh requestId) is exempt from
-    // batch/source/contentHash-only matches even when older identifiers overlap.
+  if (freshExplicit) {
+    // New explicit rewrite (fresh clientItemId + fresh requestId, no
+    // record/detail/client/request match) is exempt from batch/source matches.
     return false;
   }
   if (targetMatch || clientMatch || requestMatch) {
@@ -305,7 +308,7 @@ export class DeletionLedger {
     this.ledger = new DurableJsonlLedger({
       filePath: this.filePath,
       now: this.now,
-      validateRecord: validateLedgerRecord,
+      validateRecord: validateDeletionLedgerRecord,
       ...(options.rotateBytes !== undefined ? { rotateBytes: options.rotateBytes } : {}),
     });
     this.initialized = false;
@@ -385,11 +388,10 @@ export class DeletionLedger {
     if (!this.available) {
       throw new DeletionLedgerError(503, 'deletion_ledger_unavailable', 'DeletionLedger 不可用', undefined, true);
     }
-    const appended = await this.ledger.append(fields);
-    if (this.ledger.fileBytes > this.rotateBytes) {
-      try { await this.rotate(); } catch { /* bounded retry on next append/init */ }
-    }
-    return appended;
+    // P2: rotating/rewriting the full ledger on every append past the threshold is
+    // O(n^2) and does not shrink the file without a proven purge window. Only
+    // rotate on explicit maintenance/init; appends stay O(1) and fail-closed.
+    return this.ledger.append(fields);
   }
 
   async _ensureReady() {
@@ -451,6 +453,15 @@ export class DeletionLedger {
       }
     }
     return out;
+  }
+
+  /** 是否有 domain/thread 范围墓碑/意图（用于按需解析请求原始创建时间）。 */
+  hasScopedTombstones() {
+    if (!this.available) return true;
+    return this._deletions().some((record) => (
+      (record.event === 'committed' || record.event === 'delete_intent')
+      && (record.scope === 'domain' || record.scope === 'thread')
+    ));
   }
 
   async appendIntent(input = {}) {
@@ -888,8 +899,9 @@ export class DeletionLedger {
           if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
         }
       }
-      if (Array.isArray(provenance.evidence)) {
-        for (const entry of provenance.evidence) {
+      for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+        if (!Array.isArray(provenance[field])) continue;
+        for (const entry of provenance[field]) {
           if (isObject(entry) && typeof entry.sourceChunkId === 'string' && entry.sourceChunkId.length > 0) {
             sourceChunkIds.push(entry.sourceChunkId);
           }

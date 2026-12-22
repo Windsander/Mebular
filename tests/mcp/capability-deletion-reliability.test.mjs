@@ -503,6 +503,8 @@ describe('P1-L/M/N rebuild, TTL/quota ledger and sync remote deletion backfill',
         provenance: {
           extraction: { batchId: 'batch_rebuild' },
           evidence: [{ sourceChunkId: 'c_rebuild_chunk' }],
+          spans: [{ sourceChunkId: 'c_rebuild_span' }],
+          evidenceRefs: [{ sourceChunkId: 'c_rebuild_evidence_ref' }],
         },
       },
     }]);
@@ -511,6 +513,8 @@ describe('P1-L/M/N rebuild, TTL/quota ledger and sync remote deletion backfill',
     expect(ledger.matchesDeletion({ requestIds: ['req_rebuild'] }).blocked).toBe(true);
     expect(ledger.matchesDeletion({ batchId: 'batch_rebuild' }).blocked).toBe(true);
     expect(ledger.matchesDeletion({ sourceChunkIds: ['c_rebuild_chunk'] }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({ sourceChunkIds: ['c_rebuild_span'] }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({ sourceChunkIds: ['c_rebuild_evidence_ref'] }).blocked).toBe(true);
 
     const brokenHome = await mkdtemp(join(tmpdir(), 'capability-rebuild-fail-'));
     cleanups.push(() => rm(brokenHome, { recursive: true, force: true }));
@@ -728,18 +732,24 @@ describe('P1-L/M/N rebuild, TTL/quota ledger and sync remote deletion backfill',
     expect(events.some((event) => event.type === 'node_deleted' && event.data?.nodeId === detailId)).toBe(false);
   });
 
-  it('DeletionLedger auto-rotates when file exceeds rotateBytes at init/append and keeps strict chain', async () => {
+  it('DeletionLedger does not rewrite full file on every oversized append; explicit/startup rotate keeps strict chain', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'deletion-auto-rotate-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const ledger = new DeletionLedger({ dataDir: dir, rotateBytes: 600 });
     await ledger.init();
     let rotations = 0;
+    let rewrites = 0;
     const originalRotate = ledger.rotate.bind(ledger);
     ledger.rotate = async () => {
       rotations += 1;
       return originalRotate();
     };
-    for (let index = 0; index < 4; index += 1) {
+    const originalRewrite = ledger.ledger.rewrite.bind(ledger.ledger);
+    ledger.ledger.rewrite = async (...args) => {
+      rewrites += 1;
+      return originalRewrite(...args);
+    };
+    for (let index = 0; index < 10; index += 1) {
       await ledger.appendCommitted({
         operationId: `delop_rot_${index}`,
         tombstones: [{
@@ -756,7 +766,14 @@ describe('P1-L/M/N rebuild, TTL/quota ledger and sync remote deletion backfill',
         }],
       });
     }
-    expect(rotations).toBeGreaterThan(0);
+    // P2#3: appends past rotateBytes are O(1); no per-append full rewrite.
+    expect(ledger.ledger.fileBytes).toBeGreaterThan(600);
+    expect(rotations).toBe(0);
+    expect(rewrites).toBe(0);
+    const explicit = await ledger.rotate();
+    expect(explicit.rotated).toBe(true);
+    expect(rotations).toBe(1);
+    expect(rewrites).toBe(1);
     const files = await import('node:fs/promises').then((fs) => fs.readdir(dir));
     expect(files.filter((name) => name.includes('.tmp-') || name.includes('.bak-'))).toHaveLength(0);
     const reopened = new DeletionLedger({ dataDir: dir, rotateBytes: 600 });
@@ -767,8 +784,8 @@ describe('P1-L/M/N rebuild, TTL/quota ledger and sync remote deletion backfill',
       return reopenedRotate();
     };
     await reopened.init();
-    expect(startupRotations).toBeGreaterThan(0);
-    expect((await reopened.query({ recordId: 'rec_rot_3' })).committed).toHaveLength(1);
+    expect(startupRotations).toBe(1);
+    expect((await reopened.query({ recordId: 'rec_rot_9' })).committed).toHaveLength(1);
     expect(reopened.available).toBe(true);
   });
 
@@ -832,5 +849,186 @@ describe('P1-L/M/N rebuild, TTL/quota ledger and sync remote deletion backfill',
       })
     ), { mode: 'default' });
     expect((await ledger.query({ recordId: record.recordId })).committed).toHaveLength(1);
+  });
+});
+
+describe('P2 domain/thread semantics, precommit recovery abort and detail provenance origins', () => {
+  it('matchesEntry distinguishes historical deletedAt, same-ms boundary and fresh explicit exemption', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deletion-domain-thread-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const T0 = 1_700_000_000_000;
+    const ledger = new DeletionLedger({ dataDir: dir, now: () => T0 });
+    await ledger.init();
+    await ledger.appendCommitted({
+      operationId: 'delop_semantics',
+      tombstones: [{
+        targetType: 'record',
+        targetId: 'rec_sem',
+        recordId: 'rec_sem',
+        scope: 'thread',
+        domain: 'agent:opencode',
+        threadId: 'th_sem',
+        batchIds: ['b_listed'],
+        origin: { source: 'local', actorId: 'user' },
+        deletedAt: T0,
+        deletedBy: 'user',
+        reason: 'thread_delete',
+      }],
+    });
+    // Old request/source before deletedAt is blocked even when explicit ids are new.
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 - 1,
+    }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 - 1,
+      clientItemId: 'ci_fresh', requestIds: ['req_fresh'],
+    }).blocked).toBe(true);
+    // Same millisecond: non-fresh blocks; fresh explicit rewrite passes.
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0,
+    }).blocked).toBe(true);
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0,
+      clientItemId: 'ci_fresh', requestIds: ['req_fresh'],
+    }).blocked).toBe(false);
+    // Fresh explicit rewrite after deletedAt passes unless it reuses a listed origin.
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 + 1,
+      clientItemId: 'ci_fresh2', requestIds: ['req_fresh2'],
+    }).blocked).toBe(false);
+    // Fresh explicit rewrite exempts batch/source-only overlap (old rule kept).
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 + 1,
+      clientItemId: 'ci_fresh3', requestIds: ['req_fresh3'], batchId: 'b_listed',
+    }).blocked).toBe(false);
+    // Listed old batch remains blocked even after deletedAt without fresh explicit rewrite.
+    expect(ledger.matchesDeletion({
+      domain: 'agent:opencode', threadId: 'th_sem', createdAt: T0 + 5, batchId: 'b_listed',
+    }).blocked).toBe(true);
+  });
+
+  it('capability guard uses original request time for historical thread tombstone; fresh post-delete write passes', async () => {
+    const threadId = `t_hist_${nextId('x')}`;
+    const requestId = nextId('req_hist');
+    const clientItemId = nextId('ci_hist');
+    const payload = {
+      requestId,
+      threadId,
+      actor: { type: 'agent', agentId: 'opencode' },
+      items: [{
+        clientItemId,
+        domain: 'agent:opencode',
+        kind: 'fact',
+        content: { subject: 'user', predicate: 'note', object: `hist ${nextId('m')}` },
+      }],
+    };
+    const first = await callCapability(handler, { path: '/internal/memory/v1/write', payload });
+    expect(first.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const deletedAt = Date.now();
+    const ledger = handler.getDeletionLedger();
+    await ledger.appendCommitted({
+      operationId: `delop_hist_${nextId('x')}`,
+      tombstones: [{
+        targetType: 'record',
+        targetId: `rec_hist_other_${nextId('x')}`,
+        recordId: `rec_hist_other_${nextId('x')}`,
+        scope: 'thread',
+        domain: 'agent:opencode',
+        threadId,
+        origin: { source: 'local', actorId: 'user' },
+        deletedAt,
+        deletedBy: 'user',
+        reason: 'thread_delete',
+      }],
+    });
+    const replay = await callCapability(handler, { path: '/internal/memory/v1/write', payload });
+    expect(replay.status).toBe(409);
+    expect(replay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    const fresh = await callCapability(handler, {
+      path: '/internal/memory/v1/write',
+      payload: {
+        ...payload,
+        requestId: nextId('req_hist_fresh'),
+        items: [{
+          ...payload.items[0],
+          clientItemId: nextId('ci_hist_fresh'),
+          content: { subject: 'user', predicate: 'note', object: `hist fresh ${nextId('m')}` },
+        }],
+      },
+    });
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.data.replayed).toBe(false);
+  });
+
+  it('recoverDeletions aborts confirmed zero-change precommit failure instead of leaving pending intent', async () => {
+    const record = await writeRecord({ object: `recovery-precommit-${nextId('m')}` });
+    const ledger = handler.getDeletionLedger();
+    const intent = await ledger.appendIntent({
+      scope: 'record',
+      domain: 'agent:opencode',
+      targets: [{ targetType: 'record', targetId: record.recordId }],
+      origin: { source: 'local', actorId: 'user' },
+      requestedAt: Date.now(),
+      deletedBy: 'user',
+      reason: 'record_deleted',
+    });
+    expect(ledger.pendingIntents().some((entry) => entry.operationId === intent.operationId)).toBe(true);
+    const originalDelete = service.delete.bind(service);
+    service.delete = async () => {
+      const error = new Error('precommit durable batch too large');
+      error.code = 'DURABLE_BATCH_TOO_LARGE';
+      throw error;
+    };
+    try {
+      const recovered = await queryDeletions({ recordId: record.recordId });
+      expect(recovered.status).toBe(200);
+    } finally {
+      service.delete = originalDelete;
+    }
+    expect((await app.graph.getNode(record.recordId)).deletedAt).toBeUndefined();
+    expect(ledger.pendingIntents().some((entry) => entry.operationId === intent.operationId)).toBe(false);
+    const committed = await ledger.query({ recordId: record.recordId });
+    expect(committed.committed).toHaveLength(0);
+    expect(committed.pendingIntents).toHaveLength(0);
+    expect(ledger.ledger.records.some((entry) => (
+      entry.recordType === 'deletion'
+      && entry.event === 'aborted'
+      && entry.operationId === intent.operationId
+      && entry.reason === 'commit_precheck_failed'
+    ))).toBe(true);
+  });
+
+  it('detail delete tombstone collects provenance spans/evidenceRefs sourceChunkIds for rebuild matching', async () => {
+    const record = await writeRecord({ object: `detail-span-origin-${nextId('m')}` });
+    const spanChunk = `c_span_${nextId('x')}`;
+    const evidenceChunk = `c_ev_${nextId('x')}`;
+    const written = await app.storage.getCoordinator().withWriteLock(async (session) => (
+      service.writeDetails([{
+        domain: 'agent:opencode',
+        detailKind: 'raw_chunk',
+        role: 'user',
+        text: `detail span origin text ${nextId('d')}`,
+        recordIds: [record.recordId],
+        clientItemId: nextId('ci_span'),
+        provenance: {
+          source: 'runtime',
+          writerType: 'agent',
+          writerId: 'opencode',
+          at: Date.now(),
+          spans: [{ recordId: record.recordId, sourceChunkId: spanChunk }],
+          evidenceRefs: [{ recordId: record.recordId, sourceChunkId: evidenceChunk }],
+        },
+      }], { permit: session.permit, trustedProvenanceAuthority: 'local-attested' })
+    ), { mode: 'default' });
+    const detailId = written.results[0].id;
+    const deleted = await callCapability(handler, {
+      path: '/internal/memory/v1/detail',
+      payload: { requestId: nextId('req_dd'), actor: { type: 'user' }, op: 'delete', ids: [detailId] },
+    });
+    expect(deleted.status).toBe(200);
+    const query = await queryDeletions({ detailId });
+    expect(query.body.data.committed).toHaveLength(1);
+    expect(query.body.data.committed[0].sourceChunkIds).toEqual(expect.arrayContaining([spanChunk, evidenceChunk]));
   });
 });

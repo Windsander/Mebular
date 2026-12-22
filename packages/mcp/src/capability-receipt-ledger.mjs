@@ -147,7 +147,7 @@ function receiptKeyRefsMatch(query, { requestId, clientItemIds, batchIds }) {
 }
 
 function pinMatchesKeys(pin, { requestIds, clientItemIds, batchIds }) {
-  if (requestIds.length === 0 && clientItemIds.length === 0 && batchIds.length === 0) return true;
+  if (requestIds.length === 0 && clientItemIds.length === 0 && batchIds.length === 0) return false;
   if (requestIds.some((value) => pin.requestIds.includes(value))) return true;
   if (clientItemIds.some((value) => pin.clientItemIds.includes(value))) return true;
   if (batchIds.some((value) => pin.batchIds.includes(value))) return true;
@@ -169,6 +169,9 @@ export class CapabilityReceiptLedger {
     this.zombieGraceMs = Number.isSafeInteger(options.zombieGraceMs) && options.zombieGraceMs >= 0
       ? options.zombieGraceMs
       : CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS;
+    this.capabilityRefPredicate = typeof options.capabilityRefPredicate === 'function'
+      ? options.capabilityRefPredicate
+      : null;
     this.ledger = new DurableJsonlLedger({
       filePath: this.filePath,
       now: this.now,
@@ -402,7 +405,7 @@ export class CapabilityReceiptLedger {
   async _maybeAutoCompact() {
     if (this.ledger.fileBytes > this.ledger.rotateBytes) {
       try {
-        await this.compact({ capabilityRefPredicate: () => false });
+        await this.compact({ capabilityRefPredicate: this.capabilityRefPredicate ?? undefined });
       } catch (error) {
         this.maintenanceError = error?.code ?? 'auto_compact_failed';
       }
@@ -593,9 +596,12 @@ export class CapabilityReceiptLedger {
       if (typeof params.pinId !== 'string' || params.pinId.length === 0) {
         throw new ReceiptLedgerError(422, 'validation_failed', 'pinId 必填', { field: 'pinId' });
       }
+      if (typeof params.holderId !== 'string' || params.holderId.length === 0) {
+        throw new ReceiptLedgerError(422, 'validation_failed', 'holderId 必填', { field: 'holderId' });
+      }
       const pin = this._pins(now).get(params.pinId);
       if (!pin) throw new ReceiptLedgerError(404, 'pin_not_found', 'pin 不存在', { pinId: params.pinId });
-      if (params.holderId !== undefined && params.holderId !== pin.holderId) {
+      if (params.holderId !== pin.holderId) {
         throw new ReceiptLedgerError(403, 'forbidden_scope', '只有 holder 可以释放 pin', { pinId: params.pinId });
       }
       if (pin.status === 'released') {
@@ -622,6 +628,12 @@ export class CapabilityReceiptLedger {
       return { status: 'released', ...this._pinView(updated) };
     }
     if (action === 'query') {
+      try {
+        await this._sweepPins(now, options.capabilityRefPredicate ?? this.capabilityRefPredicate ?? undefined);
+      } catch (error) {
+        this.maintenanceError = error?.code ?? 'sweep_failed';
+        throw new ReceiptLedgerError(503, 'receipt_ledger_unavailable', 'pin sweep 失败，fail-closed', undefined, true);
+      }
       const pins = this._pins(now);
       const queryRefs = {
         requestIds: stringRefs(params.requestIds, 'requestIds'),
@@ -643,7 +655,7 @@ export class CapabilityReceiptLedger {
       };
     }
     if (action === 'reclaim') {
-      const swept = await this._sweepPins(now, options.capabilityRefPredicate);
+      const swept = await this._sweepPins(now, options.capabilityRefPredicate ?? this.capabilityRefPredicate ?? undefined);
       const pin = typeof params.pinId === 'string' ? this._pins(now).get(params.pinId) : null;
       return {
         ...swept,
@@ -729,7 +741,7 @@ export class CapabilityReceiptLedger {
     }
     if (options.autoReclaim !== false) {
       try {
-        await this._sweepPins(now, options.capabilityRefPredicate);
+        await this._sweepPins(now, options.capabilityRefPredicate ?? this.capabilityRefPredicate ?? undefined);
       } catch (error) {
         this.maintenanceError = error?.code ?? 'sweep_failed';
         return {
@@ -798,9 +810,12 @@ export class CapabilityReceiptLedger {
       else matchedSeen = true;
     }
     const pins = this._pins(now);
-    const relevantPins = [...pins.values()]
-      .filter((pin) => pinMatchesKeys(pin, queryRefs))
-      .map((pin) => this._pinView(pin));
+    const hasQueryKeys = queryRefs.requestIds.length > 0
+      || queryRefs.clientItemIds.length > 0
+      || queryRefs.batchIds.length > 0;
+    const relevantPins = hasQueryKeys
+      ? [...pins.values()].filter((pin) => pinMatchesKeys(pin, queryRefs)).map((pin) => this._pinView(pin))
+      : [];
     const blockingPins = relevantPins.filter((pin) => pin.status === 'active' || pin.status === 'expired');
     const pinnedUntil = blockingPins.length > 0
       ? blockingPins.reduce((max, pin) => Math.max(max, pin.leaseExpiresAt ?? 0), 0)
@@ -822,6 +837,28 @@ export class CapabilityReceiptLedger {
         status: 'unknown', items, queryWindow, pins: relevantPins, pinnedUntil,
         ledgerState: 'healthy', reason: 'pinned',
       };
+    }
+    const refPredicate = options.capabilityRefPredicate ?? this.capabilityRefPredicate ?? null;
+    if (typeof refPredicate === 'function' && hasQueryKeys) {
+      let referenced = false;
+      try {
+        referenced = refPredicate({
+          requestIds: queryRefs.requestIds,
+          clientItemIds: queryRefs.clientItemIds,
+          batchIds: queryRefs.batchIds,
+        }) === true;
+      } catch {
+        return {
+          status: 'unknown', items, queryWindow, pins: relevantPins, pinnedUntil,
+          ledgerState: 'healthy', reason: 'capability_refs_uncertain',
+        };
+      }
+      if (referenced) {
+        return {
+          status: 'unknown', items, queryWindow, pins: relevantPins, pinnedUntil,
+          ledgerState: 'healthy', reason: 'capability_refs',
+        };
+      }
     }
     if (effectiveSince < coverageStart) {
       return {
@@ -862,7 +899,8 @@ export class CapabilityReceiptLedger {
     return this._serializeCompact(async () => {
       this.compacting = true;
       try {
-        await this._sweepPins(at, capabilityRefPredicate);
+        const refPredicate = capabilityRefPredicate ?? this.capabilityRefPredicate ?? null;
+        await this._sweepPins(at, refPredicate ?? undefined);
         const meta = this.ledger.meta;
         const retentionWatermark = Math.max(meta.ledgerCreatedAt, at - this.retentionMs);
         const pins = this._pins(at);
@@ -871,6 +909,7 @@ export class CapabilityReceiptLedger {
         const removeRequestIds = new Set();
         let maxDeletedCreatedAt = null;
         let maxDeletedSeq = 0;
+        let predicateProtected = false;
         for (const entry of receipts.values()) {
           if (entry.createdAt >= retentionWatermark) continue;
           const matchesPin = protecting.some((pin) => pinMatchesKeys(pin, {
@@ -879,6 +918,23 @@ export class CapabilityReceiptLedger {
             batchIds: entry.batchIds,
           }));
           if (matchesPin) continue;
+          if (typeof refPredicate === 'function') {
+            let referenced = false;
+            try {
+              referenced = refPredicate({
+                requestIds: [entry.requestId],
+                clientItemIds: entry.clientItemIds,
+                batchIds: entry.batchIds,
+              }) === true;
+            } catch {
+              predicateProtected = true;
+              break;
+            }
+            if (referenced) {
+              predicateProtected = true;
+              break;
+            }
+          }
           removeRequestIds.add(entry.requestId);
           if (maxDeletedCreatedAt === null || entry.createdAt > maxDeletedCreatedAt) {
             maxDeletedCreatedAt = entry.createdAt;
@@ -889,15 +945,25 @@ export class CapabilityReceiptLedger {
             if (record.seq > maxDeletedSeq) maxDeletedSeq = record.seq;
           }
         }
+        if (predicateProtected) {
+          return {
+            compacted: false,
+            removedReceipts: 0,
+            records: this.ledger.records.length,
+            meta: this.ledger.meta,
+            blockedReason: 'capability_refs',
+          };
+        }
         if (removeRequestIds.size === 0 && !force) {
           return { compacted: false, removedReceipts: 0, records: this.ledger.records.length, meta: this.ledger.meta };
         }
         if (removeRequestIds.size === 0) {
           return { compacted: false, removedReceipts: 0, records: this.ledger.records.length, meta: this.ledger.meta };
         }
-        const retained = this.ledger.records.filter((record) => (
-          record.recordType !== 'receipt' || !removeRequestIds.has(record.requestId)
-        ));
+        const retained = this.ledger.records
+          .filter((record) => record.recordType !== 'receipt' || !removeRequestIds.has(record.requestId))
+          .sort((a, b) => a.seq - b.seq)
+          .map((record, index) => ({ ...record, seq: index + 1 }));
         const previousHas = meta.hasCompaction === true;
         const nextT = previousHas && meta.compactedBeforeCreatedAt !== null
           ? Math.max(meta.compactedBeforeCreatedAt, maxDeletedCreatedAt ?? meta.compactedBeforeCreatedAt)

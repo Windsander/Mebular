@@ -1768,8 +1768,9 @@ describe('记录级修正（supersedes / validTo）', () => {
       supersedes: [first.id],
       provenance: { source: 'runtime' },
     }]), { token });
-    expect(deletedReplay.status).toBe(422);
-    expect(deletedReplay.body.error.details.supersedesCode).toBe('already_superseded');
+    // PR-3b DeletionLedger guard takes precedence: replaying the deleted origin is 409.
+    expect(deletedReplay.status).toBe(409);
+    expect(deletedReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
     expect((await app.graph.getNode(first.id)).metadata.supersededBy).toBe(secondId);
 
     const firstInternal = await createPortFact('7952');

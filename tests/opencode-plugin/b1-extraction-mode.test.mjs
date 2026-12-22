@@ -138,6 +138,17 @@ function makeFetch(routes = {}) {
         },
       });
     }
+    if (path === '/deletions/query') {
+      return jsonResponse({
+        ok: true, apiVersion: 1,
+        data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] },
+        warnings: [], degraded: false,
+      });
+    }
+    if (path.startsWith('/batches/') && routes['GET /batches/'] !== undefined) {
+      const batchHandler = routes['GET /batches/'];
+      return typeof batchHandler === 'function' ? batchHandler(call) : jsonResponse({ ok: true, data: batchHandler });
+    }
     if (path === '/context') return jsonResponse({ ok: true, data: { blocks: [] } });
     return jsonResponse({ ok: false, error: { code: 'not_found' } }, { ok: false, status: 404 });
   };
@@ -778,13 +789,15 @@ describe('controller PR-1 safety gates: compaction, runtime mismatch, chunk rete
       },
     });
     await restarted.controller.start();
+    await restarted.controller.whenIdle();
+    await restarted.controller.whenIdle();
     expect(restarted.fetchImpl.callsFor('/ingest')).toHaveLength(0);
-    expect(restarted.controller.spool.getEntry(fallbackBatchId)).toBeNull();
+    const retained = restarted.controller.spool.getEntry(fallbackBatchId);
+    expect(retained?.state).toBe('reconcile_wait');
     const audit = restarted.controller.spool.getDeadLetterAudit();
-    expect(audit.some((item) => item.batchId === fallbackBatchId && item.reason === 'fallback_chunks_not_retained')).toBe(true);
+    expect(audit.some((item) => item.batchId === fallbackBatchId)).toBe(false);
     expect(restarted.controller.getStatus().extraction.pendingChunks).toBe(0);
-    expect(restarted.controller.getStatus().extraction.metrics.fallback_chunks_not_retained).toBeGreaterThanOrEqual(1);
-    expect(restarted.controller.spool.stats.fallbackChunksNotRetained).toBeGreaterThanOrEqual(1);
+    expect(restarted.controller.spool.stats.fallbackChunksNotRetained).toBe(0);
     await restarted.controller.dispose();
   });
 
@@ -828,13 +841,59 @@ describe('controller PR-1 safety gates: compaction, runtime mismatch, chunk rete
       },
     });
     await restarted.controller.start();
+    await restarted.controller.whenIdle();
+    await restarted.controller.whenIdle();
     expect(restarted.fetchImpl.callsFor('/ingest')).toHaveLength(0);
-    expect(restarted.controller.spool.getEntry(oversizedBatchId)).toBeNull();
+    expect(restarted.controller.spool.getEntry(oversizedBatchId)?.state).toBe('reconcile_wait');
     expect(restarted.controller.spool.getDeadLetterAudit().some((item) => (
-      item.batchId === oversizedBatchId && item.reason === 'fallback_chunks_not_retained'
-    ))).toBe(true);
-    expect(restarted.controller.getStatus().extraction.metrics.fallback_chunks_not_retained).toBeGreaterThanOrEqual(1);
+      item.batchId === oversizedBatchId
+    ))).toBe(false);
     await restarted.controller.dispose();
+  });
+
+  it('hidden gate=true B1 sidecar schedules fresh fallback_metadata as same-batch _fb heuristic via ledger-first', async () => {
+    const { controller, fetchImpl, calls } = await makeController({
+      routes: {
+        'GET /version': b1Version(),
+        'GET /batches/': () => jsonResponse({
+          ok: false,
+          error: { code: 'not_found', details: { jointNonReceiptProof: true } },
+        }, { ok: false, status: 404 }),
+      },
+      ctxOptions: {
+        contextMessages: [{
+          id: 'big-b1',
+          role: 'user',
+          content: [{ type: 'text', text: '汉'.repeat(70000) }],
+        }],
+      },
+      overrides: {
+        config: { runtimeUrl: BASE, maxChunkBytes: 225 * 1024 },
+        b1ReleaseGate: true,
+        runtimeUnicodeVersion: '15.1.0',
+      },
+    });
+    try {
+      await controller.start();
+      await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_big_b1' } });
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && controller.spool.listEntries().length > 0) {
+        await controller.whenIdle();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const ingest = fetchImpl.callsFor('/ingest');
+      expect(ingest).toHaveLength(1);
+      expect(ingest[0].body.extractor).toBe('heuristic');
+      expect(ingest[0].body.requestId).toMatch(/_fb$/);
+      expect(ingest[0].body.extraction.batchId).toMatch(/^b_/);
+      expect(calls.generate).toHaveLength(0);
+      expect(fetchImpl.calls.filter((call) => call.path === '/deletions/query').length).toBeGreaterThanOrEqual(1);
+      expect(fetchImpl.calls.some((call) => call.path.startsWith('/batches/'))).toBe(true);
+      expect(controller.spool.listEntries()).toHaveLength(0);
+      expect(controller.spool.getDeadLetterAudit().some((item) => item.reason === 'fallback_chunks_not_retained')).toBe(false);
+    } finally {
+      await controller.dispose();
+    }
   });
 
   it('controller does not fallback/retry on after-rename commit_unknown', async () => {

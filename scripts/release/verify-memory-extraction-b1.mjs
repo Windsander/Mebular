@@ -26,8 +26,8 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
-const EXPECTED_SIDECAR_JS_FILES = 80;
-const EXPECTED_SIDECAR_ALL_FILES = 320;
+const EXPECTED_SIDECAR_JS_FILES = 81;
+const EXPECTED_SIDECAR_ALL_FILES = 324;
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },

@@ -10,8 +10,11 @@ import {
   B1_SPOOL_CYCLE_DEADLINE_MS,
   B1_SPOOL_MAX_CYCLES,
   B1_SPOOL_MAX_CYCLE_ATTEMPTS,
+  B1_SPOOL_TTL_MS,
   B1_SPOOL_TRANSITIONS,
   applyCapabilityLoss,
+  computeBatchIdentity,
+  encodeCandidates,
   normalizeSpoolState,
   resumeFromAwaiting,
 } from './extraction-spool.js';
@@ -131,6 +134,11 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     terminalCompleted: 0,
     terminalFailed: 0,
     errors: 0,
+    deletionQueries: 0,
+    deletionQueryFailures: 0,
+    deletedTargetSkipped: 0,
+    deletedBatchesCancelled: 0,
+    deletedPartialRebatched: 0,
     lastReason: null,
     lastErrorCode: null,
   };
@@ -141,6 +149,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
   let active = null;
   let draining = false;
   const timers = new Set();
+  const waitResolvers = new Set();
 
   function setTimer(fn, delayMs) {
     const handle = setTimeoutFn(() => {
@@ -191,6 +200,302 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     } catch {
       return null;
     }
+  }
+
+  let activeDeletionPass = null;
+
+  function createDeletionPass() {
+    return { cache: new Map() };
+  }
+
+  async function queryDeletions(filters, pass) {
+    const key = JSON.stringify(Object.keys(filters).sort().map((field) => [field, filters[field]]));
+    if (pass && pass.cache.has(key)) return pass.cache.get(key);
+    stats.deletionQueries += 1;
+    let result;
+    try {
+      result = await requestJson('/deletions/query', filters, {
+        timeoutMs: Math.max(500, Math.min(ingestTimeoutMs, 2000)),
+      });
+    } catch {
+      stats.deletionQueryFailures += 1;
+      const error = new Error('deletion_query_unavailable');
+      error.code = 'deletion_query_unavailable';
+      throw error;
+    }
+    const data = isObject(result?.data) ? result.data : {};
+    if (!result?.ok || !isObject(result.data) || data.status !== 'ok') {
+      stats.deletionQueryFailures += 1;
+      const error = new Error('deletion_query_unavailable');
+      error.code = 'deletion_query_unavailable';
+      throw error;
+    }
+    const matches = [];
+    const seen = new Set();
+    const pushMatch = (entry) => {
+      if (!isObject(entry)) return;
+      const keyId = `${entry.state ?? ''}:${entry.tombstoneId ?? ''}:${entry.operationId ?? ''}:${entry.recordId ?? ''}:${entry.detailId ?? ''}`;
+      if (seen.has(keyId)) return;
+      seen.add(keyId);
+      matches.push(entry);
+    };
+    for (const entry of Array.isArray(data.matches) ? data.matches : []) pushMatch(entry);
+    for (const entry of Array.isArray(data.committed) ? data.committed : []) {
+      if (entry?.contentHashOnly === true) continue;
+      pushMatch(entry);
+    }
+    for (const entry of Array.isArray(data.pendingIntents) ? data.pendingIntents : []) pushMatch(entry);
+    if (pass) pass.cache.set(key, matches);
+    return matches;
+  }
+
+  function storedCandidatesOf(entry) {
+    if (typeof entry?.candidatesEncoding !== 'string' || !entry.candidatesEncoding) return null;
+    const decoded = spool.verifyStoredCandidates(entry);
+    if (!decoded?.ok) return null;
+    return Array.isArray(decoded.candidates) ? decoded.candidates : null;
+  }
+
+  function candidateSourceChunkIds(candidate) {
+    const ids = [];
+    if (Array.isArray(candidate?.evidence)) {
+      for (const evidence of candidate.evidence) {
+        if (isObject(evidence) && typeof evidence.sourceChunkId === 'string' && evidence.sourceChunkId.length > 0) {
+          ids.push(evidence.sourceChunkId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  async function applyDeletionFilter(entry, pass) {
+    const current = loadEntry(entry.batchId) ?? entry;
+    if (!current) return { action: 'done' };
+    const state = normalizeSpoolState(current.state);
+    if (!state) return { action: 'proceed' };
+    const storedCandidates = storedCandidatesOf(current);
+    const chunks = Array.isArray(current.chunks) ? current.chunks : [];
+    const fallbackChunks = Array.isArray(getFallbackChunks(current)) ? getFallbackChunks(current) : [];
+    const allChunks = chunks.length > 0 ? chunks : fallbackChunks;
+    const sourceChunkIds = new Set();
+    for (const chunk of allChunks) {
+      if (typeof chunk?.sourceChunkId === 'string' && chunk.sourceChunkId.length > 0) sourceChunkIds.add(chunk.sourceChunkId);
+    }
+    const candidateClientIds = new Set();
+    if (Array.isArray(storedCandidates)) {
+      for (const candidate of storedCandidates) {
+        if (typeof candidate?.clientItemId === 'string' && candidate.clientItemId.length > 0) {
+          candidateClientIds.add(candidate.clientItemId);
+        }
+      }
+    }
+    const matches = [];
+    const queryScopes = [];
+    const addQuery = async (filters, scope) => {
+      const result = await queryDeletions(filters, pass);
+      for (const match of result) matches.push({ match, scope, filters });
+      queryScopes.push(scope);
+    };
+    if (typeof current.batchId === 'string' && current.batchId.length > 0) {
+      await addQuery({ batchId: current.batchId }, 'batch');
+    }
+    if (typeof current.requestIdH === 'string' && current.requestIdH.length > 0) {
+      await addQuery({ requestId: current.requestIdH }, 'request');
+    }
+    if (typeof current.requestIdFb === 'string' && current.requestIdFb.length > 0 && current.requestIdFb !== current.requestIdH) {
+      await addQuery({ requestId: current.requestIdFb }, 'request');
+    }
+    for (const chunkId of sourceChunkIds) {
+      await addQuery({ sourceChunkId: chunkId }, 'sourceChunk');
+    }
+    for (const clientItemId of candidateClientIds) {
+      await addQuery({ clientItemId }, 'clientItem');
+    }
+    if (matches.length === 0) return { action: 'proceed' };
+    const matchedSourceChunkIds = new Set();
+    const matchedClientItemIds = new Set();
+    let wholeBatch = false;
+    for (const { match, scope, filters } of matches) {
+      if (scope === 'request' || scope === 'clientItem') wholeBatch = wholeBatch || !Array.isArray(match.sourceChunkIds) || match.sourceChunkIds.length === 0;
+      if (Array.isArray(match.sourceChunkIds)) {
+        for (const id of match.sourceChunkIds) {
+          if (typeof id === 'string' && id.length > 0) matchedSourceChunkIds.add(id);
+        }
+      }
+      if (typeof match.clientItemId === 'string' && match.clientItemId.length > 0) {
+        matchedClientItemIds.add(match.clientItemId);
+      }
+      if (scope === 'sourceChunk' && typeof filters.sourceChunkId === 'string') {
+        matchedSourceChunkIds.add(filters.sourceChunkId);
+      }
+      if (scope === 'clientItem' && typeof filters.clientItemId === 'string') {
+        matchedClientItemIds.add(filters.clientItemId);
+      }
+      if ((scope === 'batch' || scope === 'request') && matchedSourceChunkIds.size === 0 && matchedClientItemIds.size === 0) {
+        wholeBatch = true;
+      }
+      if (Array.isArray(match.targets)) {
+        for (const target of match.targets) {
+          if (isObject(target) && target.targetType === 'detail' && typeof target.targetId === 'string') {
+            matchedClientItemIds.add(target.targetId);
+          }
+        }
+      }
+    }
+    const postSend = entryHasHostSendHistory(current)
+      || current.fbSent === true || current.fbTimedOut === true || current.fbUnknown === true || current.fbRetried === true
+      || ['ingesting_host', 'sent', 'unknown', 'queued', 'host_terminal', 'pending_extraction'].includes(state);
+    const sourceChunks = chunks.length > 0 ? chunks : fallbackChunks;
+    const keptChunks = wholeBatch
+      ? []
+      : sourceChunks.filter((chunk) => !(typeof chunk?.sourceChunkId === 'string' && matchedSourceChunkIds.has(chunk.sourceChunkId)));
+    const removedChunks = sourceChunks.length - keptChunks.length;
+    let keptCandidates = storedCandidates;
+    let removedCandidates = 0;
+    if (Array.isArray(storedCandidates)) {
+      const remainingChunkIds = new Set();
+      for (const chunk of keptChunks) {
+        if (typeof chunk?.sourceChunkId === 'string') remainingChunkIds.add(chunk.sourceChunkId);
+      }
+      if (wholeBatch) {
+        removedCandidates = storedCandidates.length;
+        keptCandidates = [];
+      } else {
+        keptCandidates = storedCandidates.filter((candidate) => {
+          if (typeof candidate?.clientItemId === 'string' && matchedClientItemIds.has(candidate.clientItemId)) {
+            removedCandidates += 1;
+            return false;
+          }
+          const evidenceIds = candidateSourceChunkIds(candidate);
+          const matched = evidenceIds.some((id) => matchedSourceChunkIds.has(id));
+          if (matched || (sourceChunks.length === 0 && evidenceIds.length === 0 && matchedSourceChunkIds.size > 0)) {
+            removedCandidates += 1;
+            return false;
+          }
+          if (storedCandidates.length > 0 && removedChunks > 0 && evidenceIds.some((id) => !remainingChunkIds.has(id))) {
+            removedCandidates += 1;
+            return false;
+          }
+          return true;
+        });
+      }
+    }
+    const skippedTargets = removedChunks + removedCandidates;
+    if (skippedTargets === 0 && !wholeBatch) return { action: 'proceed' };
+    stats.deletedTargetSkipped += Math.max(1, skippedTargets);
+    stats.lastReason = 'deleted_target_skipped';
+    if (postSend) {
+      spool.auditDeadLetterEntry(current, {
+        now: now(),
+        reason: 'deleted_target_skipped',
+        state,
+        chunksCount: 0,
+        hasCandidates: false,
+      });
+      const next = {
+        ...current,
+        chunks: [],
+        candidatesEncoding: null,
+        candidatesJson: null,
+        candidatesBase64: null,
+        candidatesHash: null,
+        tombstoned: true,
+        cancelled: true,
+        deletedTargetSkipped: skippedTargets,
+        updatedAt: now(),
+      };
+      const write = spool.writeEntry(next, { now: now() });
+      if (!write.ok) return { action: 'done', ok: false, reason: write.reason };
+      if (state === 'pending_extraction') return { action: 'proceed' };
+      if (state === 'queued' || state === 'host_terminal') {
+        const acked = finishAck(next, 'deleted_target_tombstoned');
+        return { action: 'done', ...acked };
+      }
+      const wait = transitionTo(next, 'reconcile_wait', {
+        lastErrorCode: 'deleted_target_skipped',
+        tombstoned: true,
+        cancelled: true,
+      });
+      if (!wait.ok) return { action: 'done', ok: true, state: next.state };
+      const reconciled = await reconcileEntry(loadEntry(next.batchId) ?? next);
+      return { ...reconciled, action: 'done', state: normalizeSpoolState(loadEntry(next.batchId)?.state ?? 'reconcile_wait') };
+    }
+    if (keptChunks.length === 0) {
+      stats.deletedBatchesCancelled += 1;
+      spool.deadLetterEntry(current, {
+        now: now(),
+        reason: 'deleted_target_skipped',
+        state,
+      });
+      return { action: 'done', ok: true, state: 'cancelled', cancelled: true };
+    }
+    const identity = computeBatchIdentity({
+      agentId: current.agentId ?? config.agentId ?? 'opencode',
+      threadId: current.threadId ?? current.sessionKey ?? '',
+      chunks: keptChunks,
+      promptVersion: current.promptVersion,
+      schemaVersion: current.schemaVersion,
+      inputPolicyVersion: current.inputPolicyVersion,
+      redactionPolicyVersion: current.redactionPolicyVersion,
+    });
+    let newState = 'buffered';
+    let encoded = null;
+    if (Array.isArray(keptCandidates) && keptCandidates.length > 0 && storedCandidates !== null) {
+      encoded = encodeCandidates(keptCandidates);
+      if (encoded.ok) newState = 'candidates_stored';
+    }
+    const nowMs = now();
+    const next = {
+      ...current,
+      ...identity,
+      state: newState,
+      chunks: keptChunks,
+      candidatesEncoding: encoded?.ok ? encoded.encoding : null,
+      candidatesJson: encoded?.ok ? encoded.candidatesJson : null,
+      candidatesBase64: encoded?.ok ? encoded.candidatesBase64 : null,
+      candidatesHash: encoded?.ok ? encoded.candidatesHash : null,
+      decision: newState === 'candidates_stored' ? current.decision ?? null : null,
+      attempts: 0,
+      nextAttemptAt: null,
+      cycleStartedAt: nowMs,
+      cycleDeadlineAt: Math.min(nowMs + B1_SPOOL_TTL_MS, nowMs + cycleDeadlineMs),
+      cycleAttempts: 0,
+      totalCycles: 0,
+      createdAt: nowMs,
+      expiresAt: nowMs + B1_SPOOL_TTL_MS,
+      updatedAt: nowMs,
+      tombstoned: false,
+      cancelled: false,
+      deletedTargetSkipped: skippedTargets,
+    };
+    delete next.sent;
+    delete next.hostSent;
+    delete next.sentAt;
+    delete next.hostTimedOut;
+    delete next.hostUnknown;
+    delete next.hostRetried;
+    delete next.fbSent;
+    delete next.fbSentAt;
+    delete next.fbTimedOut;
+    delete next.fbUnknown;
+    delete next.fbRetried;
+    const write = spool.writeEntry(next, { now: nowMs });
+    if (!write.ok) return { action: 'done', ok: false, reason: write.reason };
+    spool.deadLetterEntry(current, {
+      now: nowMs,
+      reason: 'deleted_target_skipped',
+      state: state,
+    });
+    stats.deletedPartialRebatched += 1;
+    void enqueue(next.batchId);
+    return {
+      action: 'done',
+      ok: true,
+      state: 'rebatched',
+      batchId: next.batchId,
+      keptChunks: keptChunks.length,
+      keptCandidates: Array.isArray(keptCandidates) ? keptCandidates.length : 0,
+    };
   }
 
   function noteCommitUnknown(entry, reason = 'commit_unknown') {
@@ -327,7 +632,22 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     return entryChunks(entry).length > 0;
   }
 
-  function wireChunk(chunk) {
+  function promptChunkKey(chunk) {
+    if (typeof chunk?.sourceChunkId === 'string' && chunk.sourceChunkId.length > 0) return chunk.sourceChunkId;
+    return `${chunk?.messageId ?? ''}:${chunk?.chunkIndex ?? 0}:${chunk?.role ?? ''}`;
+  }
+
+  function wireChunk(chunk, promptVisibility = null) {
+    let visibility = null;
+    if (promptVisibility instanceof Map) {
+      visibility = promptVisibility.get(promptChunkKey(chunk)) ?? { visibleChars: 0, truncated: true };
+    }
+    const visibleChars = visibility
+      ? visibility.visibleChars
+      : (Number.isInteger(chunk.transcriptVisibleChars) ? chunk.transcriptVisibleChars : undefined);
+    const truncated = visibility
+      ? visibility.truncated === true
+      : chunk.transcriptTruncated === true;
     return {
       ...(typeof chunk.sourceChunkId === 'string' ? { sourceChunkId: chunk.sourceChunkId } : {}),
       role: chunk.role,
@@ -336,45 +656,136 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       ...(Number.isInteger(chunk.chunkIndex) ? { chunkIndex: chunk.chunkIndex } : {}),
       ...(typeof chunk.contentHash === 'string' ? { contentHash: chunk.contentHash } : {}),
       ...(Number.isFinite(chunk.at) ? { at: chunk.at } : {}),
-      ...(Number.isInteger(chunk.transcriptVisibleChars)
-        ? { transcriptVisibleChars: chunk.transcriptVisibleChars, transcriptTruncated: chunk.transcriptTruncated === true }
+      ...(Number.isInteger(visibleChars)
+        ? { transcriptVisibleChars: visibleChars, transcriptTruncated: truncated }
         : {}),
     };
   }
 
-  function wireChunks(entry) {
-    return entryChunks(entry).map(wireChunk);
+  function wireChunks(entry, promptVisibility = null) {
+    return entryChunks(entry).map((chunk) => wireChunk(chunk, promptVisibility));
   }
 
-  function buildPrompt(entry) {
-    const chunks = entryChunks(entry).filter((chunk) => chunk && (chunk.role === 'user' || chunk.role === 'assistant'));
-    const turns = chunks.map((chunk) => ({
-      sourceChunkId: chunk.sourceChunkId,
-      messageId: chunk.messageId,
-      role: chunk.role,
-      chunkIndex: chunk.chunkIndex ?? 0,
-      at: Number.isFinite(chunk.at) ? chunk.at : undefined,
-      text: chunk.text,
-      transcriptVisibleChars: Number.isInteger(chunk.transcriptVisibleChars)
-        ? chunk.transcriptVisibleChars
-        : String(chunk.text ?? '').length,
-      transcriptTruncated: chunk.transcriptTruncated === true,
-    }));
-    const render = () => JSON.stringify({ turns });
-    while (turns.length > 1 && render().length > hostExtractMaxChars) {
-      turns.shift();
+  function buildPromptTurns(entry) {
+    const maxChars = Math.max(1, Math.floor(hostExtractMaxChars));
+    const base = {
+      user: Math.floor(maxChars * 55 / 100),
+      assistant: Math.floor(maxChars * 35 / 100),
+      contextOnly: 0,
+    };
+    base.contextOnly = maxChars - base.user - base.assistant;
+    const byRole = { user: [], assistant: [], contextOnly: [] };
+    const orderedChunks = entryChunks(entry);
+    orderedChunks.forEach((chunk, index) => {
+      if (!chunk) return;
+      let role = null;
+      if (chunk.role === 'user') role = 'user';
+      else if (chunk.contextOnly === true || chunk.role === 'contextOnly') role = 'contextOnly';
+      else if (chunk.role === 'assistant') role = 'assistant';
+      if (!role) return;
+      byRole[role].push({ chunk, index });
+    });
+    const present = {
+      user: byRole.user.length > 0,
+      assistant: byRole.assistant.length > 0,
+      contextOnly: byRole.contextOnly.length > 0,
+    };
+    if (!present.user && !present.assistant && !present.contextOnly) {
+      return { turns: [], visibility: new Map() };
     }
-    if (turns.length === 1 && render().length > hostExtractMaxChars) {
+    const budgets = { ...base };
+    const redistribute = (missing, recipients) => {
+      if (present[missing] || budgets[missing] <= 0) return;
+      const target = recipients.find((role) => present[role]);
+      if (target) {
+        budgets[target] += budgets[missing];
+        budgets[missing] = 0;
+      }
+    };
+    redistribute('contextOnly', ['assistant', 'user']);
+    redistribute('assistant', ['user', 'contextOnly']);
+    redistribute('user', ['assistant', 'contextOnly']);
+    const perTurnCap = { user: 2000, assistant: 1500, contextOnly: 300 };
+    const selected = [];
+    const visibility = new Map();
+    for (const role of ['user', 'assistant', 'contextOnly']) {
+      if (!present[role]) continue;
+      let remaining = budgets[role];
+      const entries = [...byRole[role]].sort((left, right) => {
+        const leftAt = Number.isFinite(left.chunk.at) ? left.chunk.at : 0;
+        const rightAt = Number.isFinite(right.chunk.at) ? right.chunk.at : 0;
+        if (leftAt !== rightAt) return leftAt - rightAt;
+        const leftIdx = Number.isInteger(left.chunk.chunkIndex) ? left.chunk.chunkIndex : 0;
+        const rightIdx = Number.isInteger(right.chunk.chunkIndex) ? right.chunk.chunkIndex : 0;
+        if (leftIdx !== rightIdx) return leftIdx - rightIdx;
+        return left.index - right.index;
+      });
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        if (remaining <= 0) {
+          const skipped = entries[index];
+          if (!visibility.has(promptChunkKey(skipped.chunk))) {
+            visibility.set(promptChunkKey(skipped.chunk), { visibleChars: 0, truncated: true });
+          }
+          continue;
+        }
+        const { chunk, index: originalIndex } = entries[index];
+        const fullText = String(chunk.text ?? '');
+        const cap = Math.min(perTurnCap[role], remaining);
+        if (cap <= 0) continue;
+        const visibleText = fullText.slice(0, cap);
+        const truncated = visibleText.length < fullText.length;
+        const turnRole = role === 'contextOnly' ? 'assistant' : role;
+        const turn = {
+          sourceChunkId: chunk.sourceChunkId,
+          messageId: chunk.messageId,
+          role: turnRole,
+          ...(role === 'contextOnly' ? { contextOnly: true } : {}),
+          chunkIndex: chunk.chunkIndex ?? 0,
+          at: Number.isFinite(chunk.at) ? chunk.at : undefined,
+          text: visibleText,
+          transcriptVisibleChars: visibleText.length,
+          transcriptTruncated: truncated,
+        };
+        selected.push({ turn, originalIndex, key: promptChunkKey(chunk), fullText });
+        visibility.set(promptChunkKey(chunk), { visibleChars: visibleText.length, truncated });
+        remaining -= visibleText.length;
+      }
+      for (const entryItem of byRole[role]) {
+        const key = promptChunkKey(entryItem.chunk);
+        if (!visibility.has(key)) visibility.set(key, { visibleChars: 0, truncated: true });
+      }
+    }
+    selected.sort((left, right) => left.originalIndex - right.originalIndex);
+    const turns = selected.map((entryItem) => entryItem.turn);
+    const render = () => JSON.stringify({ turns });
+    while (turns.length > 1 && render().length > maxChars) {
+      const dropped = turns.shift();
+      const key = typeof dropped?.sourceChunkId === 'string'
+        ? dropped.sourceChunkId
+        : `${dropped?.messageId ?? ''}:${dropped?.chunkIndex ?? 0}:${dropped?.role ?? ''}`;
+      visibility.set(key, { visibleChars: 0, truncated: true });
+    }
+    if (turns.length === 1 && render().length > maxChars) {
       const only = turns[0];
-      const budget = Math.max(1, hostExtractMaxChars - 400);
+      const budget = Math.max(1, maxChars - 400);
       only.text = String(only.text ?? '').slice(0, budget);
       only.transcriptVisibleChars = only.text.length;
       only.transcriptTruncated = true;
+      const key = typeof only.sourceChunkId === 'string'
+        ? only.sourceChunkId
+        : `${only.messageId ?? ''}:${only.chunkIndex ?? 0}:${only.role ?? ''}`;
+      visibility.set(key, { visibleChars: only.text.length, truncated: true });
     }
-    return `${promptText}\n\n<<<TRANSCRIPT\n${render()}\nTRANSCRIPT>>>`;
+    return { turns, visibility };
+  }
+
+  function buildPrompt(entry) {
+    const { turns } = buildPromptTurns(entry);
+    return `${promptText}\n\n<<<TRANSCRIPT\n${JSON.stringify({ turns })}\nTRANSCRIPT>>>`;
   }
 
   function hostRequestBody(entry, candidates, { emptyValid = false } = {}) {
+    const promptVisibility = buildPromptTurns(entry).visibility;
     return {
       requestId: entry.requestIdH,
       actor: { type: 'agent', agentId: config.agentId ?? entry.agentId ?? 'opencode' },
@@ -383,7 +794,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       source: 'host',
       allowRemote: false,
       extractor: 'host',
-      chunks: wireChunks(entry),
+      chunks: wireChunks(entry, promptVisibility),
       candidates,
       extraction: {
         batchId: entry.batchId,
@@ -574,6 +985,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
   async function sendHost(entry, decodedCandidates, options = {}) {
     let current = loadEntry(entry.batchId) ?? entry;
     if (!current) return { ok: false };
+    if (current.tombstoned === true || current.cancelled === true) return reconcileEntry(current);
     const selection = selectionSnapshot();
     if (selectionAwaiting(selection)) return parkAwaiting(current, selection, 'capability_loss_before_send');
     if (!selectionAllowsHost(selection)) {
@@ -679,6 +1091,12 @@ export function createB1ExtractionRuntime(dependencies = {}) {
           fallbackEligible: true,
           hostErrorOutcome: 'prewrite_rejected',
           hostAttempts: updated.hostAttempts,
+          sent: false,
+          hostSent: false,
+          sentAt: null,
+          hostTimedOut: false,
+          hostUnknown: false,
+          hostRetried: false,
         });
         if (!rejectedStep.ok) return rejectedStep;
         const rejectedEntry = loadEntry(updated.batchId) ?? updated;
@@ -873,16 +1291,25 @@ export function createB1ExtractionRuntime(dependencies = {}) {
 
   function waitDelay(ms) {
     return new Promise((resolve) => {
-      if (closed) {
+      if (closed || isClosed()) {
         resolve();
         return;
       }
-      setTimer(() => resolve(), Math.max(0, ms));
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        waitResolvers.delete(done);
+        resolve();
+      };
+      waitResolvers.add(done);
+      setTimer(done, Math.max(0, ms));
     });
   }
 
   async function retrySameHost(entry) {
     const current = loadEntry(entry.batchId) ?? entry;
+    if (current.tombstoned === true || current.cancelled === true) return reconcileEntry(current);
     const decoded = await downloadCandidates(current);
     if (!decoded.ok) {
       // Candidates were persisted before send; if corrupted now, do not regenerate/fallback.
@@ -897,6 +1324,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
 
   async function retrySameFallback(entry) {
     const current = loadEntry(entry.batchId) ?? entry;
+    if (current.tombstoned === true || current.cancelled === true) return reconcileEntry(current);
     if (!entryHasHostSendHistory(current)) {
       if (!hasChunks(current)) return deadLetter(current, 'fallback_chunks_not_retained');
       return sendFallback(current, current.fallbackReason ?? 'retry_fallback');
@@ -908,6 +1336,7 @@ export function createB1ExtractionRuntime(dependencies = {}) {
   async function sendFallbackRetryOnly(entry, options = {}) {
     let current = loadEntry(entry.batchId) ?? entry;
     if (!current) return { ok: false };
+    if (current.tombstoned === true || current.cancelled === true) return reconcileEntry(current);
     const chunks = Array.isArray(options.chunksOverride) ? options.chunksOverride : entryChunks(current);
     if (!Array.isArray(chunks) || chunks.length === 0) return deadLetter(current, 'fallback_chunks_not_retained');
     const selection = selectionSnapshot();
@@ -1005,14 +1434,42 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     let current = loadEntry(entry.batchId) ?? entry;
     if (!current) return { ok: false };
     if (now() >= current.expiresAt) return deadLetter(current, 'expired');
+    if (current.deletionRetry === true) {
+      try {
+        const outcome = await applyDeletionFilter(current, activeDeletionPass ?? createDeletionPass());
+        if (outcome.action === 'done') return outcome;
+      } catch {
+        const cycles = Number.isFinite(current.totalCycles) ? current.totalCycles : 0;
+        if (cycles >= maxCycles) return deadLetter(current, 'cycle_exhausted');
+        scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
+        return { ok: true, state: 'reconcile_wait', reason: 'deletion_query_unavailable' };
+      }
+      const resume = normalizeSpoolState(current.deletionResumeState);
+      const restore = resume && ['buffered', 'generating', 'generated', 'candidates_stored',
+        'prewrite_rejected', 'retry_wait', 'fallback_metadata', 'ingesting_fallback'].includes(resume)
+        ? resume
+        : 'buffered';
+      const restored = {
+        ...current,
+        state: restore,
+        lastErrorCode: null,
+        updatedAt: now(),
+      };
+      delete restored.deletionRetry;
+      delete restored.deletionResumeState;
+      const write = spool.writeEntry(restored, { now: now() });
+      if (!write.ok) return { ok: false, reason: write.reason };
+      scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
+      return { ok: true, state: restore, resumed: true };
+    }
     const selection = selectionSnapshot();
-    const isFallbackMetadata = current.state === 'fallback_metadata';
+    const isFallbackMetadata = current.state === 'fallback_metadata'
+      || current.fallbackMode === true
+      || current.fallbackMetadata === true;
     const fallbackMode = current.fbSent === true || current.fbTimedOut === true || current.fbUnknown === true
       || current.fbRetried === true || isFallbackMetadata;
-    if (isFallbackMetadata || current.state === 'awaiting_b1_sidecar') {
-      if (current.state === 'awaiting_b1_sidecar' && !selectionAwaiting(selection)) {
-        return resumeAwaitingEntry(current);
-      }
+    if (current.state === 'awaiting_b1_sidecar' && !selectionAwaiting(selection)) {
+      return resumeAwaitingEntry(current);
     }
     if (!isFallbackMetadata && current.state !== 'awaiting_b1_sidecar') {
       if (fallbackMode && current.fbSent !== true && !entryHasHostSendHistory(current)) {
@@ -1050,14 +1507,19 @@ export function createB1ExtractionRuntime(dependencies = {}) {
           return pollPendingExtraction(loadEntry(latest.batchId) ?? latest);
         }
         // intent/unknown -> fail-closed reconcile_wait, never retry/regen.
-        if (selectionAwaiting(selection)) return parkAwaiting(latest, selection, 'fallback_metadata_awaiting');
-        const waitStep = transitionTo(latest, 'reconcile_wait', { lastErrorCode: 'ledger_unknown' });
+        const waitStep = transitionTo(latest, 'reconcile_wait', {
+          lastErrorCode: 'ledger_unknown',
+          fallbackMode: true,
+        });
         if (waitStep.ok) scheduleRetry(latest.batchId, B1_BACKOFF_BASE_MS * 2);
         return waitStep;
       }
       const status = result?.status;
       const details = isObject(result?.document?.error?.details) ? result.document.error.details : {};
       if (status === 404 && details.jointNonReceiptProof === true) {
+        if (latest.tombstoned === true || latest.cancelled === true) {
+          return finishAck(latest, 'cancelled_deleted_target');
+        }
         // Joint proof: retry same _fb only when the source chunks buffer still exists.
         const bufferChunks = getFallbackChunks(latest);
         if (!Array.isArray(bufferChunks) || bufferChunks.length === 0) {
@@ -1071,13 +1533,17 @@ export function createB1ExtractionRuntime(dependencies = {}) {
           fbSentAt: now(),
           fbAttempts: (Number.isFinite(latest.fbAttempts) ? latest.fbAttempts : 0) + 1,
           fallbackReason: latest.fallbackReason ?? 'fallback_metadata',
+          fallbackMode: true,
         });
         if (!retryStep.ok) return retryStep;
         const retryEntry = loadEntry(latest.batchId) ?? latest;
         return sendFallbackRetryOnly(retryEntry, { chunksOverride: bufferChunks });
       }
       // ledger unavailable/timeout/unexpected -> fail-closed reconcile_wait
-      const waitStep = transitionTo(latest, 'reconcile_wait', { lastErrorCode: asText(result?.code) || 'ledger_unavailable' });
+      const waitStep = transitionTo(latest, 'reconcile_wait', {
+        lastErrorCode: asText(result?.code) || 'ledger_unavailable',
+        fallbackMode: true,
+      });
       if (waitStep.ok) scheduleRetry(latest.batchId, B1_BACKOFF_BASE_MS * 2);
       return waitStep;
     }
@@ -1124,6 +1590,13 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       } else {
         ledgerState = 'unavailable';
       }
+    }
+    if (current.tombstoned === true || current.cancelled === true) {
+      if (ledgerState === 'not_found') return finishAck(current, 'cancelled_deleted_target');
+      if (Number.isFinite(current.totalCycles) && current.totalCycles >= maxCycles) {
+        return deadLetter(current, 'cycle_exhausted');
+      }
+      return reconcileWait(current, ledgerState === 'unavailable' ? 'ledger_unavailable' : 'deleted_target_reconciling');
     }
     // allowRetry same request only when in current/next cycle budget and attempts remain.
     const cycleAttempts = Number.isFinite(current.cycleAttempts) ? current.cycleAttempts : 0;
@@ -1186,6 +1659,18 @@ export function createB1ExtractionRuntime(dependencies = {}) {
 
   async function runBatch(batchId) {
     if (closed || isClosed()) return { ok: false, code: 'closed' };
+    const pass = createDeletionPass();
+    const previousPass = activeDeletionPass;
+    activeDeletionPass = pass;
+    try {
+      return await runBatchInner(batchId, pass);
+    } finally {
+      if (activeDeletionPass === pass) activeDeletionPass = previousPass;
+    }
+  }
+
+  async function runBatchInner(batchId, deletionPass) {
+    if (closed || isClosed()) return { ok: false, code: 'closed' };
     let entry = loadEntry(batchId);
     if (!entry) return { ok: false, code: 'not_found' };
     const state = normalizeSpoolState(entry.state);
@@ -1205,11 +1690,10 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     }
     const selection = selectionSnapshot();
     if (selection.releaseGate !== true) return { ok: false, code: 'release_gate_disabled' };
-
-    // Pre-send capability-loss handling.
+    // Pre-send capability-loss handling (pure local park, no network).
     const preSendStates = new Set([
       'buffered', 'generating', 'generated', 'candidates_stored', 'prewrite_rejected',
-      'retry_wait', 'fallback_metadata', 'ingesting_fallback',
+      'retry_wait', 'ingesting_fallback',
     ]);
     if (preSendStates.has(state)) {
       const postSendMarker = state === 'ingesting_fallback'
@@ -1221,32 +1705,54 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         return parkAwaiting(entry, selection, 'capability_loss');
       }
     }
+    if (state === 'awaiting_b1_sidecar') {
+      return resumeAwaitingEntry(entry);
+    }
+    let deletionResult;
+    try {
+      deletionResult = await applyDeletionFilter(entry, deletionPass);
+    } catch {
+      const current = loadEntry(entry.batchId) ?? entry;
+      const stateNow = normalizeSpoolState(current.state);
+      stats.lastReason = 'deletion_query_unavailable';
+      if (stateNow === 'awaiting_b1_sidecar') {
+        return { ok: false, code: 'deletion_query_unavailable', state: stateNow };
+      }
+      if (stateNow === 'reconcile_wait') {
+        const cycleAttempts = (Number.isFinite(current.cycleAttempts) ? current.cycleAttempts : 0) + 1;
+        const patched = persistPatch(current, { lastErrorCode: 'deletion_query_unavailable', cycleAttempts });
+        if (!patched.ok) return patched;
+        const next = loadEntry(current.batchId) ?? patched.entry ?? current;
+        if (Number.isFinite(next.totalCycles) && next.totalCycles >= maxCycles) {
+          return deadLetter(next, 'cycle_exhausted');
+        }
+        scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
+        return { ok: true, state: 'reconcile_wait', reason: 'deletion_query_unavailable' };
+      }
+      const waitStep = transitionTo(current, 'reconcile_wait', {
+        lastErrorCode: 'deletion_query_unavailable',
+        deletionRetry: true,
+        deletionResumeState: stateNow,
+      });
+      if (waitStep.ok) {
+        const next = loadEntry(current.batchId) ?? waitStep.entry ?? current;
+        if (Number.isFinite(next.totalCycles) && next.totalCycles >= maxCycles) {
+          return deadLetter(next, 'cycle_exhausted');
+        }
+        scheduleRetry(current.batchId, B1_BACKOFF_BASE_MS);
+        return { ok: true, state: 'reconcile_wait', reason: 'deletion_query_unavailable' };
+      }
+      return deadLetter(current, 'deletion_query_unavailable');
+    }
+    if (deletionResult?.action === 'done') return deletionResult;
 
     // Pending extraction / post-send reconciliation.
     if (state === 'pending_extraction') {
       return pollPendingExtraction(entry);
     }
-    if (state === 'awaiting_b1_sidecar') {
-      return resumeAwaitingEntry(entry);
-    }
     if (state === 'fallback_metadata') {
-      if (selectionAwaiting(selection)) {
-        return parkAwaiting(entry, selection, 'fallback_metadata_capability_loss');
-      }
-      // If this is a fresh, live fallback with buffered chunks still in memory,
-      // send `_fb` directly (same batchId); otherwise recover via ledger.
-      const bufferChunks = getFallbackChunks(entry);
-      if (Array.isArray(bufferChunks) && bufferChunks.length > 0) {
-        const retryStep = transitionTo(entry, 'ingesting_fallback', {
-          fbSent: true,
-          fbSentAt: now(),
-          fbAttempts: 1,
-          fallbackReason: entry.fallbackReason ?? entry.omissionReason ?? 'fallback_metadata',
-        });
-        if (!retryStep.ok) return retryStep;
-        const retryEntry = loadEntry(entry.batchId) ?? entry;
-        return sendFallbackRetryOnly(retryEntry, { chunksOverride: bufferChunks });
-      }
+      // Strict ledger-first for both fresh and recovered metadata-only fallback;
+      // _fb dispatch only happens after receipt/ledger query proves non-receipt.
       return reconcileEntry(entry);
     }
     if (state === 'reconcile_wait' || state === 'unknown' || state === 'sent' || state === 'ingesting_host' || state === 'queued') {
@@ -1322,6 +1828,8 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       }
       const timeoutMs = Math.max(1000, Math.min(generateTimeoutMs, remainingForGenerate - 2000));
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const generationCycleStartedAt = entry.cycleStartedAt;
+      const generationTotalCycles = entry.totalCycles;
       stats.generateCalls += 1;
       let genResult;
       try {
@@ -1349,8 +1857,33 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         stats.lateSuppressed += 1;
         return { ok: false, code: 'aborted' };
       }
-      entry = loadEntry(entry.batchId) ?? entry;
-      if (!entry) return { ok: false };
+      entry = loadEntry(entry.batchId);
+      if (!entry) {
+        stats.lateSuppressed += 1;
+        return { ok: false, code: 'late_suppressed', lateSuppressed: true };
+      }
+      const postGenerateState = normalizeSpoolState(entry.state);
+      const selectionAfterGenerate = selectionSnapshot();
+      const lateCancelled = entry.logicalCancelRequested === true
+        || entry.lateGuardRequired === true
+        || postGenerateState !== 'generating'
+        || entry.cycleStartedAt !== generationCycleStartedAt
+        || entry.totalCycles !== generationTotalCycles;
+      if (lateCancelled) {
+        stats.lateSuppressed += 1;
+        return { ok: false, code: 'late_suppressed', state: postGenerateState, lateSuppressed: true };
+      }
+      if (selectionAwaiting(selectionAfterGenerate)) {
+        stats.lateSuppressed += 1;
+        const parked = parkAwaiting(entry, selectionAfterGenerate, 'capability_loss_during_generate');
+        return {
+          ok: false,
+          code: 'late_suppressed',
+          state: 'awaiting_b1_sidecar',
+          lateSuppressed: true,
+          parked: parked?.ok === true,
+        };
+      }
       if (!genResult?.ok) {
         stats.generateFailed += 1;
         const reason = genResult?.code === 'timeout' ? 'timeout' : (genResult?.code || 'generate_error');
@@ -1556,6 +2089,12 @@ export function createB1ExtractionRuntime(dependencies = {}) {
     const state = normalizeSpoolState(entry.state);
     if (!state || state === 'ack' || state === 'dead_letter') return;
     const selection = selectionSnapshot();
+    if (state === 'fallback_metadata') {
+      // Always enqueue: runBatch performs ledger-first reconciliation before
+      // any _fb retry / awaiting park / dead_letter decision.
+      void enqueue(entry.batchId);
+      return;
+    }
     if (state === 'awaiting_b1_sidecar') {
       if (!selectionAwaiting(selection)) {
         const resumed = resumeAwaitingEntry(entry);
@@ -1576,6 +2115,10 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         || (state === 'ingesting_fallback' && (entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true))
         || ((state === 'retry_wait' || state === 'fallback_metadata') && (entryHasHostSendHistory(entry) || entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true));
       if (!postSendMarker) {
+        if (state === 'reconcile_wait' && (entry.fallbackMode === true || entry.deletionRetry === true)) {
+          void enqueue(entry.batchId);
+          return;
+        }
         parkAwaiting(entry, selection, 'recovery_capability_loss');
         return;
       }
@@ -1595,19 +2138,10 @@ export function createB1ExtractionRuntime(dependencies = {}) {
       }
     }
     const entries = spool.listEntries();
-    const selection = selectionSnapshot();
     for (const entry of entries) {
       const state = normalizeSpoolState(entry.state);
       if (state === 'expired') {
         stats.awaitingExpired += 1;
-      }
-      if (state === 'fallback_metadata') {
-        const bufferChunks = getFallbackChunks(entry);
-        if (selectionAwaiting(selection) && (!Array.isArray(bufferChunks) || bufferChunks.length === 0)) {
-          // Capability awaiting with lost buffer: explicit dead-letter audit (never send).
-          deadLetter(entry, 'fallback_chunks_not_retained');
-          continue;
-        }
       }
       handleRecoveredEntry(entry);
     }
@@ -1641,8 +2175,12 @@ export function createB1ExtractionRuntime(dependencies = {}) {
         if (!state || ['awaiting_b1_sidecar', 'ack', 'dead_letter', 'queued', 'host_terminal', 'terminal_failed', 'pending_extraction'].includes(state)) continue;
         if (state === 'ingesting_host' || state === 'sent' || state === 'unknown') continue;
         if (state === 'reconcile_wait' && (entryHasHostSendHistory(entry) || entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true)) continue;
+        if (state === 'reconcile_wait' && (entry.fallbackMode === true || entry.deletionRetry === true)) continue;
         if (state === 'ingesting_fallback' && (entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true)) continue;
-        if (state === 'fallback_metadata' && (entryHasHostSendHistory(entry) || entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true)) continue;
+        if (state === 'fallback_metadata') {
+          void enqueue(entry.batchId);
+          continue;
+        }
         if (state === 'retry_wait' && (entryHasHostSendHistory(entry) || entry.fbSent === true || entry.fbTimedOut === true || entry.fbUnknown === true)) continue;
         const result = parkAwaiting(entry, selection, 'capability_loss');
         if (result?.ok) parked += 1;
@@ -1668,6 +2206,10 @@ export function createB1ExtractionRuntime(dependencies = {}) {
   function dispose() {
     closed = true;
     clearTimers();
+    for (const resolve of [...waitResolvers]) {
+      try { resolve(); } catch { /* ignore */ }
+    }
+    waitResolvers.clear();
     queue.length = 0;
     scheduled.clear();
     for (const batchId of [...waiters.keys()]) resolveWaiters(batchId, { ok: false, code: 'closed' });

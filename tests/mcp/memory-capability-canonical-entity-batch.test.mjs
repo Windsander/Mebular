@@ -583,6 +583,8 @@ describe('P1a-3c-1 batch canonical resolver（gate=1）', () => {
     const indexes = spyCanonicalEntityIndexes(service);
     try {
       await offHandler.prepare();
+      // Prepare performs the PR-3b DeletionLedger graph rebuild scan; reset for the write-path assertion.
+      calls.length = 0;
       const offToken = (await readCapabilityToken({ home: offHome, env: {} }))?.token;
       const result = await callWrite(offHandler, offToken, items);
       expect(result).toMatchObject({ created: 100, duplicates: 0, failed: 0 });

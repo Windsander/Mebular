@@ -171,14 +171,22 @@ describe('capability DeletionLedger integration', () => {
     expect(ledgerText).toContain('"event":"committed"');
     expect(ledgerText).not.toContain('shared same content rewrite marker');
 
-    // Old replay (same requestId/clientItemId) rejected with tombstone code.
-    const oldReplay = await callCapability(handler, {
+    // Cached idempotent replay (same scope/key/body hash) still returns cached 200 replayed=true.
+    const cachedReplay = await callCapability(handler, {
       path: '/internal/memory/v1/write',
       payload: writePayload({ requestId: record.requestId, clientItemId: record.clientItemId, object: record.object }),
     });
+    expect(cachedReplay.status).toBe(200);
+    expect(cachedReplay.body.data.replayed).toBe(true);
+    expect(cachedReplay.body.data.results[0].id).toBe(record.recordId);
+    expect((await app.graph.getNode(record.recordId)).deletedAt).toBeDefined();
+    // Cache-miss old-origin replay (same clientItemId, fresh requestId/key) rejected with tombstone code.
+    const oldReplay = await callCapability(handler, {
+      path: '/internal/memory/v1/write',
+      payload: writePayload({ requestId: nextId('req_old_replay'), clientItemId: record.clientItemId, object: record.object }),
+    });
     expect(oldReplay.status).toBe(409);
     expect(oldReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
-    expect((await app.graph.getNode(record.recordId)).deletedAt).toBeDefined();
 
     // New explicit clientItemId + requestId with the SAME content is allowed.
     const rewritten = await writeRecord({ object: record.object });
@@ -187,13 +195,15 @@ describe('capability DeletionLedger integration', () => {
     const rewrittenNode = await app.graph.getNode(rewritten.recordId);
     expect(rewrittenNode.deletedAt).toBeUndefined();
 
-    // contentHash alone query returns candidates marked contentHashOnly (not a resurrection proof).
+    // contentHash alone query returns candidates in a dedicated field (not committed/matches proof).
     if (contentHash) {
       const byHash = await queryDeletions({ contentHash });
       expect(byHash.status).toBe(200);
       expect(byHash.body.data.contentHashOnly).toBe(true);
-      expect(byHash.body.data.committed.some((entry) => entry.recordId === record.recordId)).toBe(true);
-      expect(byHash.body.data.committed.every((entry) => entry.contentHashOnly === true)).toBe(true);
+      expect(byHash.body.data.committed).toEqual([]);
+      expect(byHash.body.data.matches).toEqual([]);
+      expect(byHash.body.data.contentHashCandidates.some((entry) => entry.recordId === record.recordId)).toBe(true);
+      expect(byHash.body.data.contentHashCandidates.every((entry) => entry.contentHashOnly === true)).toBe(true);
     }
     // Write-first then delete removes, second delete idempotent.
     const secondDelete = await deleteRecords([record.recordId]);
@@ -393,9 +403,15 @@ describe('capability DeletionLedger integration', () => {
     const entry = query.body.data.committed.find((item) => item.recordId === record.recordId);
     expect(entry).toBeTruthy();
     expect(entry.origin).toMatchObject({ source: 'sync', deviceId: 'device-remote' });
-    const oldReplay = await callCapability(handler, {
+    const cachedReplay = await callCapability(handler, {
       path: '/internal/memory/v1/write',
       payload: writePayload({ requestId: record.requestId, clientItemId: record.clientItemId, object: record.object }),
+    });
+    expect(cachedReplay.status).toBe(200);
+    expect(cachedReplay.body.data.replayed).toBe(true);
+    const oldReplay = await callCapability(handler, {
+      path: '/internal/memory/v1/write',
+      payload: writePayload({ requestId: nextId('req_sync_old_replay'), clientItemId: record.clientItemId, object: record.object }),
     });
     expect(oldReplay.status).toBe(409);
     expect(oldReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');

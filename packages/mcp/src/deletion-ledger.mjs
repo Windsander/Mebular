@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import {
   DurableJsonlLedger,
   DurableLedgerError,
+  LEDGER_ROTATE_BYTES,
   canonicalJsonStrict as ledgerCanonicalJson,
   ledgerSha256Hex,
 } from './ledger-jsonl.mjs';
@@ -20,6 +21,46 @@ export const DELETION_LEDGER_VERSION = 1;
 export const DELETION_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const DELETION_LEDGER_MIN_RETENTION_MS = DELETION_LEDGER_RETENTION_MS;
 export const DELETION_LEDGER_GENESIS_HASH = '0'.repeat(64);
+export const DELETION_LEDGER_REASONS = Object.freeze([
+  'record_deleted',
+  'detail_deleted',
+  'delete',
+  'user_requested',
+  'checkpoint_deleted',
+  'quota_evicted',
+  'retention_expired',
+  'remote_delete',
+  'thread_delete',
+  'domain_delete',
+  'graph_tombstone_rebuild',
+  'deletion_recovery',
+]);
+
+export const DELETION_LEDGER_ABORT_REASONS = Object.freeze([
+  'aborted',
+  'zero_changes',
+  'graph_commit_failed',
+  'detail_delete_failed',
+  'no_detail_deleted',
+  'partial_detail_delete',
+  'commit_precheck_failed',
+  'idempotency_conflict',
+  'idempotency_state_unknown',
+  'recovery_rejected',
+  'recovery_unauthorized_targets',
+]);
+
+function normalizeDeletionReason(value, fallback = 'delete') {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'string' && DELETION_LEDGER_REASONS.includes(value)) return value;
+  throw new DeletionLedgerError(422, 'validation_failed', 'reason 非法', { field: 'reason' }, false);
+}
+
+function normalizeAbortReason(value) {
+  if (value === undefined || value === null || value === '') return 'aborted';
+  if (typeof value === 'string' && DELETION_LEDGER_ABORT_REASONS.includes(value)) return value;
+  throw new DeletionLedgerError(422, 'validation_failed', 'abort reason 非法', { field: 'reason' }, false);
+}
 
 export class DeletionLedgerError extends Error {
   constructor(status, code, message, details, retryable = false) {
@@ -89,10 +130,12 @@ function validateLedgerRecord(record) {
     if (record.deletionEpoch !== undefined && (!Number.isSafeInteger(record.deletionEpoch) || record.deletionEpoch < 0)) {
       return 'ledger_invalid_intent';
     }
+    if (record.reason !== undefined && !DELETION_LEDGER_REASONS.includes(record.reason)) return 'ledger_invalid_intent';
     return null;
   }
   if (record.event === 'aborted') {
     if (!isSafeTime(record.abortedAt)) return 'ledger_invalid_record';
+    if (record.reason !== undefined && !DELETION_LEDGER_ABORT_REASONS.includes(record.reason)) return 'ledger_invalid_record';
     return null;
   }
   // committed tombstone
@@ -107,6 +150,7 @@ function validateLedgerRecord(record) {
   if (record.sourceChunkIds !== undefined && !Array.isArray(record.sourceChunkIds)) return 'ledger_invalid_tombstone';
   if (record.batchIds !== undefined && !Array.isArray(record.batchIds)) return 'ledger_invalid_tombstone';
   if (record.requestIds !== undefined && !Array.isArray(record.requestIds)) return 'ledger_invalid_tombstone';
+  if (record.reason !== undefined && !DELETION_LEDGER_REASONS.includes(record.reason)) return 'ledger_invalid_tombstone';
   return null;
 }
 
@@ -116,7 +160,9 @@ function tombstoneIdFor(targetType, targetId, suffix = '') {
 
 function entryPrimaryKeys(entry) {
   const keys = [];
-  if (typeof entry.recordId === 'string') keys.push(['recordId', entry.recordId]);
+  if (typeof entry.recordId === 'string' && !(entry.targetType === 'detail' && typeof entry.detailId === 'string')) {
+    keys.push(['recordId', entry.recordId]);
+  }
   if (typeof entry.detailId === 'string') keys.push(['detailId', entry.detailId]);
   if (typeof entry.clientItemId === 'string') keys.push(['clientItemId', entry.clientItemId]);
   for (const value of entry.requestIds ?? []) keys.push(['requestId', value]);
@@ -190,8 +236,24 @@ function matchesEntry(entry, origin) {
   const clientMatch = Boolean(originClient && entryClient && originClient === entryClient);
   const requestMatch = originRequestIds.some((value) => entryRequestIds.includes(value));
   let targetMatch = false;
-  if (typeof origin.recordId === 'string' && origin.recordId.length > 0 && entry.recordId === origin.recordId) targetMatch = true;
+  if (typeof origin.recordId === 'string' && origin.recordId.length > 0
+    && entry.recordId === origin.recordId && entry.targetType !== 'detail') targetMatch = true;
   if (typeof origin.detailId === 'string' && origin.detailId.length > 0 && entry.detailId === origin.detailId) targetMatch = true;
+  if (entry.scope === 'domain' || entry.scope === 'thread') {
+    if (entry.scope === 'domain' && origin.domain !== entry.domain) return false;
+    if (entry.scope === 'thread') {
+      if (entry.domain && origin.domain && origin.domain !== entry.domain) return false;
+      if (entry.threadId && origin.threadId !== entry.threadId) return false;
+    }
+    const deletedAt = entry.deletedAt ?? entry.requestedAt ?? null;
+    if (deletedAt !== null && isSafeTime(origin.createdAt) && origin.createdAt <= deletedAt) {
+      if (typeof origin.requestId === 'string' && origin.requestId.length > 0
+        && !(entry.requestIds ?? []).includes(origin.requestId) && origin.createdAt === undefined) {
+        return false;
+      }
+      return true;
+    }
+  }
   if (!targetMatch && !clientMatch && !requestMatch && originClient && originRequestIds.length > 0) {
     // New explicit rewrite (fresh clientItemId + fresh requestId) is exempt from
     // batch/source/contentHash-only matches even when older identifiers overlap.
@@ -225,22 +287,6 @@ function matchesEntry(entry, origin) {
     return true;
   }
   // contentHash alone is never a primary match.
-  if (entry.scope === 'domain' || entry.scope === 'thread') {
-    if (entry.scope === 'domain' && origin.domain !== entry.domain) return false;
-    if (entry.scope === 'thread') {
-      if (entry.domain && origin.domain && origin.domain !== entry.domain) return false;
-      if (entry.threadId && origin.threadId && origin.threadId !== entry.threadId) return false;
-    }
-    const deletedAt = entry.deletedAt ?? entry.requestedAt ?? null;
-    if (deletedAt !== null && isSafeTime(origin.createdAt) && origin.createdAt <= deletedAt) {
-      // Never resurrect explicitly new request/source tokens unless listed.
-      if (typeof origin.requestId === 'string' && origin.requestId.length > 0
-        && !(entry.requestIds ?? []).includes(origin.requestId) && origin.createdAt === undefined) {
-        return false;
-      }
-      return true;
-    }
-  }
   return false;
 }
 
@@ -253,6 +299,9 @@ export class DeletionLedger {
     this.retentionMs = Number.isSafeInteger(options.retentionMs) && options.retentionMs > 0
       ? options.retentionMs
       : DELETION_LEDGER_RETENTION_MS;
+    this.rotateBytes = Number.isSafeInteger(options.rotateBytes) && options.rotateBytes > 0
+      ? options.rotateBytes
+      : LEDGER_ROTATE_BYTES;
     this.ledger = new DurableJsonlLedger({
       filePath: this.filePath,
       now: this.now,
@@ -263,19 +312,26 @@ export class DeletionLedger {
     this.initPromise = null;
     this.lastPurgeAt = null;
     this.purgedTotal = 0;
+    this.forcedUnavailableReason = null;
+  }
+
+  markUnavailable(reason = 'ledger_unavailable') {
+    this.forcedUnavailableReason = typeof reason === 'string' && reason.length > 0 ? reason : 'ledger_unavailable';
   }
 
   get available() {
-    return this.initialized && this.ledger.available;
+    return this.initialized && this.ledger.available && this.forcedUnavailableReason === null;
   }
 
   get unavailableReason() {
+    if (this.forcedUnavailableReason !== null) return this.forcedUnavailableReason;
     return this.initialized ? this.ledger.unavailableReason : 'ledger_uninitialized';
   }
 
   status() {
     return {
       ...this.ledger.status(),
+      ...(this.forcedUnavailableReason !== null ? { state: 'unavailable', unavailableReason: this.forcedUnavailableReason } : {}),
       initialized: this.initialized,
       lastPurgeAt: this.lastPurgeAt,
       purgedTotal: this.purgedTotal,
@@ -315,14 +371,30 @@ export class DeletionLedger {
         }
       }
       this.initialized = true;
-      return { ok: true, state: 'healthy', unavailableReason: null };
+      if (this.ledger.available && this.ledger.fileBytes > this.rotateBytes) {
+        try { await this.rotate(); } catch { /* keep healthy; compaction can retry later */ }
+      }
+      return this.available
+        ? { ok: true, state: 'healthy', unavailableReason: null }
+        : { ok: false, state: 'unavailable', unavailableReason: this.unavailableReason };
     })().finally(() => { this.initPromise = null; });
     return this.initPromise;
   }
 
+  async _appendWithRotation(fields) {
+    if (!this.available) {
+      throw new DeletionLedgerError(503, 'deletion_ledger_unavailable', 'DeletionLedger 不可用', undefined, true);
+    }
+    const appended = await this.ledger.append(fields);
+    if (this.ledger.fileBytes > this.rotateBytes) {
+      try { await this.rotate(); } catch { /* bounded retry on next append/init */ }
+    }
+    return appended;
+  }
+
   async _ensureReady() {
     if (!this.initialized) await this.init();
-    if (!this.ledger.available) {
+    if (!this.available || !this.ledger.available) {
       throw new DeletionLedgerError(503, 'deletion_ledger_unavailable', 'DeletionLedger 不可用', undefined, true);
     }
     if (!this.ledger.meta) await this.ledger.rewrite({ records: this.ledger.records, meta: this._meta() });
@@ -435,12 +507,12 @@ export class DeletionLedger {
         ? { requestIds: normalizeStringList(input.requestIds, 'requestIds') } : {}),
       origin: normalizeOrigin(input.origin),
       requestedAt: now,
-      ...(typeof input.deletedBy === 'string' ? { deletedBy: input.deletedBy.slice(0, 160) } : {}),
-      reason: typeof input.reason === 'string' ? input.reason.slice(0, 160) : 'delete',
+      reason: normalizeDeletionReason(input.reason, recordIds.length > 0 ? 'record_deleted' : 'detail_deleted'),
+      deletedBy: typeof input.deletedBy === 'string' ? input.deletedBy.slice(0, 160) : 'unknown',
+      ...(isObject(input.actor) ? { actor: { type: String(input.actor.type ?? 'system').slice(0, 32), ...(typeof input.actor.agentId === 'string' ? { agentId: input.actor.agentId.slice(0, 160) } : {}), ...(typeof input.actor.userId === 'string' ? { userId: input.actor.userId.slice(0, 160) } : {}) } } : {}),
       deletionEpoch: this._epochOf(domain) + 1,
     };
-    const appended = await this.ledger.append(record);
-    return appended;
+    return this._appendWithRotation(record);
   }
 
   async appendCommitted(input = {}) {
@@ -497,11 +569,11 @@ export class DeletionLedger {
         origin: normalizeOrigin(raw.origin ?? input.origin),
         deletedAt,
         deletedBy: typeof raw.deletedBy === 'string' ? raw.deletedBy.slice(0, 160) : (typeof input.deletedBy === 'string' ? input.deletedBy.slice(0, 160) : 'unknown'),
-        reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 160) : (typeof input.reason === 'string' ? input.reason.slice(0, 160) : 'delete'),
+        reason: normalizeDeletionReason(raw.reason ?? input.reason, 'delete'),
         expiresAt: isSafeTime(raw.expiresAt) ? raw.expiresAt : deletedAt + this.retentionMs,
         deletionEpoch: Number.isSafeInteger(raw.deletionEpoch) ? raw.deletionEpoch : operationEpoch,
       };
-      const appended = await this.ledger.append(record);
+      const appended = await this._appendWithRotation(record);
       existingTombstones.add(tombstoneId);
       out.push(appended);
     }
@@ -519,9 +591,9 @@ export class DeletionLedger {
       event: 'aborted',
       operationId: input.operationId.slice(0, 160),
       abortedAt: isSafeTime(input.abortedAt) ? input.abortedAt : this.now(),
-      reason: typeof input.reason === 'string' ? input.reason.slice(0, 160) : 'aborted',
+      reason: normalizeAbortReason(input.reason),
     };
-    return this.ledger.append(record);
+    return this._appendWithRotation(record);
   }
 
   /**
@@ -541,8 +613,8 @@ export class DeletionLedger {
     if (!this.initialized) {
       return { blocked: true, unavailable: true, reason: 'ledger_uninitialized', entry: null };
     }
-    if (!this.ledger.available) {
-      return { blocked: true, unavailable: true, reason: 'ledger_unavailable', entry: null };
+    if (!this.available || !this.ledger.available) {
+      return { blocked: true, unavailable: true, reason: this.unavailableReason ?? 'ledger_unavailable', entry: null };
     }
     const normalized = isObject(origin) ? origin : {};
     const committed = this._committed();
@@ -576,6 +648,23 @@ export class DeletionLedger {
   async query(filters = {}, options = {}) {
     if (!this.initialized) await this.init();
     const now = isSafeTime(options.now) ? options.now : this.now();
+    if (!this.available || !this.ledger.available) {
+      return {
+        status: 'unavailable',
+        ledgerState: 'unavailable',
+        matches: [],
+        committed: [],
+        pendingIntents: [],
+        contentHashCandidates: [],
+        blocked: true,
+        total: 0,
+        limit: 50,
+        offset: 0,
+        hasMore: false,
+        nextOffset: null,
+        reason: this.unavailableReason ?? 'ledger_unavailable',
+      };
+    }
     const normalized = {
       since: filters.since,
       threadId: typeof filters.threadId === 'string' ? filters.threadId : undefined,
@@ -591,20 +680,69 @@ export class DeletionLedger {
     if (normalized.since !== undefined && normalized.since !== null && !isSafeTime(normalized.since)) {
       throw new DeletionLedgerError(422, 'validation_failed', 'since 必须是安全整数', { field: 'since' }, false);
     }
-    if (!this.ledger.available) {
+    const rawLimit = filters.limit;
+    const rawOffset = filters.offset;
+    if (rawLimit !== undefined && rawLimit !== null && (!Number.isSafeInteger(rawLimit) || rawLimit <= 0)) {
+      throw new DeletionLedgerError(422, 'validation_failed', 'limit 必须是正整数', { field: 'limit' }, false);
+    }
+    if (rawOffset !== undefined && rawOffset !== null && (!Number.isSafeInteger(rawOffset) || rawOffset < 0)) {
+      throw new DeletionLedgerError(422, 'validation_failed', 'offset 必须是非负整数', { field: 'offset' }, false);
+    }
+    const limit = rawLimit === undefined || rawLimit === null ? 50 : Math.min(rawLimit, 200);
+    const offset = rawOffset === undefined || rawOffset === null ? 0 : rawOffset;
+    const onlyContentHash = Object.entries(normalized)
+      .filter(([key, value]) => key !== 'since' && value !== undefined)
+      .every(([key]) => key === 'contentHash')
+      && normalized.contentHash !== undefined;
+    if (onlyContentHash) {
+      const candidates = [];
+      for (const entry of this._committed()) {
+        if (normalized.since !== undefined && normalized.since !== null && entry.deletedAt < normalized.since) continue;
+        if (!tombstoneMatchesFilters(entry, normalized)) continue;
+        candidates.push({
+          tombstoneId: entry.tombstoneId,
+          operationId: entry.operationId,
+          state: 'committed',
+          scope: entry.scope,
+          targetType: entry.targetType ?? (entry.detailId ? 'detail' : 'record'),
+          recordId: entry.recordId ?? null,
+          detailId: entry.detailId ?? null,
+          domain: entry.domain,
+          threadId: entry.threadId ?? null,
+          sourceChunkIds: entry.sourceChunkIds ?? [],
+          contentHash: entry.contentHash ?? null,
+          clientItemId: entry.clientItemId ?? null,
+          batchIds: entry.batchIds ?? [],
+          requestIds: entry.requestIds ?? [],
+          origin: entry.origin,
+          deletedAt: entry.deletedAt,
+          deletedBy: entry.deletedBy,
+          reason: entry.reason,
+          expiresAt: entry.expiresAt ?? null,
+          deletionEpoch: entry.deletionEpoch ?? null,
+          seq: entry.seq,
+          contentHashOnly: true,
+        });
+      }
+      const total = candidates.length;
+      const page = candidates.slice(offset, offset + limit);
       return {
-        status: 'unavailable',
-        ledgerState: 'unavailable',
+        status: 'ok',
+        ledgerState: 'healthy',
         matches: [],
         committed: [],
         pendingIntents: [],
-        blocked: true,
-        reason: this.ledger.unavailableReason ?? 'ledger_unavailable',
+        contentHashCandidates: page,
+        contentHashOnly: true,
+        blocked: false,
+        total,
+        limit,
+        offset,
+        hasMore: offset + limit < total,
+        nextOffset: offset + limit < total ? offset + limit : null,
+        now,
       };
     }
-    const onlyContentHash = Object.entries(normalized)
-      .filter(([key, value]) => key !== 'since' && value !== undefined)
-      .every(([key]) => key === 'contentHash');
     const committed = [];
     for (const entry of this._committed()) {
       if (normalized.since !== undefined && normalized.since !== null && entry.deletedAt < normalized.since) continue;
@@ -631,7 +769,6 @@ export class DeletionLedger {
         expiresAt: entry.expiresAt ?? null,
         deletionEpoch: entry.deletionEpoch ?? null,
         seq: entry.seq,
-        ...(onlyContentHash ? { contentHashOnly: true } : {}),
       });
     }
     const pendingIntents = [];
@@ -664,18 +801,26 @@ export class DeletionLedger {
         seq: intent.seq,
       });
     }
-    const matches = [
+    const allMatches = [
       ...committed,
       ...pendingIntents,
     ].sort((a, b) => ((b.deletedAt ?? b.requestedAt) ?? 0) - ((a.deletedAt ?? a.requestedAt) ?? 0) || b.seq - a.seq);
+    const total = allMatches.length;
+    const matches = allMatches.slice(offset, offset + limit);
     return {
       status: 'ok',
       ledgerState: 'healthy',
       matches,
-      committed,
-      pendingIntents,
-      blocked: pendingIntents.length > 0,
-      contentHashOnly: onlyContentHash && Object.keys(normalized).some((key) => key === 'contentHash' && normalized[key] !== undefined),
+      committed: matches.filter((entry) => entry.state === 'committed'),
+      pendingIntents: matches.filter((entry) => entry.state === 'pending_intent'),
+      contentHashCandidates: [],
+      contentHashOnly: false,
+      blocked: allMatches.some((entry) => entry.state === 'pending_intent'),
+      total,
+      limit,
+      offset,
+      hasMore: offset + limit < total,
+      nextOffset: offset + limit < total ? offset + limit : null,
       now,
     };
   }
@@ -716,10 +861,40 @@ export class DeletionLedger {
       const namespace = typeof node.namespace === 'string' && node.namespace.length > 0 ? node.namespace : 'default';
       const content = isObject(node.content) ? node.content : {};
       const metadata = isObject(node.metadata) ? node.metadata : {};
+      const provenance = isObject(metadata.provenance) ? metadata.provenance : {};
+      const identity = isObject(metadata.idempotency) ? metadata.idempotency : {};
+      const internalObject = isObject(metadata.internalObject) ? metadata.internalObject : null;
       const contentHash = typeof metadata.contentHash === 'string'
         ? metadata.contentHash
-        : (typeof content.contentHash === 'string' ? content.contentHash : undefined);
-      const threadId = typeof content.threadId === 'string' ? content.threadId : undefined;
+        : (typeof internalObject?.contentHash === 'string'
+          ? internalObject.contentHash
+          : (typeof content.contentHash === 'string' ? content.contentHash : undefined));
+      const threadId = typeof content.threadId === 'string'
+        ? content.threadId
+        : (typeof provenance.threadId === 'string' ? provenance.threadId : undefined);
+      const clientItemId = typeof metadata.clientItemId === 'string'
+        ? metadata.clientItemId
+        : (typeof identity.clientItemId === 'string' ? identity.clientItemId : undefined);
+      const batchIds = [];
+      if (isObject(provenance.extraction) && typeof provenance.extraction.batchId === 'string' && provenance.extraction.batchId.length > 0) {
+        batchIds.push(provenance.extraction.batchId);
+      }
+      if (typeof metadata.batchId === 'string' && metadata.batchId.length > 0) batchIds.push(metadata.batchId);
+      const requestIds = [];
+      if (typeof identity.requestId === 'string' && identity.requestId.length > 0) requestIds.push(identity.requestId);
+      const sourceChunkIds = [];
+      if (Array.isArray(provenance.sourceChunkIds)) {
+        for (const value of provenance.sourceChunkIds) {
+          if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
+        }
+      }
+      if (Array.isArray(provenance.evidence)) {
+        for (const entry of provenance.evidence) {
+          if (isObject(entry) && typeof entry.sourceChunkId === 'string' && entry.sourceChunkId.length > 0) {
+            sourceChunkIds.push(entry.sourceChunkId);
+          }
+        }
+      }
       const tombstone = {
         tombstoneId: `del_graph_${ledgerSha256Hex(node.id).slice(0, 24)}`,
         targetType,
@@ -728,6 +903,10 @@ export class DeletionLedger {
         domain: namespace,
         ...(threadId ? { threadId } : {}),
         ...(contentHash ? { contentHash } : {}),
+        ...(clientItemId ? { clientItemId } : {}),
+        ...(batchIds.length > 0 ? { batchIds: [...new Set(batchIds)] } : {}),
+        ...(requestIds.length > 0 ? { requestIds: [...new Set(requestIds)] } : {}),
+        ...(sourceChunkIds.length > 0 ? { sourceChunkIds: [...new Set(sourceChunkIds)].slice(0, 128) } : {}),
         origin: { source: 'local', actorId: 'graph_rebuild' },
         deletedAt: node.deletedAt,
         deletedBy: typeof node.deletedBy === 'string' ? node.deletedBy : 'unknown',
@@ -801,7 +980,11 @@ export class DeletionLedger {
       lastPurgeAt: now,
       purgedTotal: (this.ledger.meta?.purgedTotal ?? 0) + purged,
     };
-    await this.ledger.rewrite({ records: kept, meta: nextMeta });
+    // Renumber retained events to keep the strict +1 seq invariant after purge.
+    const renumbered = kept
+      .map((record, index) => ({ ...record, seq: index + 1 }))
+      .map((record) => ({ ...record }));
+    await this.ledger.rewrite({ records: renumbered, meta: nextMeta });
     this.lastPurgeAt = now;
     this.purgedTotal = nextMeta.purgedTotal;
     return { purged, retained: this.ledger.records.length, blockedReason: null, lastPurgeAt: now };

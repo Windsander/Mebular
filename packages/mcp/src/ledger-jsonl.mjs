@@ -91,6 +91,7 @@ export class DurableJsonlLedger {
     this.rotateBytes = Number.isSafeInteger(options.rotateBytes) && options.rotateBytes > 0
       ? options.rotateBytes
       : LEDGER_ROTATE_BYTES;
+    this.allowSeqGaps = options.allowSeqGaps === true;
     this.records = [];
     this.meta = null;
     this.unavailableReason = null;
@@ -199,7 +200,8 @@ export class DurableJsonlLedger {
       if (record.recordType === 'meta') {
         return { meta: null, records: [], unavailableReason: 'ledger_invalid_meta', tornTail: null };
       }
-      if (record.seq <= previousSeq) {
+      const expectedSeq = previousSeq + 1;
+      if (record.seq <= previousSeq || (!this.allowSeqGaps && record.seq !== expectedSeq)) {
         return { meta: null, records: [], unavailableReason: 'ledger_chain_mismatch', tornTail: null };
       }
       if (record.prevHash !== previousHash) {

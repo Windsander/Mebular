@@ -47,6 +47,20 @@ function nextId(prefix) {
   return `${prefix}_${seq}_${Date.now().toString(36)}`;
 }
 
+async function waitForCondition(predicate, { timeoutMs = 10000, intervalMs = 10 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    try {
+      if (await predicate()) return;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw lastError ?? new Error('waitForCondition timeout');
+}
+
 function jsonResponse(data, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -264,7 +278,9 @@ describe('B1 PR-3b plugin → real sidecar → real capability', () => {
       await controller.start();
       expect(controller.getStatus().selectedSource).toBe('host_b1');
       await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_e2e' } });
-      await controller.whenIdle();
+      await waitForCondition(() => generateCalls.length >= 1
+        && fetchImpl.callsFor('/ingest').length >= 1
+        && controller.spool.listEntries().length === 0);
       expect(generateCalls).toHaveLength(1);
       const ingest = fetchImpl.callsFor('/ingest');
       expect(ingest).toHaveLength(1);
@@ -304,6 +320,7 @@ describe('B1 PR-3b plugin → real sidecar → real capability', () => {
     await first.start();
     expect(first.getStatus().selectedSource).toBe('awaiting_b1_sidecar');
     await first.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_resume' } });
+    await waitForCondition(() => first.spool.listEntries().length >= 1);
     await first.whenIdle();
     expect(oldFetch.callsFor('/ingest')).toHaveLength(0);
     const entries = first.spool.listEntries();
@@ -311,6 +328,28 @@ describe('B1 PR-3b plugin → real sidecar → real capability', () => {
     expect(entries[0].state).toBe('awaiting_b1_sidecar');
     const batchId = entries[0].batchId;
     await first.dispose();
+
+    // Double restart while the sidecar still lacks B1: entry remains parked, zero ingest.
+    const stillOldFetch = makePluginFetch(false);
+    const { ctx: stillOldCtx } = makeCtx(candidateFromPrompt);
+    stillOldCtx.__messages = [{ id: 'u2', role: 'user', content: [{ type: 'text', text: 'I use VS Code' }] }];
+    const middle = createController({
+      ctx: stillOldCtx,
+      fetchImpl: stillOldFetch,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: sidecarServer.url, token: 'host-token' },
+      b1ReleaseGate: true,
+      runtimeUnicodeVersion: '15.1.0',
+    });
+    await middle.start();
+    await middle.whenIdle();
+    expect(middle.getStatus().selectedSource).toBe('awaiting_b1_sidecar');
+    expect(stillOldFetch.callsFor('/ingest')).toHaveLength(0);
+    expect(middle.spool.listEntries()).toHaveLength(1);
+    expect(middle.spool.listEntries()[0].state).toBe('awaiting_b1_sidecar');
+    expect(middle.spool.listEntries()[0].batchId).toBe(batchId);
+    await middle.dispose();
 
     const newFetch = makePluginFetch(true);
     const { ctx: newCtx, generateCalls } = makeCtx(candidateFromPrompt);
@@ -326,6 +365,9 @@ describe('B1 PR-3b plugin → real sidecar → real capability', () => {
     });
     try {
       await second.start();
+      await waitForCondition(() => generateCalls.length >= 1
+        && newFetch.callsFor('/ingest').length >= 1
+        && second.spool.listEntries().length === 0);
       await second.whenIdle();
       expect(second.getStatus().selectedSource).toBe('host_b1');
       expect(generateCalls).toHaveLength(1);

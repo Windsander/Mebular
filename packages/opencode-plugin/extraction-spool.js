@@ -61,23 +61,23 @@ export const B1_SPOOL_STATES = Object.freeze([
 ]);
 
 export const B1_SPOOL_TRANSITIONS = Object.freeze({
-  buffered: Object.freeze(['generating', 'awaiting_b1_sidecar', 'fallback_metadata', 'retry_wait', 'dead_letter']),
-  generating: Object.freeze(['generated', 'ingesting_fallback', 'retry_wait', 'awaiting_b1_sidecar', 'dead_letter']),
-  generated: Object.freeze(['candidates_stored', 'ingesting_fallback', 'awaiting_b1_sidecar', 'dead_letter']),
-  candidates_stored: Object.freeze(['ingesting_host', 'ingesting_fallback', 'awaiting_b1_sidecar', 'dead_letter']),
+  buffered: Object.freeze(['generating', 'awaiting_b1_sidecar', 'fallback_metadata', 'retry_wait', 'reconcile_wait', 'dead_letter']),
+  generating: Object.freeze(['generated', 'ingesting_fallback', 'retry_wait', 'awaiting_b1_sidecar', 'reconcile_wait', 'dead_letter']),
+  generated: Object.freeze(['candidates_stored', 'ingesting_fallback', 'awaiting_b1_sidecar', 'reconcile_wait', 'dead_letter']),
+  candidates_stored: Object.freeze(['ingesting_host', 'ingesting_fallback', 'awaiting_b1_sidecar', 'reconcile_wait', 'dead_letter']),
   ingesting_host: Object.freeze(['sent', 'host_terminal', 'pending_extraction', 'queued', 'prewrite_rejected', 'terminal_failed', 'unknown', 'reconcile_wait', 'dead_letter']),
   sent: Object.freeze(['host_terminal', 'pending_extraction', 'queued', 'terminal_failed', 'unknown', 'reconcile_wait']),
   unknown: Object.freeze(['reconcile_wait', 'dead_letter']),
   queued: Object.freeze(['ack', 'dead_letter']),
   host_terminal: Object.freeze(['ack', 'dead_letter']),
   ingesting_fallback: Object.freeze(['ack', 'pending_extraction', 'queued', 'unknown', 'retry_wait', 'dead_letter', 'awaiting_b1_sidecar']),
-  prewrite_rejected: Object.freeze(['ingesting_fallback', 'awaiting_b1_sidecar', 'dead_letter']),
+  prewrite_rejected: Object.freeze(['ingesting_fallback', 'awaiting_b1_sidecar', 'reconcile_wait', 'dead_letter']),
   terminal_failed: Object.freeze(['ack', 'dead_letter']),
   reconcile_wait: Object.freeze(['sent', 'ingesting_host', 'queued', 'host_terminal', 'pending_extraction', 'ack', 'awaiting_b1_sidecar', 'dead_letter']),
   pending_extraction: Object.freeze(['ack', 'dead_letter', 'reconcile_wait']),
-  awaiting_b1_sidecar: Object.freeze(['buffered', 'generated', 'candidates_stored', 'retry_wait', 'ingesting_fallback', 'dead_letter']),
+  awaiting_b1_sidecar: Object.freeze(['buffered', 'generated', 'candidates_stored', 'retry_wait', 'ingesting_fallback', 'prewrite_rejected', 'fallback_metadata', 'reconcile_wait', 'dead_letter']),
   fallback_metadata: Object.freeze(['reconcile_wait', 'ingesting_fallback', 'pending_extraction', 'ack', 'dead_letter', 'awaiting_b1_sidecar']),
-  retry_wait: Object.freeze(['generating', 'ingesting_host', 'ingesting_fallback', 'awaiting_b1_sidecar', 'dead_letter']),
+  retry_wait: Object.freeze(['generating', 'ingesting_host', 'ingesting_fallback', 'awaiting_b1_sidecar', 'reconcile_wait', 'dead_letter']),
   ack: Object.freeze([]),
   dead_letter: Object.freeze([]),
 });
@@ -533,11 +533,15 @@ export function applyCapabilityLoss(entry, options = {}) {
   if (state === 'prewrite_rejected' || state === 'retry_wait' || state === 'buffered'
     || state === 'generated' || state === 'candidates_stored' || state === 'fallback_metadata'
     || state === 'reconcile_wait' || state === 'ingesting_fallback') {
+    const explicitResume = state === 'prewrite_rejected' || state === 'fallback_metadata' || state === 'ingesting_fallback'
+      ? state
+      : (state === 'reconcile_wait' && entry.fallbackMode === true ? 'fallback_metadata' : null);
     const next = {
       ...entry,
       schema: B1_SPOOL_SCHEMA,
       state: 'awaiting_b1_sidecar',
       awaitingSince: Number.isFinite(entry.awaitingSince) ? entry.awaitingSince : now,
+      ...(explicitResume ? { resumeState: explicitResume } : {}),
       updatedAt: now,
     };
     return {
@@ -561,7 +565,10 @@ export function resumeFromAwaiting(entry, options = {}) {
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   let target = options.target ?? null;
   if (!target) {
-    if (typeof entry.candidatesEncoding === 'string' && entry.candidatesEncoding.length > 0 && entry.candidatesHash) {
+    if (entry.resumeState === 'prewrite_rejected' || entry.resumeState === 'fallback_metadata'
+      || entry.resumeState === 'ingesting_fallback') {
+      target = entry.resumeState;
+    } else if (typeof entry.candidatesEncoding === 'string' && entry.candidatesEncoding.length > 0 && entry.candidatesHash) {
       target = 'candidates_stored';
     } else if (Array.isArray(entry.chunks) && entry.chunks.length > 0) {
       target = entry.resumeState === 'retry_wait' || entry.deferred === true ? 'retry_wait' : 'buffered';
@@ -574,10 +581,35 @@ export function resumeFromAwaiting(entry, options = {}) {
   if (!B1_SPOOL_TRANSITIONS.awaiting_b1_sidecar.includes(target)) {
     return { ok: false, reason: 'awaiting_resume_target_invalid' };
   }
+  const base = { ...entry };
+  delete base.logicalCancelRequested;
+  delete base.logicalCancelAt;
+  delete base.lateGuardRequired;
+  delete base.resumeState;
+  if (target === 'fallback_metadata') {
+    const metadataOnly = {};
+    for (const key of B1_FALLBACK_METADATA_FIELDS) {
+      if (base[key] !== undefined) metadataOnly[key] = base[key];
+    }
+    return {
+      ok: true,
+      entry: {
+        ...metadataOnly,
+        schema: B1_SPOOL_SCHEMA,
+        batchId: entry.batchId,
+        requestIdH: entry.requestIdH,
+        requestIdFb: entry.requestIdFb,
+        state: 'fallback_metadata',
+        omissionReason: entry.omissionReason ?? 'capacity',
+        fallbackReason: entry.fallbackReason ?? 'metadata_only_fallback',
+        updatedAt: now,
+      },
+    };
+  }
   return {
     ok: true,
     entry: {
-      ...entry,
+      ...base,
       schema: B1_SPOOL_SCHEMA,
       state: target,
       resumeState: target,
@@ -1232,7 +1264,13 @@ export class ExtractionSpool {
       return { ok: false, reason: 'spool_dir_unavailable' };
     }
     const entryBytes = spoolByteLength(entry);
-    if (entryBytes > B1_SPOOL_ENTRY_MAX_BYTES) {
+    const metadataLikeEntry = common.state === 'fallback_metadata'
+      || (common.state === 'reconcile_wait'
+        && entry.fallbackMode === true
+        && !(Array.isArray(entry.chunks) && entry.chunks.length > 0)
+        && !entry.candidatesJson
+        && !entry.candidatesBase64);
+    if (entryBytes > (metadataLikeEntry ? B1_SPOOL_METADATA_ENTRY_MAX_BYTES : B1_SPOOL_ENTRY_MAX_BYTES)) {
       return {
         ok: false,
         reason: 'entry_oversize',
@@ -1280,15 +1318,21 @@ export class ExtractionSpool {
     for (const item of entries) {
       if (item.batchId === entry.batchId) continue;
       const state = normalizeSpoolState(item.entry.state);
+      const otherMetadataLike = state === 'fallback_metadata'
+        || (state === 'reconcile_wait'
+          && item.entry.fallbackMode === true
+          && !(Array.isArray(item.entry.chunks) && item.entry.chunks.length > 0)
+          && !item.entry.candidatesJson
+          && !item.entry.candidatesBase64);
       totalEntries += 1;
       totalBytes += item.bytes;
-      if (state !== 'fallback_metadata') {
+      if (!otherMetadataLike) {
         dataEntries += 1;
         dataBytes += item.bytes;
       }
     }
-    if (dataEntries + 1 > B1_SPOOL_DATA_MAX_ENTRIES
-      || dataBytes + entryBytes > B1_SPOOL_DATA_MAX_BYTES
+    if ((!metadataLikeEntry && (dataEntries + 1 > B1_SPOOL_DATA_MAX_ENTRIES
+        || dataBytes + entryBytes > B1_SPOOL_DATA_MAX_BYTES))
       || totalEntries + 1 > B1_SPOOL_MAX_ENTRIES
       || totalBytes + entryBytes > B1_SPOOL_MAX_BYTES) {
       return {

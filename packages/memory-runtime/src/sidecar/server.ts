@@ -1890,7 +1890,7 @@ export class SidecarServer {
         }
         if (batchId.length === 0 || batchId.includes('/')) {
           req.resume();
-          this.sendError(res, 404, requestId, 'not_found', '未知抽取批次');
+          this.sendError(res, 400, requestId, 'invalid_request', 'batchId 非法');
           return;
         }
         const sinceRaw = url.searchParams.get('since');

@@ -104,24 +104,38 @@ export interface ApplyRemoteEventOptions {
   } | null;
 }
 
-async function recordRemoteDeletion(
+type RemoteDeletionLedger = NonNullable<ApplyRemoteEventOptions['deletionLedger']>;
+
+async function resolveRemoteDeletionLedger(
   storage: StorageAdapter,
-  event: Event,
   options: ApplyRemoteEventOptions,
-): Promise<void> {
+): Promise<RemoteDeletionLedger | null> {
   const ledger = options.deletionLedger
     ?? (storage as unknown as { deletionLedger?: ApplyRemoteEventOptions['deletionLedger'] }).deletionLedger
     ?? null;
-  if (!ledger) return;
+  if (!ledger) return null;
   if (ledger.initialized === false && typeof ledger.init === 'function') await ledger.init();
   if (ledger.available === false) {
     const error = new Error('deletion ledger unavailable') as Error & { code?: string };
     error.code = 'deletion_ledger_unavailable';
     throw error;
   }
+  return ledger;
+}
+
+async function recordRemoteDeletion(
+  storage: StorageAdapter,
+  event: Event,
+  options: ApplyRemoteEventOptions,
+  resolvedLedger?: RemoteDeletionLedger | null,
+): Promise<void> {
+  const ledger = resolvedLedger !== undefined
+    ? resolvedLedger
+    : await resolveRemoteDeletionLedger(storage, options);
+  if (!ledger) return;
   const nodeId = typeof event.data.nodeId === 'string' ? event.data.nodeId : null;
   if (!nodeId) return;
-  const deletionTime = typeof event.data.deletionTime === 'number' ? event.data.deletionTime : Date.now();
+  const eventDeletionTime = typeof event.data.deletionTime === 'number' ? event.data.deletionTime : Date.now();
   let node: Node | null = null;
   try {
     node = await storage.getNode(nodeId);
@@ -134,20 +148,47 @@ async function recordRemoteDeletion(
   const provenance = (metadata.provenance && typeof metadata.provenance === 'object' && !Array.isArray(metadata.provenance))
     ? metadata.provenance as Record<string, unknown>
     : {};
+  const identity = (metadata.idempotency && typeof metadata.idempotency === 'object' && !Array.isArray(metadata.idempotency))
+    ? metadata.idempotency as Record<string, unknown>
+    : {};
+  const internalObject = (metadata.internalObject && typeof metadata.internalObject === 'object' && !Array.isArray(metadata.internalObject))
+    ? metadata.internalObject as Record<string, unknown>
+    : {};
   const content = (node?.content && typeof node.content === 'object' && !Array.isArray(node.content))
     ? node.content as Record<string, unknown>
     : {};
   const targetType = node?.type === 'detail_record' ? 'detail' : 'record';
   const domain = normalizeNamespace(node?.namespace ?? event.namespace ?? 'default');
-  const threadId = typeof content.threadId === 'string' ? content.threadId : undefined;
-  const contentHash = typeof metadata.contentHash === 'string' ? metadata.contentHash : undefined;
-  const clientItemId = typeof metadata.clientItemId === 'string' ? metadata.clientItemId : undefined;
+  const threadId = typeof content.threadId === 'string'
+    ? content.threadId
+    : (typeof internalObject.threadId === 'string'
+      ? internalObject.threadId
+      : (typeof provenance.threadId === 'string' ? provenance.threadId : undefined));
+  const contentHash = typeof metadata.contentHash === 'string'
+    ? metadata.contentHash
+    : (typeof internalObject.contentHash === 'string'
+      ? internalObject.contentHash
+      : (typeof content.contentHash === 'string' ? content.contentHash : undefined));
+  const clientItemId = typeof metadata.clientItemId === 'string'
+    ? metadata.clientItemId
+    : (typeof identity.clientItemId === 'string' ? identity.clientItemId : undefined);
   const batchIds: string[] = [];
   if (provenance.extraction && typeof provenance.extraction === 'object' && !Array.isArray(provenance.extraction)) {
     const batchId = (provenance.extraction as Record<string, unknown>).batchId;
     if (typeof batchId === 'string' && batchId.length > 0) batchIds.push(batchId);
   }
+  if (typeof provenance.batchId === 'string' && provenance.batchId.length > 0) batchIds.push(provenance.batchId);
+  if (typeof metadata.batchId === 'string' && metadata.batchId.length > 0) batchIds.push(metadata.batchId);
+  if (typeof identity.batchId === 'string' && identity.batchId.length > 0) batchIds.push(identity.batchId);
+  const requestIds: string[] = [];
+  if (typeof identity.requestId === 'string' && identity.requestId.length > 0) requestIds.push(identity.requestId);
+  if (typeof metadata.requestId === 'string' && metadata.requestId.length > 0) requestIds.push(metadata.requestId);
   const sourceChunkIds: string[] = [];
+  if (Array.isArray(provenance.sourceChunkIds)) {
+    for (const value of provenance.sourceChunkIds) {
+      if (typeof value === 'string' && value.length > 0) sourceChunkIds.push(value);
+    }
+  }
   if (Array.isArray(provenance.evidence)) {
     for (const entry of provenance.evidence) {
       if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
@@ -156,6 +197,7 @@ async function recordRemoteDeletion(
       }
     }
   }
+  const deletedAt = node && typeof node.deletedAt === 'number' ? node.deletedAt : eventDeletionTime;
   await ledger.appendCommitted({
     operationId: `delop_sync_${event.id}`,
     tombstones: [{
@@ -167,13 +209,14 @@ async function recordRemoteDeletion(
       ...(threadId ? { threadId } : {}),
       ...(contentHash ? { contentHash } : {}),
       ...(clientItemId ? { clientItemId } : {}),
-      ...(batchIds.length > 0 ? { batchIds } : {}),
-      ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
+      ...(batchIds.length > 0 ? { batchIds: [...new Set(batchIds)] } : {}),
+      ...(requestIds.length > 0 ? { requestIds: [...new Set(requestIds)] } : {}),
+      ...(sourceChunkIds.length > 0 ? { sourceChunkIds: [...new Set(sourceChunkIds)] } : {}),
       origin: {
         source: 'sync',
         ...(options.trustedPeerDeviceId ? { deviceId: options.trustedPeerDeviceId } : {}),
       },
-      deletedAt: deletionTime,
+      deletedAt,
       deletedBy: 'sync',
       reason: 'remote_delete',
     }],
@@ -299,17 +342,22 @@ async function applyNodeDeleted(
   permit: WritePermit,
   options: ApplyRemoteEventOptions = {},
 ): Promise<ApplyResult> {
+  const ledger = await resolveRemoteDeletionLedger(storage, options);
   const nodeId = event.data.nodeId as string;
   const deletionTime = event.data.deletionTime as number;
   const local = await storage.getNode(nodeId);
   if (!local) {
     await commitRemote(storage, event, permit, { puts: [makeNodeTombstone(nodeId, event, deletionTime)] });
-    await recordRemoteDeletion(storage, event, options);
+    await recordRemoteDeletion(storage, event, options, ledger);
     return { status: 'applied' };
   }
   const cmp = compareClocks(event.vectorClock, local.vectorClock ?? {});
   if (cmp === 'less' || cmp === 'equal') {
     await commitRemote(storage, event, permit, {});
+    const current = await storage.getNode(nodeId);
+    if (current && typeof current.deletedAt === 'number') {
+      await recordRemoteDeletion(storage, event, options, ledger);
+    }
     return { status: cmp === 'equal' ? 'duplicate' : 'stale' };
   }
   const tombstone = markNodeDeleted(local, deletionTime, event.vectorClock);
@@ -324,7 +372,7 @@ async function applyNodeDeleted(
       }
     : undefined;
   await commitRemote(storage, event, permit, { puts: [tombstone] });
-  await recordRemoteDeletion(storage, event, options);
+  await recordRemoteDeletion(storage, event, options, ledger);
   return { status: 'applied', conflict };
 }
 

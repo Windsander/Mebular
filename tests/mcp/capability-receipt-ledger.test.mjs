@@ -27,11 +27,13 @@ import {
   CAPABILITY_RECEIPT_PIN_MAX_TTL_MS,
   CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS,
   CapabilityReceiptLedger,
+  ReceiptLedgerError,
 } from '../../packages/mcp/src/capability-receipt-ledger.mjs';
 import {
   canonicalJsonStrict,
   ledgerSha256Hex,
 } from '../../packages/mcp/src/ledger-jsonl.mjs';
+import { createCapabilityRefPredicate } from '../../packages/mcp/src/capability-ledgers.mjs';
 import { createMemoryCapabilityHandler } from '../../packages/mcp/src/memory-capability.mjs';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 
@@ -507,6 +509,178 @@ describe('capability receipt and pin HTTP routes', () => {
       payload: { action: 'bogus' },
     });
     expect(badAction.status).toBe(422);
+  });
+
+  it('capability write fails closed on seen failure (zero graph write) and reconciles seen→committed after committed failure', async () => {
+    const ledger = handler.getReceiptLedger();
+    const originalSeen = ledger.recordSeen.bind(ledger);
+    const originalCommitted = ledger.recordCommitted.bind(ledger);
+    try {
+      ledger.recordSeen = async () => {
+        throw new ReceiptLedgerError(503, 'receipt_ledger_unavailable', 'injected seen failure', undefined, true);
+      };
+      const beforeNodes = (await app.graph.listNodes()).length;
+      const seenFailed = await callCapability(handler, {
+        path: '/internal/memory/v1/write',
+        payload: {
+          requestId: 'req_seen_failure_injected',
+          actor: { type: 'agent', agentId: 'opencode' },
+          items: [{
+            clientItemId: 'ci_seen_failure_injected',
+            domain: 'agent:opencode',
+            kind: 'fact',
+            content: { subject: 'user', predicate: 'note', object: 'must not write without seen' },
+          }],
+        },
+        headers: { 'idempotency-key': 'req_seen_failure_injected', 'x-mebular-idempotency-scope': '2' },
+      });
+      expect(seenFailed.status).toBe(503);
+      expect(seenFailed.body.error.code).toBe('receipt_ledger_unavailable');
+      expect((await app.graph.listNodes()).length).toBe(beforeNodes);
+
+      ledger.recordSeen = originalSeen;
+      ledger.recordCommitted = async () => {
+        throw new ReceiptLedgerError(503, 'receipt_ledger_unavailable', 'injected committed failure', undefined, true);
+      };
+      const commitFailed = await callCapability(handler, {
+        path: '/internal/memory/v1/write',
+        payload: {
+          requestId: 'req_commit_failure_injected',
+          actor: { type: 'agent', agentId: 'opencode' },
+          items: [{
+            clientItemId: 'ci_commit_failure_injected',
+            domain: 'agent:opencode',
+            kind: 'fact',
+            content: { subject: 'user', predicate: 'note', object: 'written but committed receipt failed' },
+          }],
+        },
+        headers: { 'idempotency-key': 'req_commit_failure_injected', 'x-mebular-idempotency-scope': '2' },
+      });
+      expect(commitFailed.status).toBe(503);
+      const seenQuery = await callCapability(handler, {
+        path: '/internal/memory/v1/receipts/query',
+        payload: { requestIds: ['req_commit_failure_injected'] },
+      });
+      expect(seenQuery.body.data.status).toBe('seen');
+      expect(seenQuery.body.data.items[0].status).toBe('seen');
+
+      ledger.recordCommitted = originalCommitted;
+      const retry = await callCapability(handler, {
+        path: '/internal/memory/v1/write',
+        payload: {
+          requestId: 'req_commit_failure_injected',
+          actor: { type: 'agent', agentId: 'opencode' },
+          items: [{
+            clientItemId: 'ci_commit_failure_injected',
+            domain: 'agent:opencode',
+            kind: 'fact',
+            content: { subject: 'user', predicate: 'note', object: 'written but committed receipt failed' },
+          }],
+        },
+        headers: { 'idempotency-key': 'req_commit_failure_injected', 'x-mebular-idempotency-scope': '2' },
+      });
+      expect(retry.status).toBe(200);
+      expect(retry.body.data.replayed).toBe(true);
+      const committedQuery = await callCapability(handler, {
+        path: '/internal/memory/v1/receipts/query',
+        payload: { requestIds: ['req_commit_failure_injected'] },
+      });
+      expect(committedQuery.body.data.status).toBe('committed');
+    } finally {
+      ledger.recordSeen = originalSeen;
+      ledger.recordCommitted = originalCommitted;
+    }
+  });
+
+  it('real capability ref predicate protects compact/reclaim/query and fails closed; pin release requires holderId', async () => {
+    const dir = tempDir('b1-receipt-predicate-');
+    const predicate = createCapabilityRefPredicate(dir);
+    writeFileSync(join(dir, 'extraction-batch-ledger.jsonl'), `${JSON.stringify({
+      recordType: 'batch', ledgerVersion: 1, event: 'received', batchId: 'b_active_live', requestId: 'req_live_batch', mode: 'host', at: T0,
+    })}\n`);
+    mkdirSync(join(dir, 'outbox'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'outbox', 'ob_live.json'), JSON.stringify({
+      requestId: 'req_outbox', body: { items: [{ clientItemId: 'ci_outbox_live' }] },
+    }));
+    mkdirSync(join(dir, 'staging'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'staging', 'chunks.jsonl'), `${JSON.stringify({
+      cloudId: 'c', chunk: { batchId: 'b_staging_live', requestId: 'req_staging', sourceChunkId: `c_${'9'.repeat(40)}` },
+    })}\n`);
+    expect(predicate({ requestIds: ['req_live_batch'], clientItemIds: [], batchIds: [] })).toBe(true);
+    expect(predicate({ requestIds: [], clientItemIds: ['ci_outbox_live'], batchIds: [] })).toBe(true);
+    expect(predicate({ requestIds: [], clientItemIds: [], batchIds: ['b_staging_live'] })).toBe(true);
+    expect(predicate({ requestIds: ['req_unrelated'], clientItemIds: [], batchIds: [] })).toBe(false);
+    // contentHash-only/empty key query never invents a reference.
+    expect(predicate({ requestIds: [], clientItemIds: [], batchIds: [] })).toBe(false);
+
+    let clock = T0;
+    const ledger = new CapabilityReceiptLedger({
+      dataDir: dir,
+      now: () => clock,
+      capabilityRefPredicate: predicate,
+    });
+    await ledger.init();
+    await ledger.recordSeen({ requestId: 'req_live_batch', clientItemIds: ['ci_old'], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('b'), capabilityMode: 'legacy', now: T0 });
+    await ledger.recordCommitted({ requestId: 'req_live_batch', clientItemIds: ['ci_old'], batchIds: [], actor: 'user', route: 'write', bodyHash: sha('b'), capabilityMode: 'legacy', resultDigest: sha('r'), now: T0 });
+    clock = T0 + CAPABILITY_RECEIPT_LEDGER_RETENTION_MS + 1000;
+    // Query with external pending ref returns unknown, never none.
+    const referenced = await ledger.query({ requestIds: ['req_staging'], since: T0 });
+    expect(referenced.status).toBe('unknown');
+    expect(referenced.reason).toBe('capability_refs');
+    // Predicate true protects old receipt from compaction.
+    const protectedCompact = await ledger.compact({ now: clock });
+    expect(protectedCompact).toMatchObject({ compacted: false, removedReceipts: 0, blockedReason: 'capability_refs' });
+    // Expired pin zombie reclaim is blocked while capability refs exist.
+    await ledger.pin({ action: 'acquire', holderId: 'h_z', requestIds: ['req_live_batch'], leaseTtlMs: CAPABILITY_RECEIPT_PIN_DEFAULT_TTL_MS });
+    clock = T0 + CAPABILITY_RECEIPT_PIN_DEFAULT_TTL_MS + CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS + 2000;
+    const sweptBlocked = await ledger.pin({ action: 'reclaim' }, { now: clock });
+    expect(sweptBlocked.reclaimed).toHaveLength(0);
+
+    // Corrupt batch ledger/predicate uncertainty fails closed (no compact/reclaim/none).
+    writeFileSync(join(dir, 'extraction-batch-ledger.jsonl'), 'not-json\n');
+    expect(predicate({ requestIds: ['req_live_batch'], clientItemIds: [], batchIds: [] })).toBe(true);
+    const uncertain = await ledger.query({ requestIds: ['req_staging'], since: T0 });
+    expect(uncertain.status).toBe('unknown');
+    const uncertainCompact = await ledger.compact({ now: clock });
+    expect(uncertainCompact).toMatchObject({ compacted: false, removedReceipts: 0 });
+
+    // Pin release requires holderId and only holder can release.
+    const dir2 = tempDir('b1-receipt-pin-holder-');
+    const pinLedger = new CapabilityReceiptLedger({ dataDir: dir2, now: () => T0 });
+    await pinLedger.init();
+    const acquired = await pinLedger.pin({ action: 'acquire', holderId: 'h1', requestIds: ['req_pin'], leaseTtlMs: 60_000 });
+    await expect(pinLedger.pin({ action: 'release', pinId: acquired.pinId })).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(pinLedger.pin({ action: 'release', pinId: acquired.pinId, holderId: 'other' })).rejects.toMatchObject({ code: 'forbidden_scope' });
+    const released = await pinLedger.pin({ action: 'release', pinId: acquired.pinId, holderId: 'h1' });
+    expect(released.status).toBe('released');
+  });
+
+  it('handler default capabilityRefPredicate wiring turns unreferenced query into unknown instead of none', async () => {
+    const dataDir = join(home, 'memory-runtime');
+    const batchLedgerPath = join(dataDir, 'extraction-batch-ledger.jsonl');
+    const existed = existsSync(batchLedgerPath);
+    const previous = existed ? readFileSync(batchLedgerPath, 'utf8') : null;
+    try {
+      writeFileSync(batchLedgerPath, `${JSON.stringify({
+        recordType: 'batch',
+        ledgerVersion: 1,
+        event: 'received',
+        batchId: 'b_handler_pred',
+        requestId: 'req_handler_pred_live',
+        mode: 'host',
+        at: T0,
+      })}\n`, { mode: 0o600 });
+      const query = await callCapability(handler, {
+        path: '/internal/memory/v1/receipts/query',
+        payload: { requestIds: ['req_handler_pred_live'], since: T0 },
+      });
+      expect(query.status).toBe(200);
+      expect(query.body.data.status).toBe('unknown');
+      expect(query.body.data.reason).toBe('capability_refs');
+    } finally {
+      if (existed && previous !== null) writeFileSync(batchLedgerPath, previous);
+      else rmSync(batchLedgerPath, { force: true });
+    }
   });
 
   it('fails closed with 503 when the receipt ledger is corrupt before prepare (no write side effect)', async () => {

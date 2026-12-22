@@ -3672,7 +3672,7 @@ export function createMemoryCapabilityHandler({
         if (modeForHeader === 'graph-only') res.setHeader('x-mebular-idempotency', 'l1-only');
         else if (modeForHeader === 'l1-only') res.setHeader('x-mebular-idempotency', 'unavailable');
       }
-      const runInner = async (session) => {
+      const runInner = async (session, guardDeletion = null) => {
         const permit = session?.permit;
         // P1-1：所有写路径（含 keyless）在进入 execute 前都必须通过独立 durable barrier 健康检查；
         // barrier 打开失败时 capabilityBarrier 为 null，绝不能当作“无需阻断”而跳过。
@@ -3686,6 +3686,7 @@ export function createMemoryCapabilityHandler({
         }
         if (key === null) {
           // keyless 请求不持索引缓冲；但 barrier 健康检查不能跳过。
+          if (guardDeletion) await guardDeletion();
           const result = await execute({ permit, idempotency: null });
           pendingIndexBatches = [];
           pendingIndexEventCount = 0;
@@ -3946,6 +3947,7 @@ export function createMemoryCapabilityHandler({
           }
         }
         // 5) execute（图提交；仅 keyed 窗口内缓冲本地事件用于增量索引维护）
+        if (guardDeletion) await guardDeletion();
         activeKeyedWindows += 1;
         let result;
         try {
@@ -4519,6 +4521,7 @@ export function createMemoryCapabilityHandler({
         v: 2,
         scopeHash: ctx.idempotency.scopeHash,
         requestHash: ctx.idempotency.requestHash,
+        requestId: ctx.idempotency.key,
       } : null;
 
       const setOutcome = (batchIndex, outcome) => {
@@ -5405,6 +5408,7 @@ export function createMemoryCapabilityHandler({
       // 单请求单 commit：全部 eventSpecs+tombstones+opRecord 同一 commitInternalObject；
       // 超过 500 ops/1MiB 整体 413 DURABLE_BATCH_TOO_LARGE 零写，由调用方先分批删详情再删记录。
       const detailsDeleted = [];
+      const planNodes = new Map(classified.nodes);
       if (newlyDeletedSet.size > 0 && typeof storage.listNodes === 'function') {
         let allNodes = [];
         try {
@@ -5488,6 +5492,7 @@ export function createMemoryCapabilityHandler({
             updatedAt: at,
             metadata: updatedMetadata,
           });
+          planNodes.set(detail.id, detail);
           // P2：op result 集合不变量要求 detailsDeleted 与 targets 不相交；若调用方把详情 ID
           // 也放进 targets（会归类为 internal/forbidden），级联墓碑仍执行但不重复报告为 detailsDeleted。
           if (!targetIdSet.has(detail.id)) detailsDeleted.push(detail.id);
@@ -5497,8 +5502,13 @@ export function createMemoryCapabilityHandler({
       deleteData.result.forbiddenIds = [...classified.forbidden];
       deleteData.result.internalIds = [...classified.internal];
       if (detailsDeleted.length > 0) deleteData.result.detailsDeleted = [...detailsDeleted];
-      const deletionPlan = receiptRuntime.buildDeletionPlan({ payload, actor, nodes: classified.nodes, recordIds: newlyDeletedIds, detailIds: detailsDeleted, domain: primaryNamespace, requestId: keyValue });
-      const deletionIntent = deletionPlan ? await receiptRuntime.beginDeletionIntent(deletionPlan) : null;
+      try { receiptRuntime.precheckCommitLimits({ eventSpecs, puts: updatedPuts, tombstones, opRecord: { scopeHash, requestHash } }); } catch (error) { throw mapStorageDomainError(error); }
+      const existingDeleteOp = opIndex.lookup(scopeHash);
+      if (existingDeleteOp && existingDeleteOp.requestHash !== requestHash) {
+        throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', { key: keyValue, route: 'delete' });
+      }
+      const deletionPlan = receiptRuntime.buildDeletionPlan({ payload, actor, nodes: planNodes, recordIds: newlyDeletedIds, detailIds: detailsDeleted, domain: primaryNamespace, requestId: keyValue });
+      const deletionIntent = deletionPlan && !existingDeleteOp ? await receiptRuntime.beginDeletionIntent(deletionPlan) : null;
       let commitResult;
       try {
         commitResult = await storage.commitInternalObject({
@@ -5509,15 +5519,19 @@ export function createMemoryCapabilityHandler({
           expect: { marker: null },
         }, ctx?.permit);
       } catch (error) {
-        throw mapStorageDomainError(error);
+        const mapped = mapStorageDomainError(error);
+        if (deletionIntent) await receiptRuntime.settleDeletionAfterCommitError({ operationId: deletionIntent.operationId, plan: deletionPlan, deletedAt: at, deletedBy, reason: 'record_deleted', error });
+        throw mapped;
       }
       if (commitResult.status === 'conflict') {
+        if (deletionIntent) await receiptRuntime.abortDeletionIntent(deletionIntent.operationId, 'idempotency_conflict');
         throw new CapabilityError(409, 'idempotency_conflict', '同一幂等键对应了不同请求体', {
           key: keyValue,
           route: 'delete',
         });
       }
       if (commitResult.status === 'not_found') {
+        if (deletionIntent) await receiptRuntime.abortDeletionIntent(deletionIntent.operationId, 'idempotency_state_unknown');
         throw new CapabilityError(409, 'idempotency_state_unknown', 'delete 幂等状态未知', undefined, false);
       }
       if (deletionIntent) await receiptRuntime.completeDeletionIntent({ operationId: deletionIntent.operationId, plan: deletionPlan, deletedAt: at, deletedBy, reason: 'record_deleted' });
@@ -6809,7 +6823,7 @@ export function createMemoryCapabilityHandler({
           ...(attestedDetailRequest ? { trustedProvenanceAuthority: 'local-attested' } : {}),
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
-            kind: 'detail', at: now(),
+            requestId: ctx.idempotency.key, kind: 'detail', at: now(),
           } } : {}),
         });
       } catch (error) {
@@ -6974,9 +6988,17 @@ export function createMemoryCapabilityHandler({
         throw new CapabilityError(422, 'validation_failed', 'reason 非法', { field: 'reason', reason });
       }
       const currentService = service();
-      const detailDeletionDomain = typeof payload.domain === 'string' && payload.domain.length > 0 ? payload.domain : (actor.type === 'agent' ? `agent:${actor.agentId}` : 'default');
-      const detailDeletionPlan = receiptRuntime.getDeletionLedger?.() ? receiptRuntime.buildDeletionPlan({ payload, actor, nodes: new Map(), detailIds: ids, domain: detailDeletionDomain, requestId: ctx?.idempotency?.key ?? payload.requestId ?? null }) : null;
+      const authorizedDetailNodes = new Map();
+      for (const id of ids) {
+        const node = await app().graph.getNode(id);
+        if (node && node.type === 'detail_record' && !node.deletedAt && isObject(node.metadata) && node.metadata.internal === true && isObject(node.metadata.internalObject) && node.metadata.internalObject.kind === 'detail_record' && canGovernNode(actor, node)) authorizedDetailNodes.set(id, node);
+      }
+      const firstAuthorizedDetail = authorizedDetailNodes.values().next().value;
+      const detailDeletionDomain = typeof payload.domain === 'string' && payload.domain.length > 0 ? normalizeNamespace(payload.domain) : (firstAuthorizedDetail?.namespace ? normalizeNamespace(firstAuthorizedDetail.namespace) : (actor.type === 'agent' ? `agent:${actor.agentId}` : 'default'));
+      const detailRequestId = ctx?.idempotency?.key ?? payload.requestId ?? null;
+      const detailDeletionPlan = receiptRuntime.getDeletionLedger?.() && authorizedDetailNodes.size > 0 ? receiptRuntime.buildDeletionPlan({ payload, actor, nodes: authorizedDetailNodes, detailIds: [...authorizedDetailNodes.keys()], domain: detailDeletionDomain, requestId: detailRequestId }) : null;
       const detailDeletionIntent = detailDeletionPlan ? await receiptRuntime.beginDeletionIntent(detailDeletionPlan) : null;
+      const detailDeletedBy = actor.type === 'agent' ? actor.agentId : actor.type;
       let result;
       try {
         result = await currentService.deleteDetails(ids, {
@@ -6992,10 +7014,10 @@ export function createMemoryCapabilityHandler({
           ...(detailDeletionIntent ? { skipDeletionLedger: true } : {}),
         });
       } catch (error) {
-        if (detailDeletionIntent) await receiptRuntime.abortDeletionIntent(detailDeletionIntent.operationId, 'detail_delete_failed');
+        if (detailDeletionIntent) await receiptRuntime.settleDetailDeletionAfterError({ plan: detailDeletionPlan, intent: detailDeletionIntent, error, payload, actor, domain: detailDeletionDomain, requestId: detailRequestId, nodes: authorizedDetailNodes, deletedBy: detailDeletedBy });
         throw detailCoreError(error);
       }
-      if (detailDeletionIntent) await receiptRuntime.completeDetailDeletion({ plan: detailDeletionPlan, intent: detailDeletionIntent, deletedIds: result.deleted, payload, actor, domain: detailDeletionDomain, requestId: ctx?.idempotency?.key ?? payload.requestId ?? null, deletedBy: actor.type === 'agent' ? actor.agentId : actor.type, deletedAt: now() });
+      if (detailDeletionIntent) await receiptRuntime.completeDetailDeletion({ plan: detailDeletionPlan, intent: detailDeletionIntent, deletedIds: result.deleted, payload, actor, domain: detailDeletionDomain, requestId: detailRequestId, nodes: authorizedDetailNodes, deletedBy: detailDeletedBy, deletedAt: now() });
       return {
         data: {
           deleted: result.deleted,

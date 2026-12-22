@@ -70,6 +70,11 @@ import {
   type RoutedCandidate,
 } from './candidates.js';
 import { SidecarSettlementError } from './errors.js';
+import {
+  LocalDeletionMirror,
+  findDeletionMatch,
+  type DeletionMirrorEntry,
+} from './deletion-mirror.js';
 import { heuristicCandidates } from './heuristic.js';
 import type { LifecycleGate } from './lifecycle-gate.js';
 import {
@@ -239,6 +244,7 @@ export interface IngestStatsSnapshot {
   lastError: IngestErrorView | null;
   finalizePending: number;
   finalizeExhausted: number;
+  deletedTargetSkipped: number;
 }
 
 export interface OutboxReplaySummary {
@@ -397,6 +403,7 @@ interface CandidateContext {
   evidenceByClientItemId?: Map<string, CandidateEvidence>;
   b1?: B1RuntimeContext;
   b1Extraction?: B1CandidateExtractionMeta;
+  ledgerBatch?: { batchId: string; requestId: string; mode: ExtractionBatchMode };
   receivedAt?: number;
 }
 
@@ -839,6 +846,7 @@ export class IngestService {
   private finalizeRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private finalizePending = 0;
   private finalizeExhausted = 0;
+  private deletedTargetSkipped = 0;
   private stopped = false;
   private stopGeneration = 0;
 
@@ -891,7 +899,239 @@ export class IngestService {
       lastError: this.lastError ? { ...this.lastError } : null,
       finalizePending: this.finalizePending,
       finalizeExhausted: this.finalizeExhausted,
+      deletedTargetSkipped: this.deletedTargetSkipped,
     };
+  }
+
+  private deletionMirror(): LocalDeletionMirror {
+    return new LocalDeletionMirror(this.local.root);
+  }
+
+  private loadDeletionEntriesOrThrow(): DeletionMirrorEntry[] {
+    const loaded = this.deletionMirror().load();
+    if (!loaded.available) {
+      throw new SidecarSettlementError(
+        'deletion_ledger_unavailable',
+        'deletion ledger 不可用，拒绝 staging/outbox 重放（fail-closed）',
+        { status: 503, retryable: true, details: { reason: loaded.reason } },
+      );
+    }
+    return loaded.entries;
+  }
+
+  private deletionOriginForChunk(chunk: RawChunk, ledger?: LedgerBatchContext | null) {
+    return {
+      sourceChunkIds: [
+        ...(typeof chunk.sourceChunkId === 'string' ? [chunk.sourceChunkId] : []),
+      ],
+      batchIds: [
+        ...(typeof chunk.batchId === 'string' ? [chunk.batchId] : []),
+        ...(ledger?.batchId ? [ledger.batchId] : []),
+      ],
+      requestIds: [
+        ...(typeof chunk.requestId === 'string' ? [chunk.requestId] : []),
+        ...(ledger?.requestId ? [ledger.requestId] : []),
+      ],
+      contentHash: chunk.contentHash,
+      threadId: chunk.threadId,
+    };
+  }
+
+  private deletionOriginForWriteItem(item: CapabilityWriteItem, batchId?: string | null) {
+    const raw = item as unknown as Record<string, unknown>;
+    const provenance = isObject(raw.provenance) ? raw.provenance : {};
+    const extraction = isObject(raw.extraction) ? raw.extraction : {};
+    const provExtraction = isObject(provenance.extraction) ? provenance.extraction : {};
+    const batchIds = [
+      ...(typeof raw.batchId === 'string' ? [raw.batchId] : []),
+      ...(typeof extraction.batchId === 'string' ? [extraction.batchId] : []),
+      ...(typeof provExtraction.batchId === 'string' ? [provExtraction.batchId] : []),
+      ...(typeof provenance.batchId === 'string' ? [provenance.batchId] : []),
+      ...(typeof batchId === 'string' && batchId.length > 0 ? [batchId] : []),
+    ];
+    const sourceChunkIds: unknown[] = [];
+    if (Array.isArray(provenance.sourceChunkIds)) sourceChunkIds.push(...provenance.sourceChunkIds);
+    if (Array.isArray(provenance.evidence)) {
+      for (const entry of provenance.evidence) {
+        if (isObject(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
+      }
+    }
+    return {
+      clientItemId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
+      contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
+      batchIds,
+      sourceChunkIds: sourceChunkIds.filter((value): value is string => typeof value === 'string' && value.length > 0),
+      requestIds: typeof raw.requestId === 'string' ? [raw.requestId] : [],
+    };
+  }
+
+  private deletionOriginForDetailItem(item: CapabilityDetailWriteItem, batchId?: string | null) {
+    const raw = item as unknown as Record<string, unknown>;
+    const provenance = isObject(raw.provenance) ? raw.provenance : {};
+    const sourceChunkIds: string[] = [];
+    if (typeof provenance.sourceChunkId === 'string') sourceChunkIds.push(provenance.sourceChunkId);
+    for (const field of ['spans', 'evidenceRefs']) {
+      if (Array.isArray(provenance[field])) {
+        for (const entry of provenance[field] as unknown[]) {
+          if (isObject(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
+        }
+      }
+    }
+    const recordIds = Array.isArray(raw.recordIds)
+      ? raw.recordIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    return {
+      clientItemId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
+      detailId: typeof raw.clientItemId === 'string' ? raw.clientItemId : null,
+      recordIds,
+      contentHash: typeof raw.contentHash === 'string' ? raw.contentHash : null,
+      batchIds: typeof batchId === 'string' && batchId.length > 0 ? [batchId] : [],
+      sourceChunkIds,
+      requestIds: typeof raw.requestId === 'string' ? [raw.requestId] : [],
+    };
+  }
+
+  private filterChunksForDeletion(
+    chunks: RawChunk[],
+    warnings: string[],
+    ledger?: LedgerBatchContext | null,
+  ): RawChunk[] {
+    if (chunks.length === 0) return chunks;
+    const entries = this.loadDeletionEntriesOrThrow();
+    let skipped = 0;
+    const kept: RawChunk[] = [];
+    for (const chunk of chunks) {
+      const origin = this.deletionOriginForChunk(chunk, ledger);
+      const match = findDeletionMatch(entries, {
+        ...origin,
+        sourceChunkIds: origin.sourceChunkIds,
+        batchIds: origin.batchIds,
+        requestIds: origin.requestIds,
+        contentHash: origin.contentHash,
+        threadId: origin.threadId,
+      });
+      if (match) skipped += 1;
+      else kept.push(chunk);
+    }
+    if (skipped > 0) {
+      this.deletedTargetSkipped += skipped;
+      appendWarnings(warnings, ['deleted_target_skipped']);
+    }
+    return kept;
+  }
+
+  private filterWriteItemsForDeletion(
+    items: CapabilityWriteItem[],
+    context: CandidateContext,
+    warnings: string[],
+  ): CapabilityWriteItem[] {
+    if (items.length === 0) return items;
+    const entries = this.loadDeletionEntriesOrThrow();
+    const batchId = context.b1Extraction?.batchId ?? null;
+    let skipped = 0;
+    const kept: CapabilityWriteItem[] = [];
+    for (const item of items) {
+      const origin = this.deletionOriginForWriteItem(item, batchId);
+      const match = findDeletionMatch(entries, origin);
+      if (match) skipped += 1;
+      else kept.push(item);
+    }
+    if (skipped > 0) {
+      this.deletedTargetSkipped += skipped;
+      appendWarnings(warnings, ['deleted_target_skipped']);
+    }
+    return kept;
+  }
+
+  private filterDetailItemsForDeletion(
+    items: CapabilityDetailWriteItem[],
+    context: CandidateContext,
+    warnings: string[],
+  ): CapabilityDetailWriteItem[] {
+    if (items.length === 0) return items;
+    const entries = this.loadDeletionEntriesOrThrow();
+    const batchId = context.b1Extraction?.batchId ?? null;
+    let skipped = 0;
+    const kept: CapabilityDetailWriteItem[] = [];
+    for (const item of items) {
+      const origin = this.deletionOriginForDetailItem(item, batchId);
+      const recordMatched = entries.some((entry) => Boolean(entry.recordId && origin.recordIds.includes(entry.recordId)));
+      const match = recordMatched ? true : Boolean(findDeletionMatch(entries, {
+        clientItemId: origin.clientItemId,
+        contentHash: origin.contentHash,
+        batchIds: origin.batchIds,
+        sourceChunkIds: origin.sourceChunkIds,
+        requestIds: origin.requestIds,
+      }));
+      if (match) skipped += 1;
+      else kept.push(item);
+    }
+    if (skipped > 0) {
+      this.deletedTargetSkipped += skipped;
+      appendWarnings(warnings, ['deleted_target_skipped']);
+    }
+    return kept;
+  }
+
+  async prepareOutboxReplayForDeletion(item: OutboxItem): Promise<{ action: 'allow' | 'settled' }> {
+    if (item.endpoint !== '/write' && item.endpoint !== '/detail') return { action: 'allow' };
+    const body = isObject(item.body) ? item.body : {};
+    const items = Array.isArray(body.items) ? body.items.filter(isObject) : [];
+    if (items.length === 0) return { action: 'allow' };
+    const entries = this.loadDeletionEntriesOrThrow();
+    const meta = isObject(item.meta) ? item.meta : {};
+    const batchId = typeof meta.batchId === 'string' ? meta.batchId : null;
+    const kept: Record<string, unknown>[] = [];
+    for (const raw of items) {
+      let matched = false;
+      if (item.endpoint === '/write') {
+        const origin = this.deletionOriginForWriteItem(raw as unknown as CapabilityWriteItem, batchId);
+        matched = Boolean(findDeletionMatch(entries, origin));
+      } else {
+        const origin = this.deletionOriginForDetailItem(raw as unknown as CapabilityDetailWriteItem, batchId);
+        matched = entries.some((entry) => Boolean(entry.recordId && origin.recordIds.includes(entry.recordId)))
+          || Boolean(findDeletionMatch(entries, {
+            clientItemId: origin.clientItemId,
+            contentHash: origin.contentHash,
+            batchIds: origin.batchIds,
+            sourceChunkIds: origin.sourceChunkIds,
+            requestIds: origin.requestIds,
+          }));
+      }
+      if (matched) continue;
+      kept.push(raw);
+    }
+    const skipped = items.length - kept.length;
+    if (skipped === 0) return { action: 'allow' };
+    this.deletedTargetSkipped += skipped;
+    if (kept.length === 0) {
+      return { action: 'settled' };
+    }
+    const newRequestId = `${item.requestId}_del_${sha256Hex(canonicalJson(kept)).slice(0, 16)}`;
+    const newBody: Record<string, unknown> = { ...body, items: kept, requestId: newRequestId };
+    const keptClientItemIds = new Set(kept
+      .map((entry) => (typeof entry.clientItemId === 'string' ? entry.clientItemId : null))
+      .filter((value): value is string => Boolean(value)));
+    const nextMeta: Record<string, unknown> = { ...meta };
+    if (isObject(meta.evidence)) {
+      const evidence: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(meta.evidence)) {
+        if (keptClientItemIds.has(key)) evidence[key] = value;
+      }
+      nextMeta.evidence = evidence;
+    }
+    const id = `ob_${sha256Hex(`${newRequestId}\u0000${item.endpoint}`).slice(0, 40)}`;
+    await this.local.outbox.enqueue({
+      id,
+      requestId: newRequestId,
+      endpoint: item.endpoint,
+      method: item.method,
+      body: newBody,
+      createdAt: this.now(),
+      ...(typeof item.expiresAt === 'number' ? { expiresAt: item.expiresAt } : {}),
+      meta: nextMeta as OutboxItem['meta'],
+    });
+    return { action: 'settled' };
   }
 
   reconciliationStatus(): {
@@ -1414,7 +1654,15 @@ export class IngestService {
         if (requestIds.includes(item.requestId)) return true;
         const scope = isObject(meta.capabilityScope) ? meta.capabilityScope : null;
         if (scope && typeof scope.requestId === 'string' && requestIds.includes(scope.requestId)) return true;
-        void clientItemIds;
+        const metaClientItemIds = (meta as Record<string, unknown>).clientItemIds;
+        if (Array.isArray(metaClientItemIds)
+          && metaClientItemIds.some((id) => typeof id === 'string' && clientItemIds.includes(id))) return true;
+        if (isObject(meta.evidence)
+          && Object.keys(meta.evidence).some((id) => clientItemIds.includes(id))) return true;
+        const body = isObject(item.body) ? item.body : {};
+        const bodyItems = Array.isArray(body.items) ? body.items : [];
+        if (bodyItems.some((entry) => isObject(entry)
+          && typeof entry.clientItemId === 'string' && clientItemIds.includes(entry.clientItemId))) return true;
         return false;
       });
     } catch {
@@ -1458,8 +1706,8 @@ export class IngestService {
     };
     if (!/^[A-Za-z0-9_.:-]{1,160}$/u.test(normalizedId)) {
       return {
-        status: 404,
-        data: { ...base, state: 'not_found', jointNonReceiptProof: false, reason: 'invalid_batch_id' },
+        status: 200,
+        data: { ...base, state: 'unknown', ledgerState: 'healthy', jointNonReceiptProof: false, reason: 'invalid_batch_id' },
         warnings: [],
         degraded: false,
       };
@@ -1770,6 +2018,45 @@ export class IngestService {
     }
 
     const ledgerCtx = this.ledgerBatchOf(input, bodyHash, idempotencyKey);
+    if (ledgerCtx) {
+      if (!this.batchLedger.isInitialized) await this.batchLedger.init().catch(() => undefined);
+      if (!this.batchLedger.available) throw this.ledgerUnavailableError();
+      const existingSummary = this.batchLedger.getSummary(ledgerCtx.batchId);
+      if (existingSummary?.terminal) {
+        const terminalOutcome = existingSummary.terminalOutcome;
+        const terminalRequestId = existingSummary.terminalRequestId
+          ?? existingSummary.requests[existingSummary.requests.length - 1]?.requestId
+          ?? '';
+        const warningsOut = ['batch_outcome_already_recorded'];
+        const data: IngestResult = {
+          accepted: { chunks: 0, records: 0 },
+          stagingChunkIds: [],
+          rawChunkIds: [],
+          detailIds: [],
+          detail: { ids: [], written: 0, duplicates: 0, queued: 0, failed: 0 },
+          records: [],
+          extraction: {
+            id: `batch_${existingSummary.batchId}`,
+            status: terminalOutcome === 'terminal_failed' ? 'failed' : 'completed',
+            extractor: terminalRequestId.endsWith('_fb') ? 'heuristic' : 'host',
+            records: [],
+            detailIds: [],
+            warnings: [...warningsOut],
+            degraded: false,
+          },
+          queued: terminalOutcome === 'queued',
+          duplicate: true,
+          degraded: false,
+          warnings: [...warningsOut],
+        };
+        return {
+          status: terminalOutcome === 'queued' ? 202 : 200,
+          data,
+          warnings: data.warnings,
+          degraded: false,
+        };
+      }
+    }
     if (ledgerCtx) await this.recordLedgerReceivedOrThrow(ledgerCtx);
 
     const validatedInit = await (async () => {
@@ -1794,8 +2081,10 @@ export class IngestService {
       });
     }
     const b1GateOn = b1.releaseGate === true;
-    const chunks = this.buildChunks(input.chunks, { agentId, b1: b1GateOn });
-    const threadId = explicitThreadId ?? this.deriveThreadId(agentId, chunks);
+    const builtChunks = this.buildChunks(input.chunks, { agentId, b1: b1GateOn });
+    const threadId = explicitThreadId ?? this.deriveThreadId(agentId, builtChunks);
+    const chunks = this.filterChunksForDeletion(builtChunks, warnings, ledgerCtx);
+    const deletionChunksSkipped = builtChunks.length - chunks.length;
     const b1ChunkInfo = b1GateOn && chunks.length > 0
       ? this.b1ChunksOf(chunks, agentId, threadId)
       : null;
@@ -1865,6 +2154,7 @@ export class IngestService {
       agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
       receivedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
       explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
+      deletionChunksSkipped,
     };
     })().catch(async (error) => {
       if (ledgerCtx) await this.notePrewriteRejected(ledgerCtx, error);
@@ -1874,10 +2164,47 @@ export class IngestService {
       agentId, agentName, explicitThreadId, extractor, allowRemote, requestDomain, warnings,
       receivedAt, b1, b1GateOn, chunks, threadId, b1ChunkList, routedHost,
       explicitEvidence, b1HostEvidence, b1HostAllRejected, b1HostEmptyValid, hostCandidatesProvided,
+      deletionChunksSkipped,
     } = validatedInit;
 
     this.ingested += 1;
     const extractionId = `ext_${randomUUID().replace(/-/g, '')}`;
+
+    if (chunks.length === 0 && deletionChunksSkipped > 0) {
+      const extraction = await this.saveExtraction({
+        id: extractionId,
+        status: 'completed',
+        extractor: this.b1Context().releaseGate === true ? 'host' : 'heuristic',
+        records: [],
+        detailIds: [],
+        warnings,
+        degraded: false,
+        agentId,
+        ...(agentName ? { agentName } : {}),
+        ...(explicitThreadId ? { threadId: explicitThreadId } : {}),
+        ...(requestDomain ? { domain: requestDomain } : {}),
+        stagingChunkIds: [],
+        messageIds: this.messageIdsOf(chunks),
+      });
+      if (ledgerCtx) {
+        await this.recordLedgerTerminalOrThrow(ledgerCtx, 'completed', { recordsCount: 0, detailCount: 0 });
+      }
+      const data: IngestResult = {
+        accepted: { chunks: 0, records: 0 },
+        stagingChunkIds: [],
+        rawChunkIds: [],
+        detailIds: [],
+        detail: { ids: [], written: 0, duplicates: 0, queued: 0, failed: 0 },
+        records: [],
+        extraction: this.extractionView(extraction),
+        queued: false,
+        duplicate: false,
+        degraded: false,
+        warnings: [...warnings],
+      };
+      await this.rememberIdempotent(idempotencyCacheKey ?? '', bodyHash, 200, data);
+      return { status: 200, data, warnings: data.warnings, degraded: false };
+    }
 
     // 宿主明确要求 host 抽取但没有候选（或配置来源就是 host）：
     // 不偷偷换模型，返回 pending。
@@ -2228,6 +2555,7 @@ export class IngestService {
       model,
       source: resolvedExtractor === 'host' ? 'host' : 'runtime',
       evidenceByClientItemId,
+      ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
       ...(b1GateOn ? { b1, b1Extraction: extractionMetaForRequest(input, {
         extractor: resolvedExtractor,
         degraded: degraded || fallbackReason !== null,
@@ -2399,14 +2727,32 @@ export class IngestService {
           warnings: [...extraction.warnings],
         };
       }
-      const staged = await this.stagedChunksFor(extraction.stagingChunkIds);
-      if (staged.length === 0 || staged.length !== new Set(extraction.stagingChunkIds).size) {
+      const stagedAll = await this.stagedChunksFor(extraction.stagingChunkIds);
+      if (stagedAll.length === 0 || stagedAll.length !== new Set(extraction.stagingChunkIds).size) {
         const failed = await this.failExtraction(extraction, 'retention_expired');
         if (ledgerCtx) {
           await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
             recordsCount: 0,
             detailCount: failed.detailIds.length,
             reason: 'retention_expired',
+          });
+        }
+        return {
+          extraction: this.extractionView(failed),
+          queued: false,
+          degraded: true,
+          warnings: [...failed.warnings],
+        };
+      }
+      const deletionWarnings: string[] = [];
+      const staged = this.filterChunksForDeletion(stagedAll, deletionWarnings, ledgerCtx);
+      if (staged.length === 0 && deletionWarnings.length > 0) {
+        const failed = await this.failExtraction(extraction, 'deleted_target_skipped');
+        if (ledgerCtx) {
+          await this.recordLedgerTerminalOrThrow(ledgerCtx, 'terminal_failed', {
+            recordsCount: 0,
+            detailCount: failed.detailIds.length,
+            reason: 'deleted_target_skipped',
           });
         }
         return {
@@ -2427,7 +2773,7 @@ export class IngestService {
       const b1GateOn = b1.releaseGate === true;
       const extractionThreadId = extraction.threadId ?? this.deriveThreadId(extraction.agentId, staged);
       const b1ChunkInfo = b1GateOn ? this.b1ChunksOf(staged, extraction.agentId, extractionThreadId) : null;
-      const warnings: string[] = [];
+      const warnings: string[] = [...deletionWarnings];
       let routed: RoutedCandidate[];
       let evidenceByClientItemId: Map<string, CandidateEvidence>;
       const extractionMeta = extractionMetaForRequest(
@@ -2487,6 +2833,7 @@ export class IngestService {
         model: 'host-provided',
         source: 'host',
         evidenceByClientItemId,
+        ...(ledgerCtx ? { ledgerBatch: { batchId: ledgerCtx.batchId, requestId: ledgerCtx.requestId, mode: ledgerCtx.mode } } : {}),
         ...(b1GateOn ? { b1, b1Extraction: { ...extractionMeta, extractor: 'host' }, receivedAt: extraction.createdAt } : {}),
       };
       if (ledgerCtx) {
@@ -4084,6 +4431,8 @@ export class IngestService {
       }
     }
 
+    const keptDetailItems = this.filterDetailItemsForDeletion(items, context, warnings);
+    items.splice(0, items.length, ...keptDetailItems);
     const outcome: DetailSettlementOutcome = {
       ids: [],
       unknown: false,
@@ -4379,7 +4728,7 @@ export class IngestService {
     this.lifecycle?.assertAccepting('ingest.write');
     const b1FinalizeWarnings: string[] = [];
     const b1Identity = context.b1?.releaseGate ? await this.resolveB1WriteIdentity() : null;
-    const items = candidates.map((candidate) => toWriteItem(candidate, {
+    const initialItems = candidates.map((candidate) => toWriteItem(candidate, {
       agentId: context.agentId,
       threadId: context.threadId,
       messageIds: context.messageIds,
@@ -4402,9 +4751,16 @@ export class IngestService {
     if (!context.b1?.releaseGate) {
       const supersedes = await this.resolveSupersedes(candidates, context, warnings);
       for (const [index, ids] of supersedes) {
-        const item = items[index];
+        const item = initialItems[index];
         if (item && ids.length > 0) item.supersedes = ids;
       }
+    }
+    const items = this.filterWriteItemsForDeletion(initialItems, context, warnings);
+    if (items.length === 0) {
+      return {
+        records: [], queued: false, failed: 0, permanentFailures: [],
+        degraded: false, warnings, status: 'completed',
+      };
     }
     const actor = {
       type: 'agent' as const,
@@ -4605,6 +4961,11 @@ export class IngestService {
         stagingChunkIds: [...context.stagingChunkIds],
         ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
         ...(evidence ? { evidence } : {}),
+        ...(evidence ? { clientItemIds: Object.keys(evidence) } : {}),
+        ...(context.ledgerBatch ? {
+          ledgerBatchId: context.ledgerBatch.batchId,
+          ledgerRequestId: context.ledgerBatch.requestId,
+        } : {}),
         ...(context.b1 ? {
           b1: {
             releaseGate: context.b1.releaseGate === true,

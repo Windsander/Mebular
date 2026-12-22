@@ -65,6 +65,8 @@ export interface OutboxReplayerOptions {
   onSettled?: (item: OutboxItem, data: unknown) => OutboxSettlementResult | Promise<OutboxSettlementResult>;
   /** 一次 replay 尝试最终以 retry/dead 结束时通知；成功由 onSettled 自行收口。 */
   onComplete?: (item: OutboxItem, outcome: OutboxReplayCompletion) => void | boolean | Promise<void | boolean>;
+  /** Pre-flight deletion filter ran after lease acquisition and before any capability POST. */
+  onBeforeReplay?: (item: OutboxItem) => Promise<{ action: 'allow' | 'settled' }> | { action: 'allow' | 'settled' };
   /** 跨 WP 门闩：drain 后晚到的响应只能 skipped，不得写 outbox/staging/cache。 */
   lifecycle?: LifecycleGate | null;
 }
@@ -240,6 +242,9 @@ export class OutboxReplayer {
     item: OutboxItem,
     outcome: OutboxReplayCompletion,
   ) => void | boolean | Promise<void | boolean>;
+  private readonly onBeforeReplay?: (
+    item: OutboxItem,
+  ) => Promise<{ action: 'allow' | 'settled' }> | { action: 'allow' | 'settled' };
   private readonly lifecycle: LifecycleGate | null;
   private readonly readerInstanceBase = `reader_${randomUUID()}`;
   private readerInstanceId = this.readerInstanceBase;
@@ -270,6 +275,7 @@ export class OutboxReplayer {
     this.onSummary = options.onSummary;
     this.onSettled = options.onSettled;
     this.onComplete = options.onComplete;
+    this.onBeforeReplay = options.onBeforeReplay;
     this.lifecycle = options.lifecycle ?? null;
   }
 
@@ -834,6 +840,19 @@ export class OutboxReplayer {
     );
     let phase: 'replay' | 'settle' = 'replay';
     try {
+      if (this.onBeforeReplay) {
+        if (this.lifecycle && !this.lifecycle.acceptsWork()) return { outcome: 'skipped' };
+        const decision = await this.onBeforeReplay(leased);
+        if (decision?.action === 'settled') {
+          const completion = await this.outbox.completeReplay(leased.id, {
+            outcome: 'settled',
+            owner,
+            now: this.now(),
+          });
+          await this.notifyComplete(leased.id, completion);
+          return { outcome: completion === 'skipped' ? 'skipped' : 'settled', count: 0 };
+        }
+      }
       const envelope = await this.client!.post(leased.endpoint, leased.body, {
         idempotencyKey: leased.requestId,
         retries: 0,

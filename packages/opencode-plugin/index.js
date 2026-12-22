@@ -1896,6 +1896,7 @@ export function createController(dependencies = {}) {
   });
   const extractionSpool = new ExtractionSpool({ home: config.home, now });
   const b1PendingChunks = new Map();
+  const b1FallbackChunksByBatchId = new Map();
   let b1Runtime = null;
   function syncAwaitingFromSpool() {
     try {
@@ -1992,6 +1993,7 @@ export function createController(dependencies = {}) {
     getFallbackChunks: (entry) => (
       b1PendingChunks.get(entry?.sessionKey)
       ?? b1PendingChunks.get(entry?.threadId)
+      ?? b1FallbackChunksByBatchId.get(entry?.batchId)
       ?? null
     ),
     onAwaiting: (entry) => {
@@ -2005,10 +2007,14 @@ export function createController(dependencies = {}) {
     },
     onDeadLetter: (entry, reason) => {
       if (reason === 'fallback_chunks_not_retained') stats.ingest.fallbackChunksNotRetained += 1;
+      if (entry?.batchId) b1FallbackChunksByBatchId.delete(entry.batchId);
       if (entry?.state === 'awaiting_b1_sidecar' || reason === 'expired') {
         if (reason === 'expired') extractionAwaiting.awaitingExpired += 1;
         syncAwaitingFromSpool();
       }
+    },
+    onTerminal: (entry) => {
+      if (entry?.batchId) b1FallbackChunksByBatchId.delete(entry.batchId);
     },
   });
 
@@ -4086,6 +4092,10 @@ export function createController(dependencies = {}) {
     }
     const write = extractionSpool.writeFallbackMetadata(metadata, { now: nowMs });
     if (write.ok) {
+      if (Array.isArray(chunksToRetain) && chunksToRetain.length > 0) {
+        b1FallbackChunksByBatchId.set(metadata.batchId, chunksToRetain.map((chunk) => ({ ...chunk })));
+      }
+      if (b1Runtime) void b1Runtime.enqueue(metadata.batchId);
       return {
         ok: true,
         spooled: true,

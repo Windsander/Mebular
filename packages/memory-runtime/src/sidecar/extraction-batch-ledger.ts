@@ -602,6 +602,9 @@ export class ExtractionBatchLedger {
       }
       const mode = modeOfRequest(input.requestId, input.mode);
       const summary = this.summarizeUnsafe(input.batchId);
+      if (summary?.terminal) {
+        return { appended: false, duplicate: true, firstWins: true, existing: summary };
+      }
       if (summary) {
         const existing = summary.requests.find((entry) => entry.requestId === input.requestId);
         if (existing && existing.state !== 'received') {
@@ -641,6 +644,9 @@ export class ExtractionBatchLedger {
         throw new ExtractionBatchLedgerError('ledger_unavailable', 'extraction batch ledger unavailable');
       }
       const summary = this.summarizeUnsafe(input.batchId);
+      if (summary?.terminal) {
+        return { appended: false, duplicate: true, firstWins: true, existing: summary };
+      }
       const existing = summary?.requests.find((entry) => entry.requestId === input.requestId);
       if (existing && ['staging', 'ingesting', 'pending', 'terminal'].includes(existing.state)) {
         return { appended: false, duplicate: true, existing: summary ?? null };

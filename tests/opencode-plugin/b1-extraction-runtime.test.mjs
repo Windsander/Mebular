@@ -71,6 +71,15 @@ async function settle(times = 12) {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+async function waitUntil(predicate, { timeoutMs = 3000, intervalMs = 5 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error('waitUntil timeout');
+}
+
 async function drive(clock, task, { steps = 20, stepMs = 5000 } = {}) {
   let done = false;
   let result;
@@ -175,6 +184,7 @@ function makeHarness(options = {}) {
     if (path.startsWith('/batches/')) return { ok: false, status: 404, code: 'not_found', document: { error: { details: { jointNonReceiptProof: true } } } };
     return { ok: false, status: 404, code: 'not_found' };
   });
+  let deletionImpl = options.deletionImpl ?? null;
   const runtime = createB1ExtractionRuntime({
     spool,
     now: clock.nowFn,
@@ -188,6 +198,16 @@ function makeHarness(options = {}) {
     },
     requestJson: async (path, body, reqOptions) => {
       calls.requests.push({ path, body, options: reqOptions });
+      if (path === '/deletions/query') {
+        if (deletionImpl) return deletionImpl(path, body, reqOptions);
+        return {
+          ok: true,
+          status: 200,
+          data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] },
+          warnings: [],
+          degraded: false,
+        };
+      }
       return requestImpl(path, body, reqOptions);
     },
     pendingPollDelayMs: 1000,
@@ -198,6 +218,7 @@ function makeHarness(options = {}) {
     setSelection: (next) => { selection = next; },
     setGenerate: (impl) => { generateImpl = impl; },
     setRequest: (impl) => { requestImpl = impl; },
+    setDeletionRequest: (impl) => { deletionImpl = impl; },
     close: () => {
       runtime.dispose();
       rmSync(home, { recursive: true, force: true });
@@ -867,6 +888,408 @@ describe('B1 capability loss, corruption and restart recovery', () => {
       expect(h3.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
     } finally {
       h3.close();
+    }
+  });
+});
+
+describe('B1 PR-3b repair: prewrite capability loss, late generate guard, fallback_metadata lifecycle', () => {
+  it('prewrite_rejected clears sent flags; capability-loss parks awaiting and resumes same batch fallback', async () => {
+    const h = makeHarness();
+    try {
+      const entry = writeEntry(h.spool);
+      h.setRequest(async (path, body) => {
+        if (path === '/ingest' && body.extractor === 'host') {
+          h.setSelection(selectionAwaiting());
+          return {
+            ok: false,
+            status: 422,
+            code: 'validation_failed',
+            document: {
+              error: {
+                code: 'validation_failed',
+                details: { attemptOutcome: 'prewrite_rejected', fallbackEligible: true, batchId: entry.batchId },
+              },
+            },
+          };
+        }
+        return successResponse(body);
+      });
+      await h.runtime.enqueue(entry.batchId);
+      const parked = h.spool.getEntry(entry.batchId);
+      expect(parked).toMatchObject({
+        state: 'awaiting_b1_sidecar',
+        resumeState: 'prewrite_rejected',
+        sent: false,
+        hostSent: false,
+        sentAt: null,
+      });
+      expect(h.calls.requests.filter((call) => call.path === '/ingest' && call.body.extractor === 'heuristic')).toHaveLength(0);
+      h.setSelection(selectionHost());
+      h.runtime.syncCapabilitySelection();
+      await waitUntil(async () => h.spool.getEntry(entry.batchId) === null);
+      const posts = h.calls.requests.filter((call) => call.path === '/ingest' && call.body.extractor === 'heuristic');
+      expect(posts).toHaveLength(1);
+      expect(posts[0].body.requestId).toBe(entry.requestIdFb);
+      expect(posts[0].body.extraction.batchId).toBe(entry.batchId);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('capability loss during generating suppresses the late result and keeps awaiting state recoverable', async () => {
+    let release;
+    const h = makeHarness({
+      generateImpl: () => new Promise((resolve) => { release = resolve; }),
+    });
+    try {
+      const entry = writeEntry(h.spool);
+      const task = h.runtime.enqueue(entry.batchId);
+      await waitUntil(() => h.calls.generate.length === 1);
+      h.setSelection(selectionAwaiting());
+      h.runtime.syncCapabilitySelection();
+      const awaiting = h.spool.getEntry(entry.batchId);
+      expect(awaiting).toMatchObject({
+        state: 'awaiting_b1_sidecar',
+        logicalCancelRequested: true,
+        lateGuardRequired: true,
+      });
+      release({ ok: true, text: candidateOutput });
+      await task;
+      const after = h.spool.getEntry(entry.batchId);
+      expect(after?.state).toBe('awaiting_b1_sidecar');
+      expect(after?.candidatesJson ?? null).toBeNull();
+      expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
+      expect(h.runtime.snapshot().generateSucceeded).toBe(0);
+      expect(h.runtime.snapshot().candidatesStored).toBe(0);
+      expect(h.runtime.snapshot().lateSuppressed).toBeGreaterThanOrEqual(1);
+
+      h.setGenerate(async () => ({ ok: true, text: candidateOutput }));
+      h.setSelection(selectionHost());
+      h.runtime.syncCapabilitySelection();
+      await waitUntil(() => h.spool.getEntry(entry.batchId) === null);
+      expect(h.calls.generate).toHaveLength(2);
+      expect(h.calls.requests.filter((call) => call.path === '/ingest' && call.body.extractor === 'host')).toHaveLength(1);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('dispose resolves pending waitDelay and aborts in-flight retry quickly', async () => {
+    const h = makeHarness();
+    try {
+      const entry = writeEntry(h.spool);
+      h.setRequest(async (path) => {
+        if (path === '/ingest') return { ok: false, code: 'timeout' };
+        return { ok: false, code: 'not_found' };
+      });
+      const task = h.runtime.enqueue(entry.batchId);
+      await waitUntil(() => h.calls.requests.filter((call) => call.path === '/ingest').length >= 1);
+      h.runtime.dispose();
+      const outcome = await Promise.race([
+        task,
+        new Promise((resolve) => setTimeout(() => resolve({ ok: '__hung__' }), 500)),
+      ]);
+      expect(['aborted', 'closed']).toContain(outcome.code);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('fallback_metadata is scheduled ledger-first: fresh _fb uses same batchId, unknown stays reconcile_wait with fallbackMode, joint proof retries only _fb', async () => {
+    const chunks = [{
+      sourceChunkId: `c_${'1'.repeat(40)}`,
+      messageId: 'u_fb',
+      role: 'user',
+      chunkIndex: 0,
+      contentHash: '2'.repeat(64),
+      text: 'I use VS Code',
+    }];
+    const h = makeHarness({ runtimeOptions: { getFallbackChunks: () => chunks } });
+    try {
+      const meta = createFallbackMetadataInput({
+        batchId: `b_${'d'.repeat(40)}`,
+        requestIdH: `opc_${'d'.repeat(64)}_h`,
+        requestIdFb: `opc_${'d'.repeat(64)}_fb`,
+        omissionReason: 'capacity',
+        now: T0,
+      });
+      h.spool.writeFallbackMetadata(meta, { now: T0 });
+      h.setRequest(async (path, body) => {
+        if (path.startsWith('/batches/')) {
+          return { ok: false, status: 404, code: 'not_found', document: { error: { details: { jointNonReceiptProof: true } } } };
+        }
+        if (path === '/ingest') return successResponse(body);
+        return { ok: false, status: 404, code: 'not_found' };
+      });
+      await h.runtime.enqueue(meta.batchId);
+      await waitUntil(async () => h.spool.getEntry(meta.batchId) === null);
+      expect(h.calls.generate).toHaveLength(0);
+      const posts = h.calls.requests.filter((call) => call.path === '/ingest');
+      expect(posts).toHaveLength(1);
+      expect(posts[0].body.extractor).toBe('heuristic');
+      expect(posts[0].body.requestId).toBe(meta.requestIdFb);
+      expect(posts[0].body.extraction.batchId).toBe(meta.batchId);
+      expect(h.calls.requests.some((call) => call.path.startsWith('/batches/'))).toBe(true);
+
+      // ledger unknown -> reconcile_wait retains fallbackMode; later joint proof retries same _fb not host.
+      const meta2 = createFallbackMetadataInput({
+        batchId: `b_${'e'.repeat(40)}`,
+        requestIdH: `opc_${'e'.repeat(64)}_h`,
+        requestIdFb: `opc_${'e'.repeat(64)}_fb`,
+        omissionReason: 'capacity',
+        now: T0,
+      });
+      h.spool.writeFallbackMetadata(meta2, { now: T0 });
+      let batchQueries = 0;
+      h.setRequest(async (path, body) => {
+        if (path.startsWith('/batches/')) {
+          batchQueries += 1;
+          if (batchQueries === 1) return { ok: true, status: 200, data: { state: 'unknown', inflight: true } };
+          return { ok: false, status: 404, code: 'not_found', document: { error: { details: { jointNonReceiptProof: true } } } };
+        }
+        if (path === '/ingest') return successResponse(body);
+        return { ok: false, status: 404, code: 'not_found' };
+      });
+      await h.runtime.enqueue(meta2.batchId);
+      await settle();
+      const waiting = h.spool.getEntry(meta2.batchId);
+      expect(waiting).toMatchObject({ state: 'reconcile_wait', fallbackMode: true });
+      h.clock.advance(1000);
+      await waitUntil(async () => h.spool.getEntry(meta2.batchId) === null);
+      const posts2 = h.calls.requests.filter((call) => call.path === '/ingest' && call.body.extraction.batchId === meta2.batchId);
+      expect(posts2).toHaveLength(1);
+      expect(posts2[0].body.extractor).toBe('heuristic');
+      expect(posts2[0].body.requestId).toBe(meta2.requestIdFb);
+      expect(h.calls.generate).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('fallback_metadata awaiting with no buffer checks ledger joint proof before dead-lettering', async () => {
+    const h = makeHarness({ selection: selectionAwaiting() });
+    try {
+      const meta = createFallbackMetadataInput({
+        batchId: `b_${'f'.repeat(40)}`,
+        requestIdH: `opc_${'f'.repeat(64)}_h`,
+        requestIdFb: `opc_${'f'.repeat(64)}_fb`,
+        omissionReason: 'chunks_oversize',
+        now: T0,
+      });
+      h.spool.writeFallbackMetadata(meta, { now: T0 });
+      let queried = 0;
+      h.setRequest(async (path) => {
+        if (path.startsWith('/batches/')) {
+          queried += 1;
+          return { ok: false, status: 404, code: 'not_found', document: { error: { details: { jointNonReceiptProof: true } } } };
+        }
+        return { ok: false, code: 'not_found' };
+      });
+      await h.runtime.enqueue(meta.batchId);
+      await waitUntil(async () => h.spool.getEntry(meta.batchId) === null);
+      expect(queried).toBeGreaterThanOrEqual(1);
+      expect(h.spool.getDeadLetterAudit().at(-1)).toMatchObject({
+        batchId: meta.batchId,
+        reason: 'fallback_chunks_not_retained',
+      });
+      expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
+    } finally {
+      h.close();
+    }
+  });
+});
+
+describe('B1 PR-3b repair: plugin deletion query fail-closed cleanup and prompt quotas', () => {
+  it('pre-send partial deletion removes only matched chunk, re-batches remaining with new batchId/requestId', async () => {
+    const h = makeHarness();
+    try {
+      const c1 = `c_${'a'.repeat(40)}`;
+      const c2 = `c_${'b'.repeat(40)}`;
+      const entry = writeEntry(h.spool, {
+        state: 'buffered',
+        overrides: {
+          chunks: [
+            { sourceChunkId: c1, messageId: 'u_del', role: 'user', chunkIndex: 0, contentHash: '1'.repeat(64), text: 'secret-deleted-content' },
+            { sourceChunkId: c2, messageId: 'u_keep', role: 'user', chunkIndex: 1, contentHash: '2'.repeat(64), text: 'keep-this-content' },
+          ],
+        },
+      });
+      h.setGenerate(async () => ({ ok: true, text: '[]' }));
+      h.setDeletionRequest(async (path, body) => {
+        if (body?.sourceChunkId === c1) {
+          return {
+            ok: true, status: 200,
+            data: {
+              status: 'ok',
+              matches: [{ state: 'committed', tombstoneId: 't1', recordId: 'r1', sourceChunkIds: [c1] }],
+              committed: [{ state: 'committed', tombstoneId: 't1', recordId: 'r1', sourceChunkIds: [c1] }],
+              pendingIntents: [],
+              contentHashCandidates: [],
+            },
+          };
+        }
+        return {
+          ok: true, status: 200,
+          data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] },
+        };
+      });
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.listEntries().length === 0 && h.calls.requests.some((call) => call.path === '/ingest'));
+      expect(h.spool.getEntry(entry.batchId)).toBeNull();
+      expect(h.spool.getDeadLetterAudit().some((item) => item.batchId === entry.batchId && item.reason === 'deleted_target_skipped')).toBe(true);
+      expect(h.runtime.snapshot().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+      expect(h.runtime.snapshot().deletedPartialRebatched).toBe(1);
+      expect(h.calls.generate).toHaveLength(1);
+      expect(h.calls.generate[0].prompt).not.toContain('secret-deleted-content');
+      expect(h.calls.generate[0].prompt).toContain('keep-this-content');
+      const posts = h.calls.requests.filter((call) => call.path === '/ingest');
+      expect(posts).toHaveLength(1);
+      expect(posts[0].body.extraction.batchId).not.toBe(entry.batchId);
+      expect(posts[0].body.chunks.map((chunk) => chunk.sourceChunkId)).toEqual([c2]);
+      expect(JSON.stringify(posts[0].body)).not.toContain('secret-deleted-content');
+    } finally {
+      h.close();
+    }
+  });
+
+  it('whole-batch pre-send deletion cancels without generate/ingest; sent deletion clears content and only reconciles', async () => {
+    const h = makeHarness();
+    try {
+      const entry = writeEntry(h.spool, { state: 'buffered' });
+      h.setDeletionRequest(async (path, body) => {
+        if (body?.batchId === entry.batchId) {
+          const tombstone = { state: 'committed', tombstoneId: 'tb', recordId: 'rb', sourceChunkIds: [] };
+          return {
+            ok: true, status: 200,
+            data: { status: 'ok', matches: [tombstone], committed: [tombstone], pendingIntents: [], contentHashCandidates: [] },
+          };
+        }
+        return {
+          ok: true, status: 200,
+          data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] },
+        };
+      });
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.getEntry(entry.batchId) === null);
+      expect(h.calls.generate).toHaveLength(0);
+      expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
+      expect(h.runtime.snapshot().deletedBatchesCancelled).toBeGreaterThanOrEqual(1);
+      expect(h.spool.getDeadLetterAudit().some((item) => item.batchId === entry.batchId && item.reason === 'deleted_target_skipped')).toBe(true);
+    } finally {
+      h.close();
+    }
+
+    const h2 = makeHarness();
+    try {
+      const encoded = encodeCandidates([{ kind: 'preference', data: { entity: 'user', preferenceType: 'editor', value: 'VS Code' } }]);
+      const sent = writeEntry(h2.spool, {
+        state: 'sent',
+        overrides: {
+          sent: true,
+          hostSent: true,
+          sentAt: T0,
+          candidatesEncoding: encoded.encoding,
+          candidatesJson: encoded.candidatesJson,
+          candidatesBase64: encoded.candidatesBase64,
+          candidatesHash: encoded.candidatesHash,
+        },
+      });
+      h2.setDeletionRequest(async (path, body) => {
+        if (body?.sourceChunkId) {
+          const tombstone = { state: 'committed', tombstoneId: 'ts', recordId: 'rs', sourceChunkIds: [body.sourceChunkId] };
+          return {
+            ok: true, status: 200,
+            data: { status: 'ok', matches: [tombstone], committed: [tombstone], pendingIntents: [], contentHashCandidates: [] },
+          };
+        }
+        return {
+          ok: true, status: 200,
+          data: { status: 'ok', matches: [], committed: [], pendingIntents: [], contentHashCandidates: [] },
+        };
+      });
+      h2.setRequest(async (path) => {
+        if (path.startsWith('/batches/')) {
+          return { ok: false, status: 404, code: 'not_found', document: { error: { details: { jointNonReceiptProof: true } } } };
+        }
+        return { ok: false, code: 'not_found' };
+      });
+      await h2.runtime.enqueue(sent.batchId);
+      await waitUntil(async () => h2.spool.getEntry(sent.batchId) === null);
+      expect(h2.calls.generate).toHaveLength(0);
+      expect(h2.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
+      expect(h2.runtime.snapshot().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+      expect(h2.spool.getDeadLetterAudit().some((item) => item.batchId === sent.batchId && item.reason === 'deleted_target_skipped')).toBe(true);
+    } finally {
+      h2.close();
+    }
+  });
+
+  it('deletion query unavailable fails closed to reconcile_wait without generate/ingest, then recovers when available', async () => {
+    const h = makeHarness();
+    try {
+      const entry = writeEntry(h.spool);
+      h.setDeletionRequest(async () => ({ ok: false, code: 'timeout' }));
+      await h.runtime.enqueue(entry.batchId);
+      await settle();
+      const waiting = h.spool.getEntry(entry.batchId);
+      expect(waiting).toMatchObject({
+        state: 'reconcile_wait',
+        lastErrorCode: 'deletion_query_unavailable',
+        deletionRetry: true,
+        deletionResumeState: 'buffered',
+      });
+      expect(h.calls.generate).toHaveLength(0);
+      expect(h.calls.requests.filter((call) => call.path === '/ingest')).toHaveLength(0);
+      expect(h.runtime.snapshot().deletionQueryFailures).toBeGreaterThanOrEqual(1);
+      h.setDeletionRequest(null);
+      h.clock.advance(1000);
+      await settle(30);
+      h.clock.advance(1000);
+      await waitUntil(() => h.calls.generate.length >= 1, { timeoutMs: 3000 });
+      // restored to buffered and later retry cycle completes; no stale deleted content generation before query success
+      expect(h.calls.generate.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('prompt applies §5.2 user/assistant role quotas and per-role caps with visible boundaries', async () => {
+    const h = makeHarness();
+    try {
+      const longUser = 'u'.repeat(10000);
+      const longAssistant = 'a'.repeat(10000);
+      const entry = writeEntry(h.spool, {
+        state: 'buffered',
+        overrides: {
+          chunks: [
+            { sourceChunkId: `c_${'3'.repeat(40)}`, messageId: 'u_long', role: 'user', chunkIndex: 0, contentHash: '3'.repeat(64), text: longUser },
+            { sourceChunkId: `c_${'4'.repeat(40)}`, messageId: 'a_long', role: 'assistant', chunkIndex: 0, contentHash: '4'.repeat(64), text: longAssistant },
+          ],
+        },
+      });
+      h.setGenerate(async () => ({ ok: true, text: '[]' }));
+      await h.runtime.enqueue(entry.batchId);
+      await waitUntil(async () => h.spool.getEntry(entry.batchId) === null);
+      const prompt = h.calls.generate[0].prompt;
+      const transcript = /<<<TRANSCRIPT\n([\s\S]*)\nTRANSCRIPT>>>/u.exec(prompt)?.[1];
+      const parsed = JSON.parse(transcript);
+      const userTurns = parsed.turns.filter((turn) => turn.role === 'user');
+      const assistantTurns = parsed.turns.filter((turn) => turn.role === 'assistant');
+      expect(userTurns.reduce((sum, turn) => sum + turn.text.length, 0)).toBeLessThanOrEqual(3300);
+      expect(assistantTurns.reduce((sum, turn) => sum + turn.text.length, 0)).toBeLessThanOrEqual(2100);
+      for (const turn of userTurns) expect(turn.text.length).toBeLessThanOrEqual(2000);
+      for (const turn of assistantTurns) expect(turn.text.length).toBeLessThanOrEqual(1500);
+      expect(userTurns.every((turn) => turn.transcriptTruncated === true)).toBe(true);
+      expect(assistantTurns.every((turn) => turn.transcriptTruncated === true)).toBe(true);
+      const post = h.calls.requests.find((call) => call.path === '/ingest');
+      const userChunk = post.body.chunks.find((chunk) => chunk.role === 'user');
+      const assistantChunk = post.body.chunks.find((chunk) => chunk.role === 'assistant');
+      expect(userChunk.transcriptVisibleChars).toBeLessThanOrEqual(2000);
+      expect(userChunk.transcriptTruncated).toBe(true);
+      expect(assistantChunk.transcriptVisibleChars).toBeLessThanOrEqual(1500);
+      expect(assistantChunk.transcriptTruncated).toBe(true);
+    } finally {
+      h.close();
     }
   });
 });

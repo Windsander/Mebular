@@ -2652,25 +2652,44 @@ export class MemoryService {
    * 与写生命周期共享 namespace 写锁：锁内重新读取目标再判定，删除优先于并发
    * supersede/retire/update；已删除项幂等返回，但只有 `newlyDeleted` 参与详情级联。
    */
-  private coreDeletionOrigin(node: Node): {
+  private coreDeletionOrigin(node: Node | null | undefined): {
+    domain?: string;
     clientItemId?: string;
     contentHash?: string;
     batchIds: string[];
+    requestIds: string[];
     sourceChunkIds: string[];
     threadId?: string;
   } {
+    if (!node) return { batchIds: [], requestIds: [], sourceChunkIds: [] };
     const metadata = isRecord(node.metadata) ? node.metadata : {};
     const provenance = isRecord(metadata.provenance) ? metadata.provenance : {};
     const identity = isRecord(metadata.idempotency) ? metadata.idempotency : {};
+    const internalObject = isRecord(metadata.internalObject) ? metadata.internalObject : {};
     const clientItemId = typeof metadata.clientItemId === 'string'
       ? metadata.clientItemId
       : (typeof identity.clientItemId === 'string' ? identity.clientItemId : undefined);
-    const contentHash = typeof metadata.contentHash === 'string' ? metadata.contentHash : undefined;
+    const contentHash = typeof metadata.contentHash === 'string'
+      ? metadata.contentHash
+      : (typeof internalObject.contentHash === 'string'
+        ? internalObject.contentHash
+        : (isRecord(node.content) && typeof node.content.contentHash === 'string' ? node.content.contentHash : undefined));
     const batchIds: string[] = [];
     if (isRecord(provenance.extraction) && typeof provenance.extraction.batchId === 'string') {
       batchIds.push(provenance.extraction.batchId);
     }
+    if (typeof provenance.batchId === 'string') batchIds.push(provenance.batchId);
+    if (typeof metadata.batchId === 'string') batchIds.push(metadata.batchId);
+    if (typeof identity.batchId === 'string') batchIds.push(identity.batchId);
+    const requestIds: string[] = [];
+    if (typeof identity.requestId === 'string') requestIds.push(identity.requestId);
+    if (typeof metadata.requestId === 'string') requestIds.push(metadata.requestId);
     const sourceChunkIds: string[] = [];
+    if (Array.isArray(provenance.sourceChunkIds)) {
+      for (const value of provenance.sourceChunkIds) {
+        if (typeof value === 'string') sourceChunkIds.push(value);
+      }
+    }
     if (Array.isArray(provenance.evidence)) {
       for (const entry of provenance.evidence) {
         if (isRecord(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
@@ -2678,19 +2697,50 @@ export class MemoryService {
     }
     const threadId = isRecord(node.content) && typeof node.content.threadId === 'string'
       ? node.content.threadId
-      : undefined;
+      : (typeof internalObject.threadId === 'string'
+        ? internalObject.threadId
+        : (typeof provenance.threadId === 'string' ? provenance.threadId : undefined));
     return {
+      domain: domainOfNamespace(node.namespace) || undefined,
       ...(clientItemId ? { clientItemId } : {}),
       ...(contentHash ? { contentHash } : {}),
       batchIds: [...new Set(batchIds)],
+      requestIds: [...new Set(requestIds)],
       sourceChunkIds: [...new Set(sourceChunkIds)].slice(0, 128),
       ...(threadId ? { threadId } : {}),
     };
   }
 
+  private isConfirmedPreCommitError(error: unknown): boolean {
+    const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+      ? (error as { code: string }).code
+      : '';
+    return new Set([
+      'DURABLE_BATCH_TOO_LARGE',
+      'validation_failed',
+      'progress_conflict',
+      'progress_missing',
+      'progress_expired',
+      'progress_capacity_exceeded',
+      'op_purge_filters_full',
+      'STORAGE_META_FULL',
+      'invalid_namespace',
+      'STORAGE_WRITE_REENTRANT',
+      'STORAGE_WRITE_PERMIT_REVOKED',
+      'maintenance_fence_required',
+    ]).has(code);
+  }
+
   private async appendCoreDeletionIntent(
     targets: Array<{ targetType: 'record' | 'detail'; node: Node }>,
-    options: { domain: string; scope?: string; reason: string; deletedBy: string; skip?: boolean },
+    options: {
+      domain: string;
+      scope?: string;
+      reason: string;
+      deletedBy: string;
+      actor?: Record<string, unknown>;
+      skip?: boolean;
+    },
   ): Promise<{
     ledger: MemoryDeletionLedgerLike;
     operationId: string;
@@ -2707,6 +2757,7 @@ export class MemoryService {
     }
     const origins = targets.map((target) => this.coreDeletionOrigin(target.node));
     const batchIds = [...new Set(origins.flatMap((origin) => origin.batchIds))];
+    const requestIds = [...new Set(origins.flatMap((origin) => origin.requestIds))];
     const sourceChunkIds = [...new Set(origins.flatMap((origin) => origin.sourceChunkIds))].slice(0, 128);
     const clientItemId = origins.find((origin) => origin.clientItemId)?.clientItemId;
     const contentHash = origins.find((origin) => origin.contentHash)?.contentHash;
@@ -2719,13 +2770,21 @@ export class MemoryService {
       ...(clientItemId ? { clientItemId } : {}),
       ...(contentHash ? { contentHash } : {}),
       ...(batchIds.length > 0 ? { batchIds } : {}),
+      ...(requestIds.length > 0 ? { requestIds } : {}),
       ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
       origin: { source: 'local', actorId: options.deletedBy },
+      actor: options.actor ?? { type: options.deletedBy === 'system' ? 'system' : options.deletedBy === 'user' ? 'user' : 'system' },
       requestedAt: Date.now(),
       deletedBy: options.deletedBy,
       reason: options.reason,
     };
-    const record = await ledger.appendIntent(intent);
+    let record: Record<string, unknown>;
+    try {
+      record = await ledger.appendIntent(intent);
+    } catch (error) {
+      if (error instanceof MebularError) throw error;
+      throw new MebularError('deletion intent append failed', 'deletion_ledger_unavailable');
+    }
     const operationId = typeof record?.operationId === 'string' ? record.operationId : '';
     if (!operationId) throw new MebularError('deletion intent missing operationId', 'deletion_ledger_invalid_intent');
     return { ledger, operationId, targets, domain: options.domain, deletedBy: options.deletedBy, reason: options.reason };
@@ -2750,11 +2809,12 @@ export class MemoryService {
         targetId: target.node.id,
         ...(target.targetType === 'detail' ? { detailId: target.node.id } : { recordId: target.node.id }),
         scope: target.targetType === 'detail' ? 'detail' : 'record',
-        domain: domainOfNamespace(target.node.namespace) || handle.domain,
+        domain: origin.domain ?? (domainOfNamespace(target.node.namespace) || handle.domain),
         ...(origin.threadId ? { threadId: origin.threadId } : {}),
         ...(origin.clientItemId ? { clientItemId: origin.clientItemId } : {}),
         ...(origin.contentHash ? { contentHash: origin.contentHash } : {}),
         ...(origin.batchIds.length > 0 ? { batchIds: origin.batchIds } : {}),
+        ...(origin.requestIds.length > 0 ? { requestIds: origin.requestIds } : {}),
         ...(origin.sourceChunkIds.length > 0 ? { sourceChunkIds: origin.sourceChunkIds } : {}),
         origin: { source: 'local', actorId: handle.deletedBy },
         deletedAt,
@@ -2762,7 +2822,53 @@ export class MemoryService {
         reason: handle.reason,
       };
     });
-    await handle.ledger.appendCommitted({ operationId: handle.operationId, tombstones });
+    try {
+      await handle.ledger.appendCommitted({ operationId: handle.operationId, tombstones });
+    } catch (error) {
+      if (error instanceof MebularError) throw error;
+      throw new MebularError('deletion committed append failed', 'deletion_ledger_committed_failed');
+    }
+  }
+
+  private async settleCoreDeletionCommitError(
+    handle: {
+      ledger: MemoryDeletionLedgerLike;
+      operationId: string;
+      targets: Array<{ targetType: 'record' | 'detail'; node: Node }>;
+      domain: string;
+      deletedBy: string;
+      reason: string;
+    } | null,
+    error: unknown,
+    deletedAt: number,
+  ): Promise<void> {
+    if (!handle) return;
+    if (this.isConfirmedPreCommitError(error)) {
+      if (typeof handle.ledger.appendAborted === 'function') {
+        try {
+          await handle.ledger.appendAborted({ operationId: handle.operationId, reason: 'commit_precheck_failed' });
+        } catch {
+          throw new MebularError('deletion intent abort failed', 'deletion_ledger_unavailable');
+        }
+      }
+      return;
+    }
+    let allApplied = handle.targets.length > 0;
+    for (const target of handle.targets) {
+      try {
+        const node = await this.mebular.graph.getNode(target.node.id);
+        if (node && typeof node.deletedAt !== 'number') {
+          allApplied = false;
+          break;
+        }
+      } catch {
+        allApplied = false;
+        break;
+      }
+    }
+    if (allApplied) {
+      await this.appendCoreDeletionCommitted(handle, deletedAt).catch(() => undefined);
+    }
   }
 
   async delete(ids: string[], options: { permit: WritePermit; skipDeletionLedger?: boolean }): Promise<DeleteResult> {
@@ -2852,6 +2958,7 @@ export class MemoryService {
           }
         }
       }
+      if (!batch.isEmpty) batch.precheckLimits();
       const deletionHandle = await this.appendCoreDeletionIntent([
         ...newlyDeletedNodes.map((node) => ({ targetType: 'record' as const, node })),
         ...tombstonedDetailNodes.map((node) => ({ targetType: 'detail' as const, node })),
@@ -2863,18 +2970,10 @@ export class MemoryService {
         skip: skipDeletionLedger,
       });
       if (!batch.isEmpty) {
-        batch.precheckLimits();
         try {
           await batch.commit(permit, 'memory_delete_records');
         } catch (error) {
-          if (deletionHandle) {
-            if (typeof deletionHandle.ledger.appendAborted === 'function') {
-              await deletionHandle.ledger.appendAborted({
-                operationId: deletionHandle.operationId,
-                reason: 'graph_commit_failed',
-              }).catch(() => undefined);
-            }
-          }
+          await this.settleCoreDeletionCommitError(deletionHandle, error, Date.now());
           throw error;
         }
       }
@@ -3030,6 +3129,7 @@ export class MemoryService {
 
     const results: DetailWriteResultEntry[] = [];
     const evicted: string[] = [];
+    const evictedDetailNodes: Node[] = [];
     let created = 0;
     let duplicates = 0;
     let failed = 0;
@@ -3186,6 +3286,7 @@ export class MemoryService {
         const ok = await this.tombstoneDetailInBatch(batch, evictedNode, 'quota_evicted');
         if (ok) {
           evicted.push(evictedNode.id);
+          evictedDetailNodes.push(evictedNode);
           removeDedupeFor(evictedNode.id);
         }
       }
@@ -3215,7 +3316,24 @@ export class MemoryService {
 
     if (!batch.isEmpty) {
       batch.precheckLimits();
-      await batch.commit(permit, 'memory_write_details');
+      const evictionHandle = evictedDetailNodes.length > 0
+        ? await this.appendCoreDeletionIntent(
+          evictedDetailNodes.map((node) => ({ targetType: 'detail' as const, node })),
+          {
+            domain: domainOfNamespace(evictedDetailNodes[0]!.namespace) || 'default',
+            scope: 'detail',
+            reason: 'quota_evicted',
+            deletedBy: 'system',
+          },
+        )
+        : null;
+      try {
+        await batch.commit(permit, 'memory_write_details');
+      } catch (error) {
+        await this.settleCoreDeletionCommitError(evictionHandle, error, Date.now());
+        throw error;
+      }
+      if (evictionHandle) await this.appendCoreDeletionCommitted(evictionHandle, Date.now());
     }
     return {
       results,
@@ -3350,6 +3468,7 @@ export class MemoryService {
       (ok ? deleted : notFound).push(node.id);
     }
     const deletedNodes = candidates.filter((node) => deleted.includes(node.id));
+    if (!batch.isEmpty) batch.precheckLimits();
     const deletionHandle = await this.appendCoreDeletionIntent(
       deletedNodes.map((node) => ({ targetType: 'detail' as const, node })),
       {
@@ -3357,20 +3476,15 @@ export class MemoryService {
         scope: 'detail',
         reason,
         deletedBy: actorType === 'agent' ? (options.agentId ?? 'agent') : actorType,
+        actor: { type: actorType, ...(actorType === 'agent' && options.agentId ? { agentId: options.agentId } : {}) },
         skip: options.skipDeletionLedger === true,
       },
     );
     if (!batch.isEmpty) {
-      batch.precheckLimits();
       try {
         await batch.commit(permit, 'memory_delete_details');
       } catch (error) {
-        if (deletionHandle && typeof deletionHandle.ledger.appendAborted === 'function') {
-          await deletionHandle.ledger.appendAborted({
-            operationId: deletionHandle.operationId,
-            reason: 'graph_commit_failed',
-          }).catch(() => undefined);
-        }
+        await this.settleCoreDeletionCommitError(deletionHandle, error, Date.now());
         throw error;
       }
     }
@@ -3420,6 +3534,7 @@ export class MemoryService {
         return (a.createdAt ?? 0) - (b.createdAt ?? 0) || String(a.id).localeCompare(String(b.id));
       });
     const batch = this.mebular.graph.createMutationBatch();
+    const prunedNodes: Node[] = [];
     let batchCount = 0;
     let batchEstimate = 0;
     for (const node of expired) {
@@ -3428,14 +3543,32 @@ export class MemoryService {
       if (batchCount > 0 && batchEstimate + estimate > pruneMaxBytes) break;
       if (await this.tombstoneDetailInBatch(batch, node, 'retention_expired')) {
         pruned.push(node.id);
+        prunedNodes.push(node);
       }
       batchCount += 1;
       batchEstimate += estimate;
     }
+    if (!batch.isEmpty) batch.precheckLimits();
+    const pruneHandle = prunedNodes.length > 0
+      ? await this.appendCoreDeletionIntent(
+        prunedNodes.map((node) => ({ targetType: 'detail' as const, node })),
+        {
+          domain: domainOfNamespace(prunedNodes[0]!.namespace) || 'default',
+          scope: 'detail',
+          reason: 'retention_expired',
+          deletedBy: 'system',
+        },
+      )
+      : null;
     if (!batch.isEmpty) {
-      batch.precheckLimits();
-      await batch.commit(permit, 'memory_prune_details');
+      try {
+        await batch.commit(permit, 'memory_prune_details');
+      } catch (error) {
+        await this.settleCoreDeletionCommitError(pruneHandle, error, Date.now());
+        throw error;
+      }
       options.onBatchCommitted?.();
+      if (pruneHandle) await this.appendCoreDeletionCommitted(pruneHandle, Date.now());
     }
     return pruned;
   }
@@ -4836,6 +4969,7 @@ export class MemoryService {
       }
     }
     const deletedDetailNodes = (await this.detailNodes()).filter((node) => detailsDeleted.includes(node.id));
+    if (!batch.isEmpty) batch.precheckLimits();
     const deletionHandle = await this.appendCoreDeletionIntent(
       deletedDetailNodes.map((node) => ({ targetType: 'detail' as const, node })),
       {
@@ -4846,16 +4980,10 @@ export class MemoryService {
       },
     );
     if (!batch.isEmpty) {
-      batch.precheckLimits();
       try {
         await batch.commit(permit, 'memory_cascade_detail_tombstones');
       } catch (error) {
-        if (deletionHandle && typeof deletionHandle.ledger.appendAborted === 'function') {
-          await deletionHandle.ledger.appendAborted({
-            operationId: deletionHandle.operationId,
-            reason: 'graph_commit_failed',
-          }).catch(() => undefined);
-        }
+        await this.settleCoreDeletionCommitError(deletionHandle, error, Date.now());
         throw error;
       }
     }

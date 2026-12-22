@@ -258,4 +258,62 @@ describe('ExtractionBatchLedger WAL', () => {
       chmodSync(join(unreadableDir, EXTRACTION_BATCH_LEDGER_FILE), 0o600);
     }
   });
+
+  it('rejects late received/staging/pending/aborted writes after either mode terminal wins', async () => {
+    const dir = tempDir();
+    const ledger = newLedger(dir);
+    await ledger.init();
+    const batchId = 'b_late_terminal';
+    await ledger.recordReceived({ batchId, requestId: 'opc_late_fb', mode: 'fallback', immutableBodyHash: HASH });
+    await ledger.recordTerminal({ batchId, requestId: 'opc_late_fb', mode: 'fallback', outcome: 'completed' });
+    const file = join(dir, EXTRACTION_BATCH_LEDGER_FILE);
+    const linesBefore = readFileSync(file, 'utf8').trim().split('\n').length;
+    const lateReceived = await ledger.recordReceived({
+      batchId, requestId: 'opc_late_h', mode: 'host', immutableBodyHash: HASH,
+    });
+    expect(lateReceived.appended).toBe(false);
+    expect(lateReceived.duplicate).toBe(true);
+    expect(lateReceived.firstWins).toBe(true);
+    const lateStaging = await ledger.recordStaging({
+      batchId, requestId: 'opc_late_h', mode: 'host', stagingRef: 'stg_late',
+    });
+    expect(lateStaging.appended).toBe(false);
+    expect(lateStaging.duplicate).toBe(true);
+    const lateIngesting = await ledger.recordIngesting({
+      batchId, requestId: 'opc_late_h', mode: 'host', bodyHash: HASH,
+    });
+    expect(lateIngesting.appended).toBe(false);
+    const latePending = await ledger.recordPending({
+      batchId, requestId: 'opc_late_h', mode: 'host', pendingExtractionId: 'ext_late',
+    });
+    expect(latePending.appended).toBe(false);
+    const lateAborted = await ledger.recordAborted({
+      batchId, requestId: 'opc_late_h', mode: 'host', reason: 'late',
+    });
+    expect(lateAborted.appended).toBe(false);
+    const lateTerminal = await ledger.recordTerminal({
+      batchId, requestId: 'opc_late_h', mode: 'host', outcome: 'terminal_failed',
+    });
+    expect(lateTerminal.appended).toBe(false);
+    expect(lateTerminal.firstWins).toBe(true);
+    expect(readFileSync(file, 'utf8').trim().split('\n').length).toBe(linesBefore);
+    const summary = ledger.getSummary(batchId);
+    expect(summary).toMatchObject({ terminalOutcome: 'completed', terminalRequestId: 'opc_late_fb' });
+    expect(summary?.outcomes.h).toBeUndefined();
+
+    // Host terminal first then late fallback request is also ignored.
+    const batchId2 = 'b_late_host_first';
+    await ledger.recordReceived({ batchId: batchId2, requestId: 'opc_h_1', mode: 'host', immutableBodyHash: HASH });
+    await ledger.recordTerminal({ batchId: batchId2, requestId: 'opc_h_1', mode: 'host', outcome: 'completed' });
+    const lateFb = await ledger.recordReceived({
+      batchId: batchId2, requestId: 'opc_h_1_fb', mode: 'fallback', immutableBodyHash: HASH,
+    });
+    expect(lateFb.appended).toBe(false);
+    expect(lateFb.firstWins).toBe(true);
+    const lateFbStage = await ledger.recordStaging({
+      batchId: batchId2, requestId: 'opc_h_1_fb', mode: 'fallback', stagingRef: 'stg_late_fb',
+    });
+    expect(lateFbStage.appended).toBe(false);
+    expect(ledger.getSummary(batchId2)?.outcomes.fb).toBeUndefined();
+  });
 });

@@ -603,6 +603,7 @@ export class SettlementRuntime {
       onSettled: (item, data) => (item.endpoint === '/detail' || item.meta?.kind === 'record'
         ? this.ingest.applyReplayedOutbox(item, data)
         : this.objects.applyReplayedItem(item, data)),
+      onBeforeReplay: (item) => this.ingest.prepareOutboxReplayForDeletion(item),
       onComplete: async (item, outcome) => {
         if (outcome === 'dead') {
           void this.diagnostics?.append('error', 'outbox_dead', {

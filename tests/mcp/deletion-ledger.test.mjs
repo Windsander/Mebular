@@ -173,11 +173,13 @@ describe('DeletionLedger direct contract', () => {
       domain: 'task:th_1', threadId: 'th_1', requestId: 'req_new_after', sourceChunkIds: ['c_new_after'], createdAt: T0 + 500,
     }).blocked).toBe(false);
     expect(ledger.matchesDeletion({ domain: 'task:th_1', threadId: 'th_1', createdAt: T0 + 50 }).blocked).toBe(true);
-    // Query contentHash filter returns candidates marked contentHashOnly.
+    // contentHash-only query returns candidates in a separate field (never committed/matches proof).
     const byHash = await ledger.query({ contentHash: 'a'.repeat(64) });
-    expect(byHash.committed).toHaveLength(1);
+    expect(byHash.committed).toHaveLength(0);
+    expect(byHash.matches).toHaveLength(0);
+    expect(byHash.contentHashCandidates).toHaveLength(1);
     expect(byHash.contentHashOnly).toBe(true);
-    expect(byHash.committed[0].contentHashOnly).toBe(true);
+    expect(byHash.contentHashCandidates[0].contentHashOnly).toBe(true);
     const byThread = await ledger.query({ threadId: 'th_1', domain: 'task:th_1' });
     expect(byThread.committed.some((entry) => entry.recordId === 'rec_thread')).toBe(true);
   });

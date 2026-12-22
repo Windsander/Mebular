@@ -377,14 +377,23 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
     expect(finalBody.data.outcomes.fb.state).toBe('terminal');
     expect(finalBody.data.outcomes.h.state).toBe('prewrite_rejected');
 
-    // A later host rejection cannot masquerade as prewrite_rejected after terminal.
+    // A later host request after terminal is ignored: first terminal wins, no
+    // new staging/extraction/prewrite attempt outcome or fallbackEligible.
     const lateReject = await postJson(
       `${harness.server.url}/ingest`,
       b1Body({ batchId: 'b_pre_1', requestId: 'opc_pre_1_h2', agentId: 'bad id!', candidates: [], extractor: 'host' }),
       authHeaders({ 'idempotency-key': 'opc_pre_1_h2' }),
     );
-    expect(lateReject.status).toBe(400);
-    expect(lateReject.body.error.details?.fallbackEligible).toBeUndefined();
+    expect(lateReject.status).toBe(200);
+    expect(lateReject.body.data.duplicate).toBe(true);
+    expect(lateReject.body.data.warnings).toContain('batch_outcome_already_recorded');
+    expect(lateReject.body.error).toBeUndefined();
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+    const afterLate = await fetch(`${harness.server.url}/batches/b_pre_1?since=1700000000000`, { headers: authHeaders() });
+    const afterLateBody = await afterLate.json() as any;
+    expect(afterLateBody.data).toMatchObject({ state: 'terminal', terminalOutcome: 'completed' });
+    expect(afterLateBody.data.outcomes.fb.state).toBe('terminal');
+    expect(afterLateBody.data.outcomes.h2).toBeUndefined();
   });
 
   it('returns not_found only under joint non-receipt proof and unknown for seen/compaction/staging/missing since', async () => {
@@ -466,6 +475,112 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
     const outbox = await fetch(`${harness.server.url}/batches/b_missing_4?since=123`, { headers: authHeaders() });
     expect(outbox.status).toBe(200);
     expect((await outbox.json() as any).data).toMatchObject({ state: 'unknown', reason: 'outbox_present', inflight: true });
+  });
+
+  it('late HTTP _h/_fb after either terminal is ignored with no staging/extraction side effects; concurrent first terminal wins', async () => {
+    const harness = await setup();
+    const firstHost = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({ batchId: 'b_late_http', requestId: 'opc_late_http_h', candidates: [], extractor: 'host' }),
+      authHeaders({ 'idempotency-key': 'opc_late_http_h' }),
+    );
+    expect(firstHost.status).toBe(200);
+    expect(firstHost.body.data.extraction.status).toBe('completed');
+    const lateFallback = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({ batchId: 'b_late_http', requestId: 'opc_late_http_fb', extractor: 'heuristic' }),
+      authHeaders({ 'idempotency-key': 'opc_late_http_fb' }),
+    );
+    expect(lateFallback.status).toBe(200);
+    expect(lateFallback.body.data.duplicate).toBe(true);
+    expect(lateFallback.body.data.warnings).toContain('batch_outcome_already_recorded');
+    expect(lateFallback.body.data.records).toEqual([]);
+    expect(lateFallback.body.data.stagingChunkIds).toEqual([]);
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+    const summary = await fetch(`${harness.server.url}/batches/b_late_http?since=1700000000000`, { headers: authHeaders() });
+    const summaryBody = await summary.json() as any;
+    expect(summaryBody.data).toMatchObject({ state: 'terminal', terminalOutcome: 'completed' });
+    expect(summaryBody.data.outcomes.fb).toBeUndefined();
+
+    const [left, right] = await Promise.all([
+      postJson(
+        `${harness.server.url}/ingest`,
+        b1Body({ batchId: 'b_concurrent', requestId: 'opc_concurrent_h', candidates: [], extractor: 'host' }),
+        authHeaders({ 'idempotency-key': 'opc_concurrent_h' }),
+      ),
+      postJson(
+        `${harness.server.url}/ingest`,
+        b1Body({ batchId: 'b_concurrent', requestId: 'opc_concurrent_fb', extractor: 'heuristic' }),
+        authHeaders({ 'idempotency-key': 'opc_concurrent_fb' }),
+      ),
+    ]);
+    expect(left.status).toBe(200);
+    expect(right.status).toBe(200);
+    const duplicateCount = [left, right].filter((response) => response.body.data.duplicate === true).length;
+    expect(duplicateCount).toBe(1);
+    const concurrentSummary = await fetch(`${harness.server.url}/batches/b_concurrent?since=1700000000000`, { headers: authHeaders() });
+    const concurrentBody = await concurrentSummary.json() as any;
+    expect(concurrentBody.data).toMatchObject({ state: 'terminal', terminalOutcome: 'completed' });
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+  });
+
+  it('filters deleted staging chunks and outbox items using the local deletion ledger mirror', async () => {
+    const harness = await setup();
+    const ledgerPath = join(harness.dataDir, 'deletion-ledger.jsonl');
+    await writeFile(ledgerPath, `${JSON.stringify({
+      recordType: 'deletion',
+      ledgerVersion: 1,
+      event: 'committed',
+      operationId: 'delop_1',
+      tombstoneId: 'del_1',
+      recordId: 'rec_deleted',
+      scope: 'record',
+      domain: 'agent:opencode',
+      clientItemId: 'ci_deleted',
+      batchIds: ['b_chunk_filter'],
+      requestIds: ['req_deleted'],
+      deletedAt: 1_700_000_000_000,
+    })}\n`, { mode: 0o600 });
+    const skipped = await postJson(
+      `${harness.server.url}/ingest`,
+      b1Body({ batchId: 'b_chunk_filter', requestId: 'opc_chunk_filter_h', candidates: [], extractor: 'host' }),
+      authHeaders({ 'idempotency-key': 'opc_chunk_filter_h' }),
+    );
+    expect(skipped.status).toBe(200);
+    expect(skipped.body.data.warnings).toContain('deleted_target_skipped');
+    expect(skipped.body.data.accepted.chunks).toBe(0);
+    expect(skipped.body.data.stagingChunkIds).toEqual([]);
+    expect(harness.stub.writeCalls).toBe(0);
+    expect(await harness.local.store.listStagingChunks({ includeExpired: true })).toHaveLength(0);
+    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(1);
+
+    const enqueued = await harness.local.outbox.enqueue({
+      id: 'ob_del_filter_1',
+      requestId: 'req_del_filter_1',
+      endpoint: '/write',
+      method: 'POST',
+      body: {
+        requestId: 'req_del_filter_1',
+        actor: { type: 'agent', agentId: 'opencode' },
+        items: [
+          { clientItemId: 'ci_deleted', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'deleted' } },
+          { clientItemId: 'ci_kept', domain: 'agent:opencode', kind: 'fact', content: { subject: 'user', predicate: 'note', object: 'kept' } },
+        ],
+      },
+      createdAt: 1_700_000_000_000,
+      meta: { kind: 'record' },
+    });
+    expect(enqueued.duplicate).toBe(false);
+    const decision = await harness.runtime.ingest.prepareOutboxReplayForDeletion(enqueued.item);
+    expect(decision).toEqual({ action: 'settled' });
+    const active = await harness.local.outbox.list();
+    // Direct hook call enqueues the filtered replacement; the real replayer then
+    // settles the old leased item (idempotency/lease completion is covered elsewhere).
+    const replacement = active.find((item) => item.requestId !== 'req_del_filter_1');
+    expect(replacement).toBeTruthy();
+    const body = replacement?.body as { items?: Array<{ clientItemId?: string }> } | undefined;
+    expect(body?.items?.map((item) => item.clientItemId)).toEqual(['ci_kept']);
+    expect(harness.runtime.ingest.stats().deletedTargetSkipped).toBeGreaterThanOrEqual(2);
   });
 
   it('fails closed with unknown for corrupt ledger and 503 no side effects on new ingest', async () => {

@@ -152,6 +152,47 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     }
   });
 
+  it('keeps 64/128/256-token multi-word classify and directness bounded with deterministic scope offsets', () => {
+    const value = 'VS Code';
+    const texts = new Map<number, string>();
+    for (const count of [64, 128, 256]) {
+      const words = Array.from({ length: count - 4 }, (_, index) => `w${index % 10}`).join(' ');
+      texts.set(count, `I use VS Code ${words}`);
+    }
+    for (const text of texts.values()) {
+      for (let warm = 0; warm < 5; warm += 1) classifyB1Evidence(text, value);
+    }
+    const medians = new Map<number, number>();
+    for (const [count, text] of texts) {
+      const samples: number[] = [];
+      for (let round = 0; round < 5; round += 1) {
+        const started = process.hrtime.bigint();
+        for (let rep = 0; rep < 10; rep += 1) {
+          classifyB1Evidence(text, value);
+        }
+        samples.push(Number(process.hrtime.bigint() - started) / 1e6 / 10);
+      }
+      samples.sort((left, right) => left - right);
+      medians.set(count, samples[2]!);
+    }
+    for (const count of [64, 128, 256]) {
+      expect({ count, median: medians.get(count)! }).toEqual({ count, median: expect.any(Number) });
+      expect(medians.get(count)!).toBeLessThan(80);
+    }
+    expect(medians.get(256)!).toBeLessThan(Math.max(medians.get(64)! * 12, 60));
+    for (const count of [64, 128, 256]) {
+      const text = texts.get(count)!;
+      const first = classifyB1Evidence(text, value);
+      const second = classifyB1Evidence(text, value);
+      expect(second).toEqual(first);
+      expect(first.scope.end).toBe(text.length);
+      expect(first.blockers.length).toBeLessThanOrEqual(32);
+      const direct = classifyB1Directness(text, value);
+      expect(direct.trusted).toBe(first.outcome === 'direct');
+      expect(classifyB1Directness(text, value)).toEqual(direct);
+    }
+  });
+
   it('fails closed on oversized context chunk in O(1) without scanning or OOM', () => {
     const hugeChunk = '```\n' + 'x'.repeat(2_000_000);
     const started = Date.now();
@@ -199,6 +240,11 @@ const texts = [
   "John's decision ".repeat(40),
 ];
 const groups = [];
+const multiTokenTexts = [64, 128, 256].map((count) => {
+  const words = [];
+  for (let i = 0; i < count - 4; i += 1) words.push('w' + (i % 10));
+  return 'I use VS Code ' + words.join(' ');
+});
 for (let i = 0; i < values.length; i += 1) {
   const v = values[i];
   groups.push(texts.map((text) => text.split('VALUE').join(v).slice(0, 2200)));
@@ -214,6 +260,14 @@ function run(rounds) {
         if (decision.scope.start !== 0 || decision.scope.end !== text.length) throw new Error('scope offset');
         count += 1;
       }
+    }
+    for (const text of multiTokenTexts) {
+      const decision = ev.classifyB1Evidence(text, 'VS Code');
+      if (decision.blockers.length > 32) throw new Error('multi-token blocker cap violated');
+      if (decision.scope.start !== 0 || decision.scope.end !== text.length) throw new Error('multi-token scope offset');
+      const direct = ev.classifyB1Directness(text, 'VS Code');
+      if (typeof direct.trusted !== 'boolean' || direct.trusted) throw new Error('multi-token directness failed');
+      count += 1;
     }
   }
   return count;

@@ -284,6 +284,8 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
       hasB1NegationCue: ["n't"],
       tokenIsInflectedClosedVerb: ['s', 'es', 'ed', 'd', 'e'],
       tokenIsGerundClosedVerb: ['ing', 'e'],
+      tokenIsInflectedFolded: ['s', 'es', 'ed', 'd', 'e'],
+      tokenIsGerundFolded: ['ing', 'e'],
     };
     const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
     const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;

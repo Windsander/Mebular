@@ -13,7 +13,7 @@ import {
 } from './evidence-grammar.js';
 
 export function normalizeB1PossessiveSpacing(input: string): string {
-  return input.replace(/([\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{S}\p{Cf}])\s*['’]\s*s\b/gu, "$1's");
+  return input.replace(/([\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{S}\p{Cf}])\s*['’\u02BC]\s*s\b/gu, "$1's");
 }
 
 // Linear UTF-16 scan with original offsets; Latin
@@ -30,7 +30,8 @@ export interface B1Token {
 }
 
 export function normalizeB1TokenNorm(raw: string): string {
-  return normalizeB1(raw).toLowerCase().replace(/’/gu, "'");
+  if (/^[\x21-\x7E]*$/u.test(raw)) return raw.toLowerCase();
+  return normalizeB1(raw).toLowerCase().replace(/[’\u02BC]/gu, "'");
 }
 
 export function isB1HanChar(ch: string): boolean {
@@ -43,7 +44,7 @@ export function consumeB1LatinAtom(text: string, start: number): number {
     const cp = text.codePointAt(index);
     if (cp === undefined) break;
     const ch = String.fromCodePoint(cp);
-    if (/[\p{Script=Latin}\p{M}0-9\p{Nd}_'’+\-#]/u.test(ch)) { index += ch.length; continue; }
+    if (/[\p{Script=Latin}\p{M}0-9\p{Nd}_'’\u02BC+\-#]/u.test(ch)) { index += ch.length; continue; }
     if (ch === '.' && index + 1 < text.length
       && /[0-9]/u.test(text[index - 1] ?? '')
       && /[0-9]/u.test(text[index + 1] ?? '')) {
@@ -106,6 +107,17 @@ interface B1CanonicalCueEntry {
   readonly categories: readonly B1GrammarCategory[];
   readonly parts: readonly (readonly string[])[];
 }
+interface B1TokenMeta {
+  token: B1Token;
+  folded: string;
+  rawClean: string;
+  formatOnly: boolean;
+  zeroWidth: boolean;
+  joiner: boolean;
+  atom: boolean;
+  invisible: boolean;
+  glueClosed?: boolean;
+}
 const B1_CANONICAL_CUES: Readonly<Record<string, B1CanonicalCueEntry>> = (() => {
   const table: Record<string, { categories: B1GrammarCategory[]; parts: string[][] }> = Object.create(null);
   for (const category of B1_GLUED_BLOCKED_CATEGORIES) {
@@ -142,13 +154,10 @@ function nextNonPunctToken(tokens: readonly B1Token[], index: number, endBound: 
   return -1;
 }
 export function foldB1ClosedToken(norm: string): string {
+  if (/^[\x20-\x7E]*$/u.test(norm)) return norm.toLowerCase().replace(/[_'`.\-\s]/gu, '');
   return norm
-    .normalize('NFKC')
     .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .replace(/[\p{Cf}\u00AD\uFEFF]/gu, '')
-    .replace(/[-_'’‘`.·・\u2010-\u2015\u2212]/gu, '')
-    .replace(/\s+/gu, '')
+    .replace(/[\p{M}\p{Cf}\u00AD\uFEFF_'’‘`.·・\u02BC\u2010-\u2015\u2212\s-]/gu, '')
     .toLowerCase();
 }
 export interface B1ClosedCueMatch {
@@ -165,17 +174,17 @@ function b1RawCleanupToken(raw: string): string {
   return raw.replace(/[\p{Cf}\u00AD\uFEFF]/gu, '').toLowerCase();
 }
 function b1DerivedCueCategories(folded: string, category?: B1GrammarCategory): readonly B1GrammarCategory[] | null {
-  const inflected = tokenIsInflectedClosedVerb(folded);
-  const gerund = tokenIsGerundClosedVerb(folded);
+  const inflected = tokenIsInflectedFolded(folded);
+  const gerund = tokenIsGerundFolded(folded);
   if (!inflected && !gerund) return null;
   if (category) {
     if (category === 'enReportVerbs') return inflected ? [category] : null;
     if (category === 'enPerception') {
-      return tokenIsInflectedClosedVerb(folded, 'enPerception') ? [category] : null;
+      return tokenIsInflectedFolded(folded, 'enPerception') ? [category] : null;
     }
     if (category === 'enAssertVerbs' || category === 'enHedge' || category === 'enAuxDo'
       || category === 'enDirectiveVerb' || category === 'enDirectiveFrame') {
-      const stemMatch = tokenIsInflectedClosedVerb(folded, category);
+      const stemMatch = tokenIsInflectedFolded(folded, category);
       const gerundMatch = category === 'enAssertVerbs' && gerund;
       return stemMatch || gerundMatch ? [category] : null;
     }
@@ -185,14 +194,21 @@ function b1DerivedCueCategories(folded: string, category?: B1GrammarCategory): r
     ? ['enReportVerbs', 'enPerception', 'enAssertVerbs', 'enHedge', 'enAuxDo', 'enDirectiveVerb', 'enDirectiveFrame']
     : ['enAssertVerbs'];
 }
-function b1TokenIsCueJoiner(token: B1Token): boolean {
-  if (token.kind === 'symbol') return tokenIsFormatOnlySymbol(token) || tokenIsJoinableZeroWidth(token);
-  if (token.kind === 'punct') return foldB1ClosedToken(token.norm) === '';
-  return false;
+function buildB1TokenMeta(tokens: readonly B1Token[]): B1TokenMeta[] {
+  return tokens.map((token) => {
+    const folded = foldB1ClosedToken(token.norm);
+    const rawClean = b1RawCleanupToken(token.raw);
+    const formatOnly = tokenIsFormatOnlySymbol(token);
+    const zeroWidth = tokenIsJoinableZeroWidth(token);
+    const atom = (token.kind === 'word' || token.kind === 'cjk' || token.kind === 'other-letter')
+      && folded.length > 0;
+    const joiner = !atom && (formatOnly || zeroWidth || folded.length === 0);
+    const invisible = joiner && token.kind !== 'punct';
+    return { token, folded, rawClean, formatOnly, zeroWidth, joiner, atom, invisible };
+  });
 }
-function b1SingleTokenCueClean(token: B1Token, canonical: string, entry: B1CanonicalCueEntry): boolean {
-  const rawClean = b1RawCleanupToken(token.raw);
-  if (rawClean !== canonical) return false;
+function b1SingleTokenCueClean(meta: B1TokenMeta, canonical: string, entry: B1CanonicalCueEntry): boolean {
+  if (meta.rawClean !== canonical) return false;
   return entry.parts.some((parts) => parts.length === 1 && parts[0] === canonical);
 }
 function b1CueMatchIsClean(
@@ -206,9 +222,9 @@ function b1CueMatchIsClean(
     && parts.every((part, index) => part === atomCanonicals[index]));
 }
 function b1FillCueResult(
+  metas: readonly B1TokenMeta[],
   startToken: number,
   endToken: number,
-  tokens: readonly B1Token[],
   cue: string,
   categories: readonly B1GrammarCategory[],
   phrase: boolean,
@@ -217,7 +233,7 @@ function b1FillCueResult(
   return {
     startToken,
     endToken,
-    offset: tokens[startToken]!.start,
+    offset: metas[startToken]!.token.start,
     cue,
     categories,
     phrase,
@@ -226,69 +242,114 @@ function b1FillCueResult(
   };
 }
 function b1MatchClosedCueStartingAt(
-  tokens: readonly B1Token[],
+  metas: readonly B1TokenMeta[],
   i: number,
   boundEnd: number,
   category: B1GrammarCategory | undefined,
   maxLen: number,
-  maxTokens: number,
+  maxAtoms: number,
 ): B1ClosedCueMatch | null {
-  const first = tokens[i]!;
-  if (first.kind !== 'word' && first.kind !== 'cjk' && first.kind !== 'other-letter') return null;
-  const firstCanonical = foldB1ClosedToken(first.norm);
+  const first = metas[i]!;
+  if (!first.atom) return null;
+  const firstCanonical = first.folded;
   if (!firstCanonical || firstCanonical.length > maxLen) return null;
   let best: B1ClosedCueMatch | null = null;
   const singleEntry = B1_CANONICAL_CUES[firstCanonical];
   if (singleEntry && (!category || singleEntry.categories.includes(category))) {
     const clean = b1SingleTokenCueClean(first, firstCanonical, singleEntry);
-    best = b1FillCueResult(i, i, tokens, firstCanonical, singleEntry.categories,
+    best = b1FillCueResult(metas, i, i, firstCanonical, singleEntry.categories,
       singleEntry.parts.some((parts) => parts.length > 1), clean);
   }
   const derived = b1DerivedCueCategories(firstCanonical, category);
   if (derived) {
-    const clean = b1RawCleanupToken(first.raw) === firstCanonical;
-    best = b1FillCueResult(i, i, tokens, firstCanonical, derived, false, clean);
+    const clean = first.rawClean === firstCanonical;
+    best = b1FillCueResult(metas, i, i, firstCanonical, derived, false, clean);
   }
   let acc = '';
   let atoms = 0;
   let hadJoiner = false;
   let hadRawNoise = false;
+  let runInvisible = 0;
+  let runAll = 0;
+  let totalJoiners = 0;
   const atomCanonicals: string[] = [];
-  for (let j = i; j < boundEnd && j - i < maxTokens; j += 1) {
-    const token = tokens[j]!;
-    if (j > i && !(token.kind === 'word' || token.kind === 'cjk' || token.kind === 'other-letter')) {
-      if (b1TokenIsCueJoiner(token)) {
-        hadJoiner = true;
-        continue;
+  for (let j = i; j < boundEnd; j += 1) {
+    const meta = metas[j]!;
+    if (!meta.atom) {
+      if (!meta.joiner) break;
+      totalJoiners += 1;
+      runAll += 1;
+      if (meta.invisible) runInvisible += 1;
+      if (runInvisible > 4 || runAll > 8 || totalJoiners > 2 * maxAtoms) {
+        return b1FillCueResult(metas, i, j - 1, acc, B1_GLUED_BLOCKED_CATEGORIES, true, false);
       }
-      break;
-    }
-    const canonical = foldB1ClosedToken(token.norm);
-    if (!canonical) {
       hadJoiner = true;
       continue;
     }
-    if (b1RawCleanupToken(token.raw) !== canonical) hadRawNoise = true;
+    if (atoms + 1 > maxAtoms) break;
+    runInvisible = 0;
+    runAll = 0;
+    const canonical = meta.folded;
     acc += canonical;
     atoms += 1;
     atomCanonicals.push(canonical);
+    if (meta.rawClean !== canonical) hadRawNoise = true;
     if (acc.length > maxLen) break;
     if (atoms >= 2) {
       const entry = B1_CANONICAL_CUES[acc];
       if (entry && (!category || entry.categories.includes(category))) {
         const clean = b1CueMatchIsClean(atomCanonicals, hadJoiner, hadRawNoise, entry);
-        best = b1FillCueResult(i, j, tokens, acc, entry.categories,
+        best = b1FillCueResult(metas, i, j, acc, entry.categories,
           entry.parts.every((parts) => parts.length > 1), clean);
       } else {
         const derivedMulti = b1DerivedCueCategories(acc, category);
         if (derivedMulti) {
           const clean = !hadJoiner && !hadRawNoise && atomCanonicals.length === 1;
-          best = b1FillCueResult(i, j, tokens, acc, derivedMulti, false, clean);
+          best = b1FillCueResult(metas, i, j, acc, derivedMulti, false, clean);
         }
       }
     }
   }
   return best;
+}
+function b1SpanFindClosedCueWithMeta(
+  metas: readonly B1TokenMeta[],
+  start: number,
+  end: number,
+  category?: B1GrammarCategory,
+): B1ClosedCueMatch | null {
+  const maxLen = b1GrammarMaxCueLength();
+  const maxTokens = b1GrammarMaxCueTokens();
+  const prefixes = category
+    ? b1GrammarList(category).map((entry) => foldB1ClosedToken(entry))
+    : null;
+  const boundStart = Math.max(0, start);
+  const boundEnd = Math.min(metas.length, end);
+  for (let i = boundStart; i < boundEnd; i += 1) {
+    const meta = metas[i]!;
+    if (!meta.atom) {
+      if (!meta.joiner) continue;
+      let runInvisible = 0;
+      let runAll = 0;
+      let totalJoiners = 0;
+      for (let j = i; j < boundEnd; j += 1) {
+        const current = metas[j]!;
+        if (!current.joiner) break;
+        totalJoiners += 1;
+        runAll += 1;
+        if (current.invisible) runInvisible += 1;
+        if (runInvisible > 4 || runAll > 8 || totalJoiners > 2 * maxTokens) {
+          return b1FillCueResult(metas, i, j - 1, '', B1_GLUED_BLOCKED_CATEGORIES, true, false);
+        }
+      }
+      continue;
+    }
+    if (prefixes && !tokenIsInflectedFolded(meta.folded) && !tokenIsGerundFolded(meta.folded)
+      && !prefixes.some((prefix) => prefix.startsWith(meta.folded))) continue;
+    const match = b1MatchClosedCueStartingAt(metas, i, boundEnd, category, maxLen, maxTokens);
+    if (match) return match;
+  }
+  return null;
 }
 export function b1SpanFindClosedCue(
   tokens: readonly B1Token[],
@@ -296,15 +357,7 @@ export function b1SpanFindClosedCue(
   end: number,
   category?: B1GrammarCategory,
 ): B1ClosedCueMatch | null {
-  const maxLen = b1GrammarMaxCueLength();
-  const maxTokens = b1GrammarMaxCueTokens();
-  const boundStart = Math.max(0, start);
-  const boundEnd = Math.min(tokens.length, end);
-  for (let i = boundStart; i < boundEnd; i += 1) {
-    const match = b1MatchClosedCueStartingAt(tokens, i, boundEnd, category, maxLen, maxTokens);
-    if (match) return match;
-  }
-  return null;
+  return b1SpanFindClosedCueWithMeta(buildB1TokenMeta(tokens), start, end, category);
 }
 export function b1SpanHasClosedCue(
   tokens: readonly B1Token[],
@@ -312,17 +365,15 @@ export function b1SpanHasClosedCue(
   end: number,
   category?: B1GrammarCategory,
 ): boolean {
-  return b1SpanFindClosedCue(tokens, start, end, category) !== null;
+  return b1SpanFindClosedCueWithMeta(buildB1TokenMeta(tokens), start, end, category) !== null;
 }
 function b1SpanStartsClosedCue(
-  tokens: readonly B1Token[],
+  metas: readonly B1TokenMeta[],
   index: number,
   endBound: number,
 ): B1ClosedCueMatch | null {
-  const maxTokens = b1GrammarMaxCueTokens();
-  const limit = Math.min(endBound, index + maxTokens);
-  return b1MatchClosedCueStartingAt(tokens, index, limit, undefined,
-    b1GrammarMaxCueLength(), maxTokens);
+  return b1MatchClosedCueStartingAt(metas, index, endBound, undefined,
+    b1GrammarMaxCueLength(), b1GrammarMaxCueTokens());
 }
 function b1CueBlocksValueAt(cue: B1ClosedCueMatch): boolean {
   if (cue.endToken > cue.startToken || cue.phrase) return true;
@@ -331,7 +382,7 @@ function b1CueBlocksValueAt(cue: B1ClosedCueMatch): boolean {
 function foldedHasAnyClosedCue(folded: string, excludeDet = false): boolean {
   const entry = B1_CANONICAL_CUES[folded];
   if (entry && entry.categories.some((category) => !excludeDet || category !== 'enDet')) return true;
-  return tokenIsInflectedClosedVerb(folded) || tokenIsGerundClosedVerb(folded);
+  return tokenIsInflectedFolded(folded) || tokenIsGerundFolded(folded);
 }
 export function foldB1SurfaceText(text: string): string {
   return text
@@ -339,15 +390,15 @@ export function foldB1SurfaceText(text: string): string {
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
     .replace(/[\p{Cf}\u00AD\uFEFF]/gu, '')
+    .replace(/\u02BC/gu, "'")
     .toLowerCase();
 }
 export function b1TextHasPossessiveCue(text: string): boolean {
-  if (typeof text !== 'string' || (!text.includes("'") && !text.includes('’'))) return false;
+  if (typeof text !== 'string' || (!text.includes("'") && !text.includes('’') && !text.includes('\u02BC'))) return false;
   const cleaned = foldB1SurfaceText(text);
   return /['’]\s*s(?!\p{L})/u.test(cleaned);
 }
-export function tokenIsInflectedClosedVerb(norm: string, category?: B1GrammarCategory): boolean {
-  const folded = foldB1ClosedToken(norm);
+function tokenIsInflectedFolded(folded: string, category?: B1GrammarCategory): boolean {
   if (folded.length < 3) return false;
   const stems: string[] = [];
   if (folded.endsWith('s')) stems.push(folded.slice(0, -1));
@@ -368,8 +419,8 @@ export function tokenIsInflectedClosedVerb(norm: string, category?: B1GrammarCat
   }
   return false;
 }
-export function tokenIsGerundClosedVerb(norm: string): boolean {
-  const folded = foldB1ClosedToken(norm);
+export function tokenIsInflectedClosedVerb(norm: string, category?: B1GrammarCategory): boolean { return tokenIsInflectedFolded(foldB1ClosedToken(norm), category); }
+function tokenIsGerundFolded(folded: string): boolean {
   if (!folded.endsWith('ing') || folded.length < 5) return false;
   const base = folded.slice(0, -3);
   const stems = [base, `${base}e`];
@@ -385,6 +436,7 @@ export function tokenIsGerundClosedVerb(norm: string): boolean {
   }
   return false;
 }
+export function tokenIsGerundClosedVerb(norm: string): boolean { return tokenIsGerundFolded(foldB1ClosedToken(norm)); }
 function tokenIsFormatOnlySymbol(token: B1Token): boolean {
   if (token.kind !== 'symbol') return false;
   return token.raw.replace(/[\p{Cf}\uFE0F]/gu, '').length === 0;
@@ -459,9 +511,6 @@ function tokenIsValueConnector(tokens: readonly B1Token[], index: number, endBou
   }
   return true;
 }
-function foldedIsAnyGluedClosedToken(folded: string): boolean {
-  return foldedHasAnyClosedCue(folded);
-}
 function foldedSpanHasClosedStructure(combined: string, formatJoined: boolean, slashJoined: boolean): boolean {
   const maxLen = b1GrammarMaxHintLength();
   if (combined.length >= 2 && foldedHasAnyClosedCue(combined)) return true;
@@ -475,72 +524,81 @@ function foldedSpanHasClosedStructure(combined: string, formatJoined: boolean, s
   }
   return false;
 }
+function b1LeadingDetGlueAt(
+  metas: readonly B1TokenMeta[],
+  index: number,
+  endBound: number,
+): boolean {
+  const meta = metas[index]!;
+  if (meta.token.kind !== 'word' || !meta.atom || !isB1GrammarToken('enDet', meta.folded)) return false;
+  let runInvisible = 0;
+  let runAll = 0;
+  let totalJoiners = 0;
+  for (let cursor = index + 1; cursor < endBound; cursor += 1) {
+    const next = metas[cursor]!;
+    if (next.token.start !== metas[cursor - 1]!.token.end) break;
+    if (next.atom) return /^\p{Lu}/u.test(next.token.raw);
+    if (!next.joiner) break;
+    totalJoiners += 1;
+    runAll += 1;
+    if (next.invisible) runInvisible += 1;
+    if (runInvisible > 4 || runAll > 8 || totalJoiners > 2 * b1GrammarMaxCueTokens()) return true;
+  }
+  return false;
+}
 function spanStartsFoldedClosedWord(
   tokens: readonly B1Token[],
+  metas: readonly B1TokenMeta[],
   index: number,
   endBound: number,
   valueStart: number,
 ): boolean {
-  const startKind = tokens[index]?.kind;
-  if (startKind !== 'word' && startKind !== 'cjk' && startKind !== 'other-letter') return false;
-  const firstToken = tokens[index]!;
-  const firstFolded = foldB1ClosedToken(firstToken.norm);
-  if (firstToken.kind === 'word' && firstFolded && isB1GrammarToken('enDet', firstFolded)) {
-    let nextAtom: B1Token | undefined;
-    for (let cursor = index + 1; cursor < endBound; cursor += 1) {
-      const nextToken = tokens[cursor]!;
-      if (nextToken.start !== tokens[cursor - 1]!.end) break;
-      if (nextToken.kind === 'word' || nextToken.kind === 'cjk' || nextToken.kind === 'other-letter') {
-        if (foldB1ClosedToken(nextToken.norm)) { nextAtom = nextToken; break; }
-        continue;
-      }
-      if (b1TokenIsCueJoiner(nextToken)) continue;
-      break;
-    }
-    if (nextAtom && /^\p{Lu}/u.test(nextAtom.raw)) return true;
-  }
+  const startMeta = metas[index];
+  if (!startMeta?.atom) return false;
+  if (startMeta.token.kind === 'word' && isB1GrammarToken('enDet', startMeta.folded)
+    && b1LeadingDetGlueAt(metas, index, endBound)) return true;
+  const maxTokens = b1GrammarMaxCueTokens();
   let combined = '';
   let pieces = 0;
   let formatJoined = false;
   let slashJoined = false;
-  for (let cursor = index; cursor < endBound && cursor - index <= 10; cursor += 1) {
-    const token = tokens[cursor]!;
-    if (cursor > index && token.start !== tokens[cursor - 1]!.end) break;
-    if (token.kind === 'word' || token.kind === 'cjk' || token.kind === 'other-letter') {
-      const piece = foldB1ClosedToken(token.norm);
-      if (piece) {
-        combined += piece;
-        pieces += 1;
-        if (pieces >= 2 && foldedSpanHasClosedStructure(combined, formatJoined, slashJoined)) return true;
-        if (combined.length > 32) break;
-      }
+  let runInvisible = 0;
+  let runAll = 0;
+  let totalJoiners = 0;
+  for (let cursor = index; cursor < endBound; cursor += 1) {
+    const meta = metas[cursor]!;
+    if (cursor > index && meta.token.start !== metas[cursor - 1]!.token.end) break;
+    if (meta.atom) {
+      if (pieces + 1 > maxTokens) break;
+      pieces += 1;
+      runInvisible = 0;
+      runAll = 0;
+      combined += meta.folded;
+      if (pieces >= 2 && foldedSpanHasClosedStructure(combined, formatJoined, slashJoined)) return true;
+      if (combined.length > 32) break;
       continue;
     }
-    if (token.kind === 'punct' && tokenIsValueConnector(tokens, cursor, endBound, valueStart)) {
-      if (token.raw === '/') slashJoined = true;
+    if (!meta.joiner) break;
+    totalJoiners += 1;
+    runAll += 1;
+    if (meta.invisible) runInvisible += 1;
+    if (runInvisible > 4 || runAll > 8 || totalJoiners > 2 * maxTokens) return true;
+    const isConnector = meta.token.kind === 'punct'
+      && tokenIsValueConnector(tokens, cursor, endBound, valueStart);
+    if (isConnector) {
+      if (meta.token.raw === '/') slashJoined = true;
       continue;
     }
-    if (!tokenIsFormatOnlySymbol(token) && !tokenIsJoinableZeroWidth(token)) break;
-    formatJoined = true;
+    if (meta.token.kind !== 'punct') formatJoined = true;
   }
   return false;
 }
 export function b1SpanHasLeadingDetArticleGlue(tokens: readonly B1Token[], start: number, end: number): boolean {
-  for (let index = start; index < end; index += 1) {
-    const token = tokens[index]!;
-    if (token.kind !== 'word') continue;
-    const folded = foldB1ClosedToken(token.norm);
-    if (!folded || !isB1GrammarToken('enDet', folded)) continue;
-    for (let cursor = index + 1; cursor < end; cursor += 1) {
-      const next = tokens[cursor]!;
-      if (next.start !== tokens[cursor - 1]!.end) break;
-      if (next.kind === 'word' || next.kind === 'cjk' || next.kind === 'other-letter') {
-        if (foldB1ClosedToken(next.norm) && /^\p{Lu}/u.test(next.raw)) return true;
-        break;
-      }
-      if (b1TokenIsCueJoiner(next)) continue;
-      break;
-    }
+  const metas = buildB1TokenMeta(tokens);
+  const boundStart = Math.max(0, start);
+  const boundEnd = Math.min(tokens.length, end);
+  for (let index = boundStart; index < boundEnd; index += 1) {
+    if (b1LeadingDetGlueAt(metas, index, boundEnd)) return true;
   }
   return false;
 }
@@ -549,142 +607,160 @@ function categoryUsesB1GlueVerbInflection(category: B1GrammarCategory): boolean 
     || category === 'enAssertVerbs' || category === 'enHedge'
     || category === 'enAuxDo' || category === 'enDirectiveVerb' || category === 'enDirectiveFrame';
 }
-function b1GlueCandidates(token: B1Token): Array<{ text: string; weak: boolean }> {
+function b1GlueCandidates(token: B1Token): Array<{ text: string; folded: string; weak: boolean }> {
   if (token.kind !== 'word') return [];
+  if (token.raw.length <= 2 && token.raw === token.raw.toLowerCase()
+    && !/[_\-.'’\u02BC]/u.test(token.raw)) return [];
   const rawBase = token.raw
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
-    .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/gu, '');
-  const rawFolded = rawBase.toLowerCase();
-  const chunks = rawBase.split(/[_\-'’.]+/u).filter(Boolean);
+    .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF\u02BC]/gu, '');
+  const chunks = rawBase.split(/[_\-'’.\u02BC]+/u).filter(Boolean);
   const pieces: string[] = [];
   for (const chunk of chunks) {
     for (const piece of chunk.split(/(?<=[\p{Ll}\p{Nd}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u)) {
       if (piece) pieces.push(piece);
     }
   }
-  const candidates: Array<{ text: string; weak: boolean }> = [];
   const splitOccurred = chunks.length > 1 || pieces.length > 1;
-  const maxHintLength = b1GrammarMaxHintLength();
-  if (splitOccurred) {
-    for (const piece of pieces) candidates.push({ text: piece, weak: false });
-  }
-  for (const piece of pieces) {
-    const limit = Math.min(piece.length - 1, maxHintLength);
-    const hasUpper = piece !== piece.toLowerCase();
-    const suffixMin = hasUpper ? 2 : 3;
-    for (let len = suffixMin; len <= limit; len += 1) {
-      candidates.push({ text: piece.slice(piece.length - len), weak: false });
-    }
-    if (!splitOccurred && !hasUpper) {
-      for (let len = 3; len <= limit; len += 1) {
-        candidates.push({ text: piece.slice(0, len), weak: true });
-      }
-    }
-  }
+  const candidates: Array<{ text: string; folded: string; weak: boolean }> = [];
+  const push = (text: string, weak: boolean): void => {
+    candidates.push({ text, weak, folded: foldB1ClosedToken(text) });
+  };
   const foldedWhole = foldB1ClosedToken(token.norm);
-  if (foldedWhole.length >= 2) {
-    const hasUpper = rawBase !== rawFolded;
-    const isTitle = /^\p{Lu}[\p{Ll}\p{Nd}]*$/u.test(rawBase);
-    const foldedChunks = chunks.map((chunk) => foldB1ClosedToken(chunk));
-    const chunkHasUpper = chunks.some((chunk) => chunk !== chunk.toLowerCase());
-    if (splitOccurred && chunkHasUpper) {
-      for (const foldedChunk of foldedChunks) {
-        if (foldedChunk.length >= 2) candidates.push({ text: foldedChunk, weak: false });
-      }
-    }
-    const edgeMin = splitOccurred || hasUpper ? 2 : 3;
-    const prefixLimit = Math.min(foldedWhole.length - 1, maxHintLength);
+  if (splitOccurred) {
+    for (const piece of pieces) push(piece, false);
+    if (foldedWhole.length < 3) return candidates;
+    const edgeMax = Math.min(foldedWhole.length - 3, b1GrammarMaxHintLength());
+    if (edgeMax < 3) return candidates;
     const hasSeparators = chunks.length > 1;
-    const firstChunkFoldedLen = foldedChunks[0]?.length ?? 0;
-    const lastChunkFoldedLen = foldedChunks[foldedChunks.length - 1]?.length ?? 0;
-    const chunkCanonical = (chunk: string | undefined): boolean => chunk !== undefined
+    const foldedChunks = chunks.map((chunk) => foldB1ClosedToken(chunk));
+    const firstLen = foldedChunks[0]?.length ?? 0;
+    const lastLen = foldedChunks[foldedChunks.length - 1]?.length ?? 0;
+    const canonical = (chunk: string | undefined): boolean => chunk !== undefined
       && (chunk === chunk.toLowerCase() || /^\p{Lu}[\p{Ll}\p{Nd}]*$/u.test(chunk));
-    if (!isTitle) {
-      for (let len = edgeMin; len <= prefixLimit; len += 1) {
-        if (hasSeparators && len <= firstChunkFoldedLen && chunkCanonical(chunks[0])) continue;
-        candidates.push({ text: foldedWhole.slice(0, len), weak: !hasUpper && !splitOccurred });
+    for (let len = 3; len <= edgeMax; len += 1) {
+      if (!(hasSeparators && len <= firstLen && canonical(chunks[0]))) {
+        push(foldedWhole.slice(0, len), true);
+      }
+      if (!(hasSeparators && len <= lastLen && canonical(chunks[chunks.length - 1]))) {
+        push(foldedWhole.slice(foldedWhole.length - len), true);
       }
     }
-    for (let len = edgeMin; len <= prefixLimit; len += 1) {
-      if (hasSeparators && len <= lastChunkFoldedLen && chunkCanonical(chunks[chunks.length - 1])) continue;
-      candidates.push({
-        text: foldedWhole.slice(foldedWhole.length - len),
-        weak: !hasUpper && !splitOccurred,
-      });
+    return candidates;
+  }
+  if (foldedWhole.length < 3) return candidates;
+  const isTitle = /^\p{Lu}[\p{Ll}\p{Nd}]*$/u.test(rawBase);
+  if (isTitle) {
+    const edgeMax = Math.min(foldedWhole.length - 3, b1GrammarMaxHintLength());
+    for (let len = 3; len <= edgeMax; len += 1) {
+      push(foldedWhole.slice(foldedWhole.length - len), true);
     }
+    return candidates;
+  }
+  const limit = Math.min(foldedWhole.length - 1, b1GrammarMaxHintLength());
+  for (let len = 3; len <= limit; len += 1) {
+    push(foldedWhole.slice(0, len), true);
+    push(foldedWhole.slice(foldedWhole.length - len), false);
   }
   return candidates;
 }
 export function tokenMatchesB1GluedCategory(token: B1Token, category: B1GrammarCategory): boolean {
+  if (token.raw.length <= 2 && token.raw === token.raw.toLowerCase()
+    && !/[_\-.'’\u02BC]/u.test(token.raw)) return false;
   if (b1GrammarIsClosedWord(foldB1ClosedToken(token.norm))) return false;
   const weakCategories: readonly B1GrammarCategory[] = ['enAuxDo', 'schemaEn'];
   for (const candidate of b1GlueCandidates(token)) {
-    const folded = foldB1ClosedToken(candidate.text);
     if (candidate.weak && (weakCategories.includes(category)
-      || (category === 'enModal' && folded.length <= 3))) continue;
-    if (folded.length < 2) {
-      if (category === 'enDet' && folded === 'a' && candidate.text.length === 1) return true;
+      || (category === 'enModal' && candidate.folded.length <= 3))) continue;
+    if (candidate.folded.length < 2) {
+      if (category === 'enDet' && candidate.folded === 'a' && candidate.text.length === 1) return true;
       continue;
     }
-    if (isB1GrammarToken(category, folded)) return true;
+    if (isB1GrammarToken(category, candidate.folded)) return true;
     if (categoryUsesB1GlueVerbInflection(category)
-      && (tokenIsInflectedClosedVerb(candidate.text) || tokenIsGerundClosedVerb(candidate.text))) return true;
+      && (tokenIsInflectedFolded(candidate.folded) || tokenIsGerundFolded(candidate.folded))) return true;
   }
   return false;
 }
 export function tokenHasB1GluedClosedStructure(token: B1Token): boolean {
   if (token.kind !== 'word') return false;
+  if (token.raw.length <= 2 && token.raw === token.raw.toLowerCase()
+    && !/[_\-.'’\u02BC]/u.test(token.raw)) return false;
   const folded = foldB1ClosedToken(token.norm);
   if (b1GrammarIsClosedWord(folded)) {
     const rawBase = token.raw
       .normalize('NFKD')
       .replace(/\p{M}/gu, '')
-      .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/gu, '');
+      .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF\u02BC]/gu, '');
     const canonical = rawBase === folded || rawBase === folded.toUpperCase()
       || /^\p{Lu}[\p{Ll}\p{Nd}]*$/u.test(rawBase);
     return !canonical;
   }
   for (const candidate of b1GlueCandidates(token)) {
-    const foldedCandidate = foldB1ClosedToken(candidate.text);
-    if (candidate.weak && ((isB1GrammarToken('enModal', foldedCandidate) && foldedCandidate.length <= 3)
-      || isB1GrammarToken('enAuxDo', foldedCandidate) || isB1GrammarToken('schemaEn', foldedCandidate))) continue;
-    if (foldedCandidate.length < 2) {
-      if (foldedCandidate === 'a' && candidate.text.length === 1) return true;
+    if (candidate.weak && ((isB1GrammarToken('enModal', candidate.folded) && candidate.folded.length <= 3)
+      || isB1GrammarToken('enAuxDo', candidate.folded) || isB1GrammarToken('schemaEn', candidate.folded))) continue;
+    if (candidate.folded.length < 2) {
+      if (candidate.folded === 'a' && candidate.text.length === 1) return true;
       continue;
     }
-    if (foldedIsAnyGluedClosedToken(foldedCandidate)
-      || tokenIsInflectedClosedVerb(candidate.text) || tokenIsGerundClosedVerb(candidate.text)) return true;
+    if (foldedHasAnyClosedCue(candidate.folded)
+      || tokenIsInflectedFolded(candidate.folded) || tokenIsGerundFolded(candidate.folded)) return true;
   }
   return false;
 }
-function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, endBound: number, valueStart = 0): boolean {
-  const token = tokens[index]!;
+function b1JoinerRunOverBudget(
+  metas: readonly B1TokenMeta[],
+  start: number,
+  endBound: number,
+): boolean {
+  let runInvisible = 0;
+  let runAll = 0;
+  let totalJoiners = 0;
+  for (let cursor = start; cursor < endBound; cursor += 1) {
+    const meta = metas[cursor]!;
+    if (!meta.joiner) break;
+    totalJoiners += 1;
+    runAll += 1;
+    if (meta.invisible) runInvisible += 1;
+    if (runInvisible > 4 || runAll > 8 || totalJoiners > 2 * b1GrammarMaxCueTokens()) return true;
+  }
+  return false;
+}
+function tokenIsBlockedValueToken(
+  tokens: readonly B1Token[],
+  metas: readonly B1TokenMeta[],
+  index: number,
+  endBound: number,
+  valueStart = 0,
+): boolean {
+  const meta = metas[index]!;
+  const token = meta.token;
+  if (meta.joiner && b1JoinerRunOverBudget(metas, index, endBound)) return true;
   if (token.kind === 'punct') return !tokenIsValueConnector(tokens, index, endBound, valueStart);
   if (token.kind === 'symbol') {
-    if (tokenIsJoinableZeroWidth(token)) return false;
-    if (tokenIsFormatOnlySymbol(token)) return true;
+    if (meta.zeroWidth) return false;
+    if (meta.formatOnly) return true;
     if (/[\p{Nd}]/u.test(token.raw)) return true;
     if (/[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/u.test(token.raw)) return true;
     return spanHasContentAtom(tokens, valueStart, endBound)
       && !spanIsSymbolNumericTag(tokens, valueStart, endBound);
   }
-  if (token.kind !== 'word' && token.kind !== 'cjk' && token.kind !== 'other-letter') return true;
+  if (!meta.atom) return true;
   const norm = token.norm;
-  const folded = foldB1ClosedToken(norm);
-  if (!folded) return true;
-  const cue = b1SpanStartsClosedCue(tokens, index, endBound);
+  const folded = meta.folded;
+  const cue = b1SpanStartsClosedCue(metas, index, endBound);
   if (cue && b1CueBlocksValueAt(cue)) return true;
-  if (spanStartsFoldedClosedWord(tokens, index, endBound, valueStart)) return true;
+  if (spanStartsFoldedClosedWord(tokens, metas, index, endBound, valueStart)) return true;
   if (token.kind === 'word') {
-    if (/['’]s$/u.test(norm) || /n't$/u.test(norm)) return true;
-    if (tokenIsInflectedClosedVerb(folded) || tokenIsGerundClosedVerb(folded)) return true;
+    if (/['’\u02BC]s$/u.test(norm) || /n't$/u.test(norm)) return true;
+    if (tokenIsInflectedFolded(folded) || tokenIsGerundFolded(folded)) return true;
     if (isB1GrammarToken('enDet', folded)) return index !== valueStart;
     if (isB1GrammarToken('enAttributionPreps', folded)) {
       const nextIndex = nextNonPunctToken(tokens, index, endBound);
       if (nextIndex < 0) return true;
       const next = tokens[nextIndex]!;
-      const nextFolded = next.kind === 'word' ? foldB1ClosedToken(next.norm) : next.norm;
+      const nextFolded = next.kind === 'word' ? metas[nextIndex]!.folded : next.norm;
       if (next.kind === 'word' && (isB1GrammarToken('enFirstPerson', nextFolded)
         || isB1GrammarToken('enPronOther', nextFolded)
         || isB1GrammarToken('enDet', nextFolded))) return true;
@@ -696,12 +772,13 @@ function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, end
     if (isB1GrammarToken('enAuxDo', folded)) {
       // Narrow product-name exception: only closed aux after attribution prep "to"
       // (e.g. Microsoft To Do); every other aux/do form in a value is blocked.
-      const prev = index > 0 ? tokens[index - 1] : undefined;
-      if (prev?.kind === 'word' && foldB1ClosedToken(prev.norm) === 'to'
+      const prev = index > 0 ? metas[index - 1] : undefined;
+      if (prev?.token.kind === 'word' && prev.folded === 'to'
         && isB1GrammarToken('enAttributionPreps', 'to')) return false;
       return true;
     }
-    if (tokenHasB1GluedClosedStructure(token)) return true;
+    meta.glueClosed ??= tokenHasB1GluedClosedStructure(token);
+    if (meta.glueClosed) return true;
   }
   for (const category of B1_VALUE_BLOCKED_CATEGORIES) {
     if (isB1GrammarToken(category, folded)) return true;
@@ -715,8 +792,9 @@ export function b1ValueTextHasBlockedStructure(value: string): boolean {
   if (b1TextHasPossessiveCue(value)) return true;
   const { tokens, capped } = tokenizeB1Capped(value);
   if (capped) return true;
+  const metas = buildB1TokenMeta(tokens);
   for (let index = 0; index < tokens.length; index += 1) {
-    if (tokenIsBlockedValueToken(tokens, index, tokens.length, 0)) return true;
+    if (tokenIsBlockedValueToken(tokens, metas, index, tokens.length, 0)) return true;
   }
   return false;
 }
@@ -727,14 +805,19 @@ export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | un
   if (b1TextHasPossessiveCue(assertedValue)) return;
   const valueCompact = normalizeB1(assertedValue).toLowerCase().replace(/\s+/gu, '');
   if (!valueCompact) return;
+  const metas = buildB1TokenMeta(tokens);
+  const compactNorms = tokens.map((token) => token.norm.replace(/\s+/gu, ''));
   for (let start = 0; start < tokens.length; start += 1) {
     let joined = '';
     for (let end = start; end < tokens.length; end += 1) {
-      joined += tokens[end]!.norm.replace(/\s+/gu, '');
+      joined += compactNorms[end]!;
       if (joined === valueCompact) {
         let admissibleEnd = end;
         for (let cursor = start; cursor <= end; cursor += 1) {
-          if (tokenIsBlockedValueToken(tokens, cursor, end + 1, start)) { admissibleEnd = cursor - 1; break; }
+          if (tokenIsBlockedValueToken(tokens, metas, cursor, end + 1, start)) {
+            admissibleEnd = cursor - 1;
+            break;
+          }
         }
         for (let mark = start; mark <= admissibleEnd; mark += 1) tokens[mark]!.isValue = true;
         start = end;
@@ -821,7 +904,7 @@ export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boo
       }
       continue;
     }
-    if (/[\p{Script=Latin}0-9\p{Nd}]/u.test(full)) {
+    if (/[\p{Script=Latin}0-9\p{Nd}\u02BC]/u.test(full)) {
       index = consumeB1LatinAtom(text, index);
       const raw = text.slice(start, index);
       tokens.push({ raw, norm: normalizeB1TokenNorm(raw), start, end: index, kind: 'word', isValue: false });

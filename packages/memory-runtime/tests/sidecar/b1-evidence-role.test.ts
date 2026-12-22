@@ -4959,6 +4959,8 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       isEvidenceContextInput: ['chunk', 'quoteKind', 'meta'],
       tokenIsInflectedClosedVerb: ['s', 'es', 'ed', 'd', 'e'],
       tokenIsGerundClosedVerb: ['ing', 'e'],
+      tokenIsInflectedFolded: ['s', 'es', 'ed', 'd', 'e'],
+      tokenIsGerundFolded: ['ing', 'e'],
       parseB1FenceLine: ['\n'],
       stripB1ClosedFenceBlocks: ['\n'],
     };

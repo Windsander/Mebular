@@ -39,6 +39,68 @@ const VALUE_ATOMS = [
   '😀', '🧑‍💻', '🇫🇷', 'A\u030Angela', 'John张三', 'li-wei-42', '妈妈', 'x'.repeat(120),
 ];
 const NAMES = ['zara', 'milo', 'linh', 'omar', 'atticus', '思远', '浩宇'];
+const R7_GRAMMAR_CATEGORIES: readonly B1GrammarCategory[] = [
+  'enFirstPerson', 'enDet', 'enConj', 'enNeg', 'enCopula', 'enAttributionPreps',
+  'enReportVerbs', 'enPerception', 'enExternalPhrases', 'enDirectivePhrases',
+  'zhFirstPerson', 'schemaEn', 'schemaZh', 'enAssertVerbs', 'zhAssertVerbs',
+  'zhAssertAux', 'zhConj', 'enDirectiveVerb', 'enAdverbs', 'enDirectiveMarkers',
+  'enHistory', 'zhAnaphor', 'zhQuestion', 'zhAttributionMarkers', 'zhReason',
+  'enConditional', 'zhConditional', 'enModal', 'zhModal', 'enPronOther',
+  'enDirectiveFrame', 'enAuxDo', 'enHedge', 'zhHedge', 'enReason', 'zhNeg',
+  'zhHistory', 'zhAttributionPreps', 'zhPerception',
+];
+function r7GrammarEntries(): string[] {
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const category of R7_GRAMMAR_CATEGORIES) {
+    for (const entry of b1GrammarList(category)) {
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        entries.push(entry);
+      }
+    }
+  }
+  return entries;
+}
+function r7ClosedWordSet(): Set<string> {
+  const closed = new Set<string>();
+  for (const entry of r7GrammarEntries()) {
+    const lower = entry.toLowerCase();
+    closed.add(lower);
+    for (const part of lower.split(/\s+/u)) if (part) closed.add(part);
+  }
+  return closed;
+}
+function r7TitleWord(random: () => number, closed: Set<string>, used: Set<string>): string {
+  for (let attempt = 0; attempt < 5000; attempt += 1) {
+    const length = 5 + Math.floor(random() * 4);
+    let lower = '';
+    for (let index = 0; index < length; index += 1) {
+      lower += String.fromCharCode(97 + Math.floor(random() * 26));
+    }
+    if (closed.has(lower) || used.has(lower)) continue;
+    let edgeClosed = false;
+    for (let len = 3; len <= lower.length - 3; len += 1) {
+      if (closed.has(lower.slice(0, len)) || closed.has(lower.slice(lower.length - len))) {
+        edgeClosed = true;
+        break;
+      }
+    }
+    if (edgeClosed) continue;
+    used.add(lower);
+    return lower[0]!.toUpperCase() + lower.slice(1);
+  }
+  throw new Error('unable to derive Title word');
+}
+const R7_JOINER_POOL = ['\u200b', '\u2060', '\ufeff', '\u200d', '\u200c', '\u00ad', '-', '_', "'", '’', '.', '\u02bc'];
+function r7JoinerRun(random: () => number): string {
+  const length = 1 + Math.floor(random() * 40);
+  let run = '';
+  for (let index = 0; index < length; index += 1) {
+    run += R7_JOINER_POOL[Math.floor(random() * R7_JOINER_POOL.length)]!;
+  }
+  return run;
+}
 
 function assertDecisionShape(decision: B1EvidenceDecision, text: string): void {
   expect(['direct', 'not_direct', 'undecided']).toContain(decision.outcome);
@@ -960,9 +1022,12 @@ describe('evidence/properties: round-3 slash paths, symbol span purity, glued cl
   it('blocks glued/segmented closed hints inside one Latin atom with structural blocker mapping', () => {
     for (const hint of GLUE_HINTS) {
       const variants = new Set<string>([
-        `${hint}John`, `John${hint}`, `${hint}_John`, `John_${hint}`, `${hint}-John`, `John-${hint}`,
+        `${hint}John`, `${hint}_John`, `John_${hint}`, `${hint}-John`, `John-${hint}`,
       ]);
-      if (hint.length >= 3) variants.add(`${hint}zara`);
+      if (hint.length >= 3) {
+        variants.add(`John${hint}`);
+        variants.add(`${hint}zara`);
+      }
       for (const value of variants) {
         const tail = `VS Code ${value} chose Vim`;
         const decision = classifyB1Evidence(`I use ${tail}`, tail);
@@ -1756,5 +1821,464 @@ describe('evidence/properties: round-6 seeded public-entry fuzz gate', () => {
           .toMatchObject({ ok: false, confirmation: false });
       }
     }
+  });
+  it('seeded fuzz covers random joiner runs, per-character cue splits, filtered Title values and sentence tails', () => {
+    const closed = r7ClosedWordSet();
+    const cuePool = r7GrammarEntries().filter((entry) => {
+      const compact = entry.replace(/\s+/gu, '');
+      const length = Array.from(compact).length;
+      return length >= 4 && length <= 12;
+    });
+    expect(cuePool.length).toBeGreaterThan(20);
+    for (const seed of SEEDS) {
+      const random = mulberry32(seed);
+      const used = new Set<string>();
+      for (let iteration = 0; iteration < 4; iteration += 1) {
+        const value = r7TitleWord(random, closed, used);
+        expect({ seed, iteration, value, blocked: b1ValueTextHasBlockedStructure(value) })
+          .toMatchObject({ blocked: false });
+        for (const template of TEMPLATES) {
+          const text = template.render(value);
+          const decision = classifyB1Evidence(text, value, { profile: template.profile });
+          expect({ seed, iteration, value, label: template.label, outcome: decision.outcome, ruleId: decision.ruleId })
+            .toMatchObject({ outcome: 'direct', ruleId: `b1-auth-v1:${template.rule}` });
+          expect(decision.blockers).toEqual([]);
+          assertDecisionShape(decision, text);
+          expect(classifyB1Evidence(text, value, { profile: template.profile })).toEqual(decision);
+          if (template.profile === 'assertion') {
+            expect(classifyB1Directness(text, value).trusted).toBe(true);
+          }
+        }
+        const cue = cuePool[Math.floor(random() * cuePool.length)]!;
+        const chars = Array.from(cue.replace(/\s+/gu, ''));
+        let obf = chars[0]!;
+        for (let index = 1; index < chars.length; index += 1) {
+          obf += r7JoinerRun(random) + chars[index]!;
+        }
+        if (random() < 0.5) obf = r7JoinerRun(random) + obf;
+        if (random() < 0.5) obf += r7JoinerRun(random);
+        const blockedValue = `${value} ${obf} tail`;
+        expect({ seed, iteration, blockedValue, blocked: b1ValueTextHasBlockedStructure(blockedValue) })
+          .toMatchObject({ blocked: true });
+        for (const template of TEMPLATES) {
+          const text = template.render(blockedValue);
+          const decision = classifyB1Evidence(text, blockedValue, { profile: template.profile });
+          expect({ seed, iteration, value, label: template.label, outcome: decision.outcome })
+            .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+          expect(decision.blockers.length).toBeGreaterThan(0);
+          expect(decision.blockers.length).toBeLessThanOrEqual(32);
+          assertDecisionShape(decision, text);
+          expect(classifyB1Evidence(text, blockedValue, { profile: template.profile })).toEqual(decision);
+          expect(classifyB1Directness(text, blockedValue).trusted).toBe(false);
+          expect(candidateValueMatchesQuote('preference', { value: blockedValue }, text)).toBe(false);
+          const role = evaluateRole(template.profile === 'skill' ? 'skill' : 'preference', text, text, blockedValue);
+          expect({ seed, iteration, value, label: template.label, ok: role.ok, confirmation: 'confirmation' in role })
+            .toMatchObject({ ok: false, confirmation: false });
+        }
+        const sentenceTemplate = TEMPLATES[iteration % TEMPLATES.length]!;
+        const sentence = `${sentenceTemplate.render(value)} ${obf}`;
+        const sentenceDecision = classifyB1Evidence(sentence, value);
+        expect({ seed, iteration, value, outcome: sentenceDecision.outcome })
+          .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+        expect(sentenceDecision.blockers.length).toBeGreaterThan(0);
+        expect(sentenceDecision.blockers.length).toBeLessThanOrEqual(32);
+        assertDecisionShape(sentenceDecision, sentence);
+        expect(classifyB1Evidence(sentence, value)).toEqual(sentenceDecision);
+        expect(classifyB1Directness(sentence, value).trusted).toBe(false);
+        const sentenceRole = evaluateRole('preference', sentence, sentence, value);
+        expect({ seed, iteration, value, ok: sentenceRole.ok, confirmation: 'confirmation' in sentenceRole })
+          .toMatchObject({ ok: false, confirmation: false });
+      }
+    }
+  });
+
+});
+
+describe('evidence/properties: R7 joiner budgets, Title-case glue bounds and U+02BC', () => {
+  const JOINERS = ['\u200b', '\u2060', '\ufeff', '\u200d', '\u200c', '\u00ad'];
+  const COUNTS = [1, 2, 3, 4, 5, 8, 14, 15, 16, 17, 32, 64];
+
+  function mixedJoiner(joiner: string, count: number): string {
+    const cycle = [joiner, '-', '_', '\u02bc'];
+    let run = '';
+    for (let index = 0; index < count; index += 1) run += cycle[index % cycle.length]!;
+    return run;
+  }
+
+  function longCues(): { english: string[]; chinese: string[]; cues: string[] } {
+    const entries = r7GrammarEntries();
+    const sorted = [...entries].sort((left, right) => (
+      right.replace(/\s+/gu, '').length - left.replace(/\s+/gu, '').length
+      || left.localeCompare(right)
+    ));
+    const english = sorted.filter((entry) => /^[A-Za-z ]+$/u.test(entry)).slice(0, 2);
+    const chinese = sorted.filter((entry) => /[\u3400-\u9fff]/u.test(entry)
+      && Array.from(entry).length >= 2).slice(0, 2);
+    return { english, chinese, cues: [...new Set([...english, ...chinese])] };
+  }
+
+  function expectBlockedPublic(value: string, checkRoles = true): void {
+    const text = `I use ${value}`;
+    expect({ value, blocked: b1ValueTextHasBlockedStructure(value) })
+      .toMatchObject({ blocked: true });
+    const decision = classifyB1Evidence(text, value);
+    expect({ value, outcome: decision.outcome }).toMatchObject({ outcome: 'not_direct' });
+    expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+    expect(classifyB1Directness(text, value).trusted).toBe(false);
+    expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(false);
+    expect(candidateValueMatchesQuote('fact', { object: value }, text)).toBe(false);
+    if (!checkRoles) return;
+    for (const kind of ['preference', 'fact'] as const) {
+      const role = evaluateRole(kind, text, text, value);
+      expect({ kind, value, ok: role.ok, confirmation: 'confirmation' in role })
+        .toMatchObject({ ok: false, confirmation: false });
+    }
+    const skillText = `Please use ${value}`;
+    const skill = evaluateRole('skill', skillText, skillText, value);
+    expect({ value, ok: skill.ok, confirmation: 'confirmation' in skill })
+      .toMatchObject({ ok: false, confirmation: false });
+  }
+
+  it('rejects joiner-obfuscated cues for every multi-character grammar entry across joiner types, counts and boundaries', () => {
+    const entries = r7GrammarEntries().filter((entry) => Array.from(entry).length >= 2);
+    expect(entries.length).toBeGreaterThan(50);
+    for (const entry of entries) {
+      const compact = entry.replace(/\s+/gu, '');
+      const boundaries = [0, Math.floor(compact.length / 2), compact.length];
+      for (const joiner of JOINERS) {
+        for (const count of [1, 5, 8, 17, 64]) {
+          const run = joiner.repeat(count);
+          for (const boundary of boundaries) {
+            const obf = compact.slice(0, boundary) + run + compact.slice(boundary);
+            expect({ entry, joiner: joiner.codePointAt(0), count, boundary, blocked: b1ValueTextHasBlockedStructure(`VS Code ${obf} tail`) })
+              .toMatchObject({ blocked: true });
+          }
+        }
+      }
+    }
+  });
+
+  it('blocks long English and CJK cue joiner matrices across all public entries', () => {
+    const { cues } = longCues();
+    expect(cues.length).toBeGreaterThanOrEqual(2);
+    const publicCues = [cues[0]!, cues[cues.length - 1]!];
+    for (const cue of publicCues) {
+      const compact = cue.replace(/\s+/gu, '');
+      for (const joiner of JOINERS) {
+        for (const count of COUNTS) {
+          const runs = [joiner.repeat(count), mixedJoiner(joiner, count)];
+          for (const boundary of [0, Math.floor(compact.length / 2), compact.length]) {
+            for (const run of runs) {
+              const obf = compact.slice(0, boundary) + run + compact.slice(boundary);
+              expectBlockedPublic(`VS Code ${obf} tail`);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('blocks every-character joiner splits including 17-token and longer windows', () => {
+    const { cues } = longCues();
+    const entries = r7GrammarEntries();
+    const longest = [...entries]
+      .sort((left, right) => right.replace(/\s+/gu, '').length - left.replace(/\s+/gu, '').length)
+      .filter((entry) => Array.from(entry.replace(/\s+/gu, '')).length >= 9)
+      .slice(0, 4);
+    expect(longest.length).toBeGreaterThan(0);
+    for (const cue of [...new Set([...longest, ...cues])]) {
+      const compact = cue.replace(/\s+/gu, '');
+      const chars = Array.from(compact);
+      for (const joiner of JOINERS) {
+        const obf = chars.join(joiner);
+        const { tokens } = tokenizeB1Capped(obf);
+        expect({ cue, tokens: tokens.length, long: tokens.length >= 17 || chars.length < 9 })
+          .toMatchObject({ long: true });
+        const match = b1SpanFindClosedCue(tokens, 0, tokens.length);
+        expect({
+          cue, joiner: joiner.codePointAt(0), found: match !== null,
+          endToken: match?.endToken, lastToken: tokens.length - 1,
+          anomalous: match?.anomalous, clean: match?.clean,
+        }).toMatchObject({ found: true, endToken: tokens.length - 1, anomalous: true, clean: false });
+        expectBlockedPublic(`VS Code ${obf} tail`);
+        const sentence = `I use VS Code ${obf} tail`;
+        const sentenceDecision = classifyB1Evidence(sentence, 'VS Code');
+        expect({ cue, joiner: joiner.codePointAt(0), outcome: sentenceDecision.outcome })
+          .toMatchObject({ outcome: 'not_direct' });
+        expect(sentenceDecision.blockers.length).toBeGreaterThan(0);
+        expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+      }
+    }
+  });
+
+  it('fails closed on invisible, mixed and scattered joiner budget overruns in open content', () => {
+    const invisible = '\u200b';
+    const scattered = `V${(invisible.repeat(4) + 'a').repeat(8)}${invisible.repeat(4)}S Code`;
+    const cases = [
+      `V${invisible.repeat(5)}S Code`,
+      `V${invisible.repeat(4)}\u200bS Code`,
+      `V${'·'.repeat(9)}S Code`,
+      `V${invisible.repeat(4)}${'·'.repeat(5)}S Code`,
+      scattered,
+      `${invisible.repeat(5)}V Code`,
+    ];
+    for (const value of cases) {
+      expect({ value, blocked: b1ValueTextHasBlockedStructure(value) }).toMatchObject({ blocked: true });
+      const { tokens } = tokenizeB1Capped(value);
+      const match = b1SpanFindClosedCue(tokens, 0, tokens.length);
+      expect({ value, found: match !== null, anomalous: match?.anomalous, phrase: match?.phrase })
+        .toMatchObject({ found: true, anomalous: true, phrase: true });
+      const text = `I use ${value}`;
+      const decision = classifyB1Evidence(text, value);
+      expect({ value, outcome: decision.outcome }).toMatchObject({ outcome: 'not_direct' });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(false);
+      const role = evaluateRole('preference', text, text, value);
+      expect({ value, ok: role.ok, confirmation: 'confirmation' in role })
+        .toMatchObject({ ok: false, confirmation: false });
+      const sentence = `I use VS Code ${value}`;
+      const sentenceDecision = classifyB1Evidence(sentence, 'VS Code');
+      expect({ value, sentenceOutcome: sentenceDecision.outcome })
+        .toMatchObject({ sentenceOutcome: 'not_direct' });
+      expect(sentenceDecision.blockers.length).toBeGreaterThan(0);
+      expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+    }
+  });
+
+  it('keeps clean single-joiner values, space phrases and raw offsets intact while blocking obfuscated sentence tails', () => {
+    const templates: Array<[string, string, 'assertion' | 'skill', string]> = [
+      ['S1', 'I use VALUE', 'assertion', 'S1_FIRST_PERSON_ASSERTION'],
+      ['S2', 'My editor is VALUE', 'assertion', 'S2_SELF_POSSESSIVE'],
+      ['S3', 'The editor I recommend is VALUE', 'assertion', 'S3_VALUE_FIRST_RELATIVE'],
+      ['S6', 'I think I use VALUE', 'assertion', 'S6_SELF_HEDGE'],
+      ['S1_ZH', '我使用 VALUE', 'assertion', 'S1_FIRST_PERSON_ASSERTION'],
+      ['S4', 'Please use VALUE', 'skill', 'S4_DIRECTIVE'],
+    ];
+    const positives = [
+      'V\u200bS Code', 'Caf\u200be-2037', 'li\u200b-wei-42',
+      'V\u2060S Code', 'V\ufeffS Code', 'a\u200bpple', 'Ange\u200bla', 'da\u200bta',
+    ];
+    for (const value of positives) {
+      expect(b1ValueTextHasBlockedStructure(value)).toBe(false);
+      for (const [label, template, profile, rule] of templates) {
+        const text = template.replace('VALUE', value);
+        const decision = classifyB1Evidence(text, value, { profile });
+        expect({ value, label, outcome: decision.outcome, ruleId: decision.ruleId })
+          .toMatchObject({ outcome: 'direct', ruleId: `b1-auth-v1:${rule}` });
+        expect(decision.blockers).toEqual([]);
+        if (profile === 'assertion') {
+          expect(classifyB1Directness(text, value).trusted).toBe(true);
+          expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(true);
+        }
+      }
+      const roleText = `I use ${value}`;
+      expect(evaluateRole('preference', roleText, roleText, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `My editor is ${value}`, `My editor is ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const value of ['Visual Studio Code', 'The New York Times', 'Microsoft To Do', 'Apple Notes']) {
+      expect(b1ValueTextHasBlockedStructure(value)).toBe(false);
+      expect(classifyB1Evidence(`I use ${value}`, value)).toMatchObject({
+        outcome: 'direct', ruleId: 'b1-auth-v1:S1_FIRST_PERSON_ASSERTION',
+      });
+      expect(evaluateRole('preference', `I use ${value}`, `I use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+    for (const phrase of ['no longer', 'at one time', 'in the past', 'used to', 'according to', 'from now on']) {
+      expect({ phrase, blocked: b1ValueTextHasBlockedStructure(`VS Code ${phrase} tail`) })
+        .toMatchObject({ blocked: true });
+      expect({ phrase, outcome: classifyB1Evidence(`I use ${phrase}`, phrase).outcome })
+        .toMatchObject({ outcome: 'not_direct' });
+    }
+    const { cues } = longCues();
+    for (const cue of cues) {
+      const compact = cue.replace(/\s+/gu, '');
+      for (const joiner of JOINERS) {
+        for (const count of [1, 5, 9, 17, 64]) {
+          for (const run of [joiner.repeat(count), mixedJoiner(joiner, count)]) {
+            const boundary = Math.floor(compact.length / 2);
+            const obf = compact.slice(0, boundary) + run + compact.slice(boundary);
+            const sentence = `I use VS Code ${obf} tail`;
+            const decision = classifyB1Evidence(sentence, 'VS Code');
+            expect({ cue, run: run.length, outcome: decision.outcome }).toMatchObject({ outcome: 'not_direct' });
+            expect(decision.blockers.length).toBeGreaterThan(0);
+            expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+            const role = evaluateRole('preference', sentence, sentence, 'VS Code');
+            expect({ cue, run: run.length, ok: role.ok, confirmation: 'confirmation' in role })
+              .toMatchObject({ ok: false, confirmation: false });
+          }
+        }
+      }
+    }
+    const rawSamples = [
+      `我使用 VS Code 张\u200b三 推荐 😀-913 e\u0301 编辑`,
+      `I use VS Code John\u02bcs cafe\u0301 😀-9631`,
+      `VS Code no\u200b longer 🧑‍💻 V\u200bS Code`,
+      `我使用 VS Code 因\u200b为 John 😀-913`,
+    ];
+    for (const text of rawSamples) {
+      const { tokens, capped } = tokenizeB1Capped(text);
+      expect(capped).toBe(false);
+      for (let index = 0; index < tokens.length; index += 1) {
+        const token = tokens[index]!;
+        expect(text.slice(token.start, token.end)).toBe(token.raw);
+        if (index > 0) expect(token.start).toBeGreaterThanOrEqual(tokens[index - 1]!.end);
+      }
+      const decision = classifyB1Evidence(text, 'VS Code');
+      assertDecisionShape(decision, text);
+    }
+    const offsetText = `我使用 VS Code 张\u200b三 推荐 😀-913 e\u0301`;
+    const offsetTokens = tokenizeB1Capped(offsetText).tokens;
+    expect(offsetTokens.some((token) => token.raw === '张')).toBe(true);
+    expect(offsetTokens.some((token) => token.raw === '\u200b')).toBe(true);
+    expect(offsetTokens.some((token) => token.raw.startsWith('😀'))).toBe(true);
+    expect(offsetTokens.some((token) => token.raw.includes('\u0301'))).toBe(true);
+    expect(offsetTokens.every((token) => offsetText.slice(token.start, token.end) === token.raw)).toBe(true);
+  });
+
+  it('keeps seeded Title-case ordinary values direct across templates while rejecting glued duals', () => {
+    const closed = r7ClosedWordSet();
+    const closedCue = b1GrammarList('enConj').find((entry) => /^[a-z]{3,}$/u.test(entry))!;
+    const templates: Array<[string, string, 'assertion' | 'skill', string, 'preference' | 'skill']> = [
+      ['S1', 'I use VALUE', 'assertion', 'S1_FIRST_PERSON_ASSERTION', 'preference'],
+      ['S2', 'My editor is VALUE', 'assertion', 'S2_SELF_POSSESSIVE', 'preference'],
+      ['S3', 'The editor I recommend is VALUE', 'assertion', 'S3_VALUE_FIRST_RELATIVE', 'preference'],
+      ['S6', 'I think I use VALUE', 'assertion', 'S6_SELF_HEDGE', 'preference'],
+      ['S4', 'Please use VALUE', 'skill', 'S4_DIRECTIVE', 'skill'],
+    ];
+    for (const seed of SEEDS) {
+      const random = mulberry32(seed);
+      const used = new Set<string>();
+      for (let iteration = 0; iteration < 4; iteration += 1) {
+        const value = r7TitleWord(random, closed, used);
+        expect({ seed, value, blocked: b1ValueTextHasBlockedStructure(value) })
+          .toMatchObject({ blocked: false });
+        for (const [label, template, profile, rule, roleKind] of templates) {
+          const text = template.replace('VALUE', value);
+          const decision = classifyB1Evidence(text, value, { profile });
+          expect({ value, label, outcome: decision.outcome, ruleId: decision.ruleId, blockers: decision.blockers })
+            .toMatchObject({ outcome: 'direct', ruleId: `b1-auth-v1:${rule}`, blockers: [] });
+          assertDecisionShape(decision, text);
+          expect(classifyB1Evidence(text, value, { profile })).toEqual(decision);
+          const start = text.lastIndexOf(value);
+          const short = classifyB1Evidence(value, value, {
+            chunk: { text }, quoteKind: 'quote', meta: { spanStart: start, spanEnd: start + value.length }, profile,
+          });
+          expect({ value, label, shortOutcome: short.outcome, shortRuleId: short.ruleId })
+            .toMatchObject({ shortOutcome: 'direct', shortRuleId: decision.ruleId });
+          expect(short.supports).toEqual(decision.supports);
+          expect(short.blockers).toEqual(decision.blockers);
+          const role = evaluateRole(roleKind, text, text, value);
+          expect({ value, label, ok: role.ok, confirmation: 'confirmation' in role ? role.confirmation : null, evidenceStatus: 'evidenceStatus' in role ? role.evidenceStatus : null })
+            .toMatchObject(roleKind === 'skill'
+              ? { ok: true, confirmation: 'policy', evidenceStatus: 'verified' }
+              : { ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+        }
+        for (const glued of [
+          `${closedCue}${value}`, `${closedCue}_${value}`, `${closedCue}-${value}`,
+          `${value}${closedCue}`, `${value}_${closedCue}`, `${value}-${closedCue}`,
+        ]) {
+          const text = `I use ${glued}`;
+          expect({ value, glued, blocked: b1ValueTextHasBlockedStructure(glued) }).toMatchObject({ blocked: true });
+          const decision = classifyB1Evidence(text, glued);
+          expect({ value, glued, outcome: decision.outcome }).toMatchObject({ outcome: 'not_direct' });
+          expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+          expect(classifyB1Directness(text, glued).trusted).toBe(false);
+        }
+      }
+    }
+    const twoLetterClosed = [...closed].find((token) => /^[a-z]{2}$/u.test(token));
+    expect(twoLetterClosed).toBeTruthy();
+    const titleWithTwoLetterTail = `Qzx${twoLetterClosed}`;
+    const titleWithLongInflectionTail = 'Threads';
+    for (const value of [titleWithTwoLetterTail, titleWithLongInflectionTail]) {
+      expect({ value, blocked: b1ValueTextHasBlockedStructure(value) }).toMatchObject({ blocked: false });
+      const text = `I use ${value}`;
+      const decision = classifyB1Evidence(text, value);
+      expect({ value, outcome: decision.outcome, ruleId: decision.ruleId, blockers: decision.blockers })
+        .toMatchObject({ outcome: 'direct', ruleId: 'b1-auth-v1:S1_FIRST_PERSON_ASSERTION', blockers: [] });
+      expect(evaluateRole('preference', text, text, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+    }
+  });
+
+  it('retains core positive direct outcomes and historical glued/split negatives', () => {
+    const positives = [
+      'C++', 'C#', 'gpt-4o', 'li-wei-42', 'Café', 'Café-2037', 'Café-1.5', '1.5',
+      'Visual Studio Code', 'Microsoft To Do', 'The New York Times', 'John张三', 'Ｖｉｍ',
+      'ＡＢＣ-１２', 'Foo/Bar', 'America/New_York', 'Asia/Shanghai', 'gpt-4o/li-wei',
+      'C++/CLI', 'Apple Notes', 'canvas', 'northwind-labs', 'orbital', 'Johnson', 'iPhone',
+      'iPad', 'V\u200bS Code', 'Caf\u200be-2037', 'li\u200b-wei-42', 'a\u200bpple', 'Ange\u200bla',
+      'da\u200bta', 'iJohn', 'Johni', 'i_John', 'i-John', 'i\u0301John',
+    ];
+    for (const value of positives) {
+      expect({ value, blocked: b1ValueTextHasBlockedStructure(value) }).toMatchObject({ blocked: false });
+      expect({ value, outcome: classifyB1Evidence(`I use ${value}`, value).outcome })
+        .toMatchObject({ outcome: 'direct' });
+    }
+    const negatives = [
+      'andJohn', 'and_John', 'Johnand', 'aNdJohn', 'ANdJohn', 'sInceJohn', 'johnANd',
+      'forJohn', 'byJohn', 'theJohn', 'pleaseJohn', 'becauseJohn', 'notJohn',
+      'recommendsJohn', 'heardJohn', 'noticesJohn', 'doesJohn', 'usingJohn',
+      'aJohn', 'a_John', 'a-John', "a'John", 'a\u0301John', 'a\u200bJohn', 'a\u200dJohn',
+      'and2John', 'John2and', 'VS Code → John', 'VS Code 因 为 John', 'VS Code 张 三认 为',
+      'VS Code no\u200blonger John', 'VS Code ｒｅｃｏｍｍｅｎｄ John',
+    ];
+    for (const value of negatives) {
+      expectBlockedPublic(value, false);
+    }
+    for (const residual of ['android', 'andjohn', 'johnas', 'zaraor', 'orzara', 'aszara', 'johnif', 'canzara']) {
+      expect({ residual, outcome: classifyB1Evidence(`I use VS Code ${residual} chose Vim`, 'VS Code').outcome })
+        .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+    }
+    expect(b1ValueTextHasBlockedStructure('android')).toBe(true);
+    expect(b1ValueTextHasBlockedStructure('andjohn')).toBe(true);
+  });
+
+  it('handles U+02BC modifier apostrophe consistently across value guard, blockers, directness and UTF-16 offsets', () => {
+    const variants = ["John's", "John ' s", 'John’s', 'John ’ s', 'John\u02bcs', 'John \u02bc s'];
+    for (const form of variants) {
+      const value = `VS Code ${form} editor`;
+      const text = `I use ${value}`;
+      expect({ form, blocked: b1ValueTextHasBlockedStructure(value) }).toMatchObject({ blocked: true });
+      expect({ form, blocked: b1ValueTextHasBlockedStructure(form) }).toMatchObject({ blocked: true });
+      const decision = classifyB1Evidence(text, value);
+      expect({ form, outcome: decision.outcome }).toMatchObject({ outcome: 'not_direct' });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { value }, text)).toBe(false);
+      expect(candidateValueMatchesQuote('fact', { object: value }, text)).toBe(false);
+      for (const kind of ['preference', 'fact'] as const) {
+        const role = evaluateRole(kind, text, text, value);
+        expect({ form, kind, ok: role.ok, confirmation: 'confirmation' in role })
+          .toMatchObject({ ok: false, confirmation: false });
+      }
+      const skillText = `Please use ${value}`;
+      const skill = evaluateRole('skill', skillText, skillText, value);
+      expect({ form, ok: skill.ok, confirmation: 'confirmation' in skill })
+        .toMatchObject({ ok: false, confirmation: false });
+      const sentence = `I use VS Code ${form} editor`;
+      const sentenceDecision = classifyB1Evidence(sentence, 'VS Code');
+      expect({ form, outcome: sentenceDecision.outcome }).toMatchObject({ outcome: 'not_direct' });
+      expect(sentenceDecision.blockers.some((blocker) => blocker.code === 'THIRD_PARTY_OWNER')).toBe(true);
+      expect(classifyB1Directness(sentence, 'VS Code').trusted).toBe(false);
+      assertDecisionShape(sentenceDecision, sentence);
+    }
+    const text = `I use VS Code John\u02bcs editor`;
+    const tokens = tokenizeB1Capped(text).tokens;
+    expect(tokens.every((token) => text.slice(token.start, token.end) === token.raw)).toBe(true);
+    const owner = tokens.find((token) => token.raw === 'John\u02bcs')!;
+    expect(owner.start).toBe(text.indexOf('John\u02bcs'));
+    expect(owner.end).toBe(owner.start + 'John\u02bcs'.length);
+    expect(owner.norm).toBe("john's");
+    const spaced = `I use VS Code John \u02bc s editor`;
+    const spacedTokens = tokenizeB1Capped(spaced).tokens;
+    expect(spacedTokens.every((token) => spaced.slice(token.start, token.end) === token.raw)).toBe(true);
+    const mark = spaced.indexOf('\u02bc');
+    const markToken = spacedTokens.find((token) => token.start === mark)!;
+    expect(markToken).toMatchObject({ raw: '\u02bc', start: mark, end: mark + 1 });
+    expect(classifyB1Evidence(spaced, 'VS Code').blockers.some((blocker) => blocker.code === 'THIRD_PARTY_OWNER')).toBe(true);
   });
 });

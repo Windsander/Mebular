@@ -382,5 +382,3 @@ export function b1EnglishDirectiveSlotText(sentence: B1SentenceView): string | n
 export function b1DirectiveSlotText(sentence: B1SentenceView): string | null {
   return b1ChineseDirectiveSlotText(sentence) ?? b1EnglishDirectiveSlotText(sentence);
 }
-
-

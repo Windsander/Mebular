@@ -486,7 +486,7 @@ describe('controller extraction selection wiring (isolated temp home)', () => {
     await controller.dispose();
   });
 
-  it('hidden gate=true + B1 sidecar + host generate -> host_b1 spools buffered only (PR-1 no host send)', async () => {
+  it('hidden gate=true + B1 sidecar + host generate -> host_b1 sends real _h host ingest and acks empty_valid', async () => {
     const { controller, fetchImpl, calls } = await makeController({
       routes: { 'GET /version': b1Version() },
       ctxOptions: {
@@ -497,12 +497,17 @@ describe('controller extraction selection wiring (isolated temp home)', () => {
     await controller.start();
     expect(controller.getStatus().selectedSource).toBe('host_b1');
     await controller.handleEvent({ type: 'session.execution.succeeded', data: { sessionID: 'ses_b1' } });
-    expect(fetchImpl.callsFor('/ingest')).toHaveLength(0);
-    expect(calls.generate).toHaveLength(0);
-    const entries = controller.spool.listEntries();
-    expect(entries).toHaveLength(1);
-    expect(entries[0].state).toBe('buffered');
-    expect(entries[0].redactionPolicyVersion).toBe('b1-rules-1');
+    await controller.whenIdle();
+    expect(calls.generate).toHaveLength(1);
+    const ingest = fetchImpl.callsFor('/ingest');
+    expect(ingest).toHaveLength(1);
+    expect(ingest[0].body.extractor).toBe('host');
+    expect(ingest[0].body.requestId).toMatch(/_h$/);
+    expect(ingest[0].body.candidates).toEqual([]);
+    expect(ingest[0].body.extraction.batchId).toMatch(/^b_/);
+    expect(ingest[0].body.extraction.decision).toBe('no_memory');
+    expect(ingest[0].headers['idempotency-key']).toBe(ingest[0].body.requestId);
+    expect(controller.spool.listEntries()).toHaveLength(0);
     expect(controller.getStatus().extraction.hostGenerateSupportsAbort).toBe(false);
     await controller.dispose();
   });

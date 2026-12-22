@@ -45,6 +45,7 @@ const PLUGIN_SOURCE_FILES = Object.freeze([
   'packages/opencode-plugin/internal-generation-coordinator.js',
   'packages/opencode-plugin/session-extraction-scheduler.js',
   'packages/opencode-plugin/extraction-spool.js',
+  'packages/opencode-plugin/b1-extraction-runtime.js',
 ]);
 
 const SIDECAR_SOURCE_FILES = Object.freeze([
@@ -213,6 +214,18 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   const pluginMode = await import(pathToFileURL(join(ROOT, 'packages/opencode-plugin/extraction-mode.js')).href);
   const pluginParser = await import(pathToFileURL(join(ROOT, 'packages/opencode-plugin/host-extract-parser.js')).href);
   const pluginSpool = await import(pathToFileURL(join(ROOT, 'packages/opencode-plugin/extraction-spool.js')).href);
+  const pluginB1Runtime = await import(pathToFileURL(join(ROOT, 'packages/opencode-plugin/b1-extraction-runtime.js')).href);
+  assert(pluginB1Runtime.B1_CYCLE_DEADLINE_MS === 35_000, 'plugin B1 shared cycle deadline is 35s');
+  assert(pluginB1Runtime.B1_GENERATE_TIMEOUT_MS === 15_000, 'plugin B1 generate timeout is 15s');
+  assert(pluginB1Runtime.B1_INGEST_TIMEOUT_MS === 20_000, 'plugin B1 ingest timeout is 20s');
+  assert(pluginB1Runtime.B1_QUEUE_MAX === 8, 'plugin B1 queue max is 8');
+  checks.push({
+    name: 'pr3-plugin-runtime-budget',
+    cycleDeadlineMs: pluginB1Runtime.B1_CYCLE_DEADLINE_MS,
+    generateTimeoutMs: pluginB1Runtime.B1_GENERATE_TIMEOUT_MS,
+    ingestTimeoutMs: pluginB1Runtime.B1_INGEST_TIMEOUT_MS,
+    queueMax: pluginB1Runtime.B1_QUEUE_MAX,
+  });
   assert(pluginMode.B1_CAPABILITY_RELEASE_GATE === false, 'plugin B1_CAPABILITY_RELEASE_GATE is false');
   const gateFalseSelection = pluginMode.selectExtractionSource({
     releaseGate: pluginMode.B1_CAPABILITY_RELEASE_GATE,

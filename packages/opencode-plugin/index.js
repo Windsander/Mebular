@@ -29,6 +29,7 @@ import {
 import { redactB1 } from './redaction.js';
 import { InternalGenerationCoordinator } from './internal-generation-coordinator.js';
 import { probeGenerateAbortSupport } from './generation-isolation.js';
+import { createB1ExtractionRuntime } from './b1-extraction-runtime.js';
 import {
   B1_SPOOL_LIMITS,
   ExtractionSpool,
@@ -1895,6 +1896,23 @@ export function createController(dependencies = {}) {
   });
   const extractionSpool = new ExtractionSpool({ home: config.home, now });
   const b1PendingChunks = new Map();
+  let b1Runtime = null;
+  function syncAwaitingFromSpool() {
+    try {
+      const entries = extractionSpool.listEntries().filter((entry) => entry?.state === 'awaiting_b1_sidecar');
+      extractionAwaiting.awaitingB1SidecarBatches = entries.length;
+      extractionAwaiting.awaitingSlots.clear();
+      let earliest = null;
+      for (const entry of entries) {
+        const since = Number.isFinite(entry.awaitingSince) ? entry.awaitingSince : now();
+        extractionAwaiting.awaitingSlots.set(entry.batchId, since);
+        if (earliest === null || since < earliest) earliest = since;
+      }
+      extractionAwaiting.awaitingSince = earliest;
+    } catch {
+      // Status sync must not break extraction.
+    }
+  }
 
   function refreshExtractionSelection() {
     const sidecarVersion = runtimeState.versionData
@@ -1938,10 +1956,61 @@ export function createController(dependencies = {}) {
 
   function recordAwaitingBatch(batchId, at) {
     extractionAwaiting.awaitingEnqueued += 1;
-    extractionAwaiting.awaitingB1SidecarBatches += 1;
+    if (batchId && !extractionAwaiting.awaitingSlots.has(batchId)) {
+      extractionAwaiting.awaitingB1SidecarBatches += 1;
+      extractionAwaiting.awaitingSlots.set(batchId, at);
+    }
     if (!Number.isFinite(extractionAwaiting.awaitingSince)) extractionAwaiting.awaitingSince = at;
-    if (batchId) extractionAwaiting.awaitingSlots.set(batchId, at);
   }
+
+  b1Runtime = createB1ExtractionRuntime({
+    spool: extractionSpool,
+    now,
+    setTimeoutFn,
+    clearTimeoutFn,
+    config,
+    requestJson: (path, body, options) => requestJson(path, body, options),
+    refreshSelection: () => refreshExtractionSelection(),
+    generate: async ({ sessionKey, prompt, timeoutMs, signal }) => {
+      const runResult = await generationCoordinator.run({
+        sessionKey,
+        kind: 'host_extract',
+        ownerKind: 'plugin',
+        prompt,
+        timeoutMs,
+        ...(signal ? { signal } : {}),
+      });
+      if (!runResult?.ok) {
+        return { ok: false, code: runResult?.code ?? runResult?.reason ?? 'generate_error' };
+      }
+      const value = runResult.value;
+      const text = typeof value === 'string' ? value : asText(value?.text);
+      return { ok: true, text };
+    },
+    isClosed: () => closed,
+    trackTask: (promise) => { track(promise); },
+    getFallbackChunks: (entry) => (
+      b1PendingChunks.get(entry?.sessionKey)
+      ?? b1PendingChunks.get(entry?.threadId)
+      ?? null
+    ),
+    onAwaiting: (entry) => {
+      syncAwaitingFromSpool();
+      const value = extractionAwaiting.awaitingSlots.get(entry.batchId);
+      if (Number.isFinite(value)) recordAwaitingBatch(entry.batchId, value);
+    },
+    onAwaitingResumed: () => {
+      extractionAwaiting.awaitingResumed += 1;
+      syncAwaitingFromSpool();
+    },
+    onDeadLetter: (entry, reason) => {
+      if (reason === 'fallback_chunks_not_retained') stats.ingest.fallbackChunksNotRetained += 1;
+      if (entry?.state === 'awaiting_b1_sidecar' || reason === 'expired') {
+        if (reason === 'expired') extractionAwaiting.awaitingExpired += 1;
+        syncAwaitingFromSpool();
+      }
+    },
+  });
 
   function remember(map, key) {
     map.set(key, now());
@@ -2564,6 +2633,7 @@ export function createController(dependencies = {}) {
       runtimeState.versionData = null;
     }
     refreshExtractionSelection();
+    if (releaseGateEnabled()) b1Runtime.syncCapabilitySelection();
 
     if (runtimeState.capabilities.context === false) {
       recallAllowed = false;
@@ -4078,17 +4148,21 @@ export function createController(dependencies = {}) {
       const write = extractionSpool.writeEntry(built.entry, { now: nowMs });
       if (write.ok) {
         b1RetainDeferredChunks(session, built.deferredChunks);
-        if (awaiting) recordAwaitingBatch(built.entry.batchId, nowMs);
+        if (awaiting) {
+          recordAwaitingBatch(built.entry.batchId, nowMs);
+        } else {
+          void b1Runtime.enqueue(built.entry.batchId);
+        }
         return {
           ok: true,
           spooled: true,
           awaiting,
+          scheduled: !awaiting,
           state: targetState,
           batchId: built.entry.batchId,
           requestIdH: built.entry.requestIdH,
           requestIdFb: built.entry.requestIdFb,
           selectedSource,
-          ...(awaiting ? {} : { pr1NoHostSend: true }),
         };
       }
       if (write.commitUnknown
@@ -4990,6 +5064,7 @@ export function createController(dependencies = {}) {
           const write = extractionSpool.writeEntry(entry, { now: nowMs });
           if (write.ok) {
             if (state === 'awaiting_b1_sidecar') recordAwaitingBatch(entry.batchId, nowMs);
+            else void b1Runtime.enqueue(entry.batchId);
           } else if (write.fallbackMetadataNeeded
             || write.reason === 'capacity'
             || write.reason === 'entry_oversize'
@@ -5260,29 +5335,20 @@ export function createController(dependencies = {}) {
         const summary = extractionSpool.recover({ now: now() });
         extractionAwaiting.awaitingB1SidecarBatches = 0;
         extractionAwaiting.awaitingSince = null;
+        extractionAwaiting.awaitingSlots.clear();
         for (const retained of summary.retained) {
-          if (retained.state === 'fallback_metadata') {
-            // In-memory pending chunks do not survive restart/crash: the
-            // metadata-only fallback has no retained source chunks anymore.
-            const entry = extractionSpool.getEntry(retained.batchId);
-            if (entry) {
-              extractionSpool.deadLetterEntry(entry, {
-                now: summary.recoveredAt,
-                reason: 'fallback_chunks_not_retained',
-                state: 'fallback_metadata',
-              });
-              stats.ingest.fallbackChunksNotRetained += 1;
-            }
-            continue;
-          }
           if (retained.state !== 'awaiting_b1_sidecar') continue;
+          const entry = extractionSpool.getEntry(retained.batchId);
+          const since = Number.isFinite(entry?.awaitingSince) ? entry.awaitingSince : summary.recoveredAt;
           extractionAwaiting.awaitingB1SidecarBatches += 1;
-          if (!Number.isFinite(extractionAwaiting.awaitingSince)) {
-            extractionAwaiting.awaitingSince = summary.recoveredAt;
+          extractionAwaiting.awaitingSlots.set(retained.batchId, since);
+          if (!Number.isFinite(extractionAwaiting.awaitingSince) || since < extractionAwaiting.awaitingSince) {
+            extractionAwaiting.awaitingSince = since;
           }
         }
         extractionAwaiting.awaitingExpired += summary.expired;
         extractionAwaiting.pendingQuarantineOverflow += generationCoordinator.quarantine.stats.pendingQuarantineOverflow;
+        b1Runtime.recover({ skipSpoolRecover: true });
       } catch {
         // Recovery failures stay fail-closed; spool files are retained.
       }
@@ -5308,6 +5374,7 @@ export function createController(dependencies = {}) {
     stopEventLoop();
     clearOutcomeState();
     clearAuthRecovery();
+    b1Runtime.dispose();
     abortLifecycleRequests({ restart: false });
     failAllPendingCheckpoints('checkpoint_shutdown');
     clearBuffers();
@@ -5358,6 +5425,7 @@ export function createController(dependencies = {}) {
     );
     extractionAwaiting.orphanSlotsFull = coordinatorSnapshot.stats.orphanSlotsFull;
     extractionAwaiting.lateSuppressed = coordinatorSnapshot.stats.lateSuppressed;
+    const runtimeSnapshot = releaseGateEnabled() ? b1Runtime.snapshot() : null;
     const snapshot = {
       ok: true,
       id: PLUGIN_ID,
@@ -5370,6 +5438,8 @@ export function createController(dependencies = {}) {
       extractionReason: extractionSelection.reason,
       releaseGate: internalReleaseGate,
       runtimeUnicodeSupported: extractionSelection.runtimeUnicodeSupported,
+      extractionState: runtimeSnapshot?.activeBatchId ? 'running' : (releaseGateEnabled() ? 'idle' : 'dormant'),
+      extractionRuntime: runtimeSnapshot,
       awaitingB1SidecarBatches: extractionAwaiting.awaitingB1SidecarBatches,
       awaitingSince: extractionAwaiting.awaitingSince,
       awaitingEnqueued: extractionAwaiting.awaitingEnqueued,
@@ -5405,7 +5475,17 @@ export function createController(dependencies = {}) {
           batch_chunks_trimmed_to_cap: stats.ingest.batchChunksTrimmedToCap,
           fallback_chunks_not_retained: stats.ingest.fallbackChunksNotRetained,
           commit_unknown: stats.ingest.commitUnknown,
+          generate_calls: runtimeSnapshot?.generateCalls ?? 0,
+          generate_timeouts: runtimeSnapshot?.generateTimeouts ?? 0,
+          ingest_attempts: runtimeSnapshot?.ingestAttempts ?? 0,
+          ingest_retries: runtimeSnapshot?.ingestRetries ?? 0,
+          prewrite_rejected: runtimeSnapshot?.prewriteRejected ?? 0,
+          fallback_attempts: runtimeSnapshot?.fallbackAttempts ?? 0,
+          reconciles: runtimeSnapshot?.reconciles ?? 0,
+          queue_overflow: runtimeSnapshot?.queueOverflow ?? 0,
+          dead_lettered: runtimeSnapshot?.deadLettered ?? 0,
         },
+        runtime: runtimeSnapshot,
         awaiting: {
           batches: extractionAwaiting.awaitingB1SidecarBatches,
           since: extractionAwaiting.awaitingSince,
@@ -5549,6 +5629,8 @@ export function createController(dependencies = {}) {
     coordinator: generationCoordinator,
     spool: extractionSpool,
     getExtractionSelection: () => refreshExtractionSelection(),
+    b1Runtime,
+    syncExtractionRuntime: () => b1Runtime.syncCapabilitySelection(),
     start,
     handleContext,
     handleEvent,

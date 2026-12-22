@@ -1,5 +1,5 @@
 // B1 evidence public types, constants and limits (PR-3 module split; facade re-exports).
-// Pure module: no @mebular/core import.
+// Pure module: no core package import.
 
 import {
   B1_NORMALIZATION_UNICODE_VERSION,
@@ -10,6 +10,8 @@ export const B1_DIRECTNESS_LIMITS = Object.freeze({
   windowCodeUnits: 2048,
   maxTokens: 256,
   maxClauses: 24,
+  maxNesting: 4,
+  maxBlockers: 32,
   maxSentenceScan: 64,
 });
 // §1 Public types and limits
@@ -155,6 +157,135 @@ export interface B1DirectnessClassification {
   trusted: boolean;
   ruleId: B1DirectnessRuleId;
 }
+
+// §1 PR-3 evidence decision types (pure in-memory; no text payloads).
+export type B1EvidenceOutcome = 'direct' | 'not_direct' | 'undecided';
+export type B1EvidenceProfile = 'assertion' | 'skill';
+
+export type B1EvidenceBlockerCode =
+  | 'SCOPE_TRUNCATED'
+  | 'SCOPE_OR_STRUCTURE_AMBIGUOUS'
+  | 'BLOCKER_CAP'
+  | 'PASTED_FENCE'
+  | 'PASTED_BLOCKQUOTE'
+  | 'URL'
+  | 'TOOL_PAYLOAD'
+  | 'STRUCTURED_PAYLOAD'
+  | 'SUMMARY_ONLY'
+  | 'EXTERNAL_SOURCE_FRAME'
+  | 'COLON_ATTRIBUTION'
+  | 'HEARSAY_EVIDENTIAL'
+  | 'REPORTED_SPEECH'
+  | 'QUOTED_OR_NESTED'
+  | 'MIXED'
+  | 'UNCLOSED_DELIMITER'
+  | 'THIRD_PARTY_SUBJECT'
+  | 'THIRD_PARTY_OWNER'
+  | 'THIRD_PARTY_HOLDER'
+  | 'POSSESSIVE_CHAIN'
+  | 'THIRD_PARTY_MATRIX_EMBEDDED'
+  | 'TRAILING_ATTRIBUTION'
+  | 'PARENTHETICAL_ATTRIBUTION'
+  | 'BRACKET_ATTRIBUTION'
+  | 'PASSIVE_NON_USER_AGENT'
+  | 'PASSIVE_AGENTLESS'
+  | 'VALUE_IN_BLOCKED_CLAUSE'
+  | 'VENDOR_ORIGIN'
+  | 'PREPOSITIONAL_ATTRIBUTION'
+  | 'ANAPHOR_ATTRIBUTION'
+  | 'CANDIDATE_HEAD_ATTRIBUTION'
+  | 'EMBEDDED_FIRST_PERSON_ATTRIBUTION'
+  | 'PRIOR_ATTRIBUTION'
+  | 'DIFFERENT_VALUE_PREFERENCE'
+  | 'NON_DIRECTIVE_RELATED_SENTENCE'
+  | 'UNRELATED_SENTENCE'
+  | 'UNSUPPORTED_SYMBOL_OR_SCRIPT'
+  | 'NEGATION'
+  | 'QUESTION'
+  | 'CONDITIONAL'
+  | 'MODAL_POSSIBLE'
+  | 'PURPOSE'
+  | 'GENERIC_YOU'
+  | 'HISTORICAL_CURRENT_PREF'
+  | 'REASON_EFFECT';
+
+export type B1EvidenceSupportCode =
+  | 'S1_FIRST_PERSON_ASSERTION'
+  | 'S2_SELF_POSSESSIVE'
+  | 'S3_VALUE_FIRST_RELATIVE'
+  | 'S4_DIRECTIVE'
+  | 'S6_SELF_HEDGE';
+
+export type B1EvidenceReason =
+  | 'DIRECT'
+  | 'EMPTY'
+  | 'NO_POSITIVE_SUPPORT'
+  | 'UNRECOGNIZED_STRUCTURE'
+  | 'MODIFIER_UNRESOLVED'
+  | 'AMBIGUOUS_ANCHOR'
+  | 'SCOPE_OR_TOKEN_CAP'
+  | B1EvidenceBlockerCode;
+
+export interface B1EvidenceBlocker {
+  readonly code: B1EvidenceBlockerCode;
+  readonly clauseId: string;
+  readonly offset: number;
+}
+
+export interface B1EvidenceSupport {
+  readonly code: B1EvidenceSupportCode;
+  readonly clauseId: string;
+}
+
+export interface B1EvidenceScope {
+  readonly start: number;
+  readonly end: number;
+  readonly truncated: boolean;
+  readonly capped: boolean;
+  readonly windowCodeUnits: number;
+  readonly tokenCount: number;
+  readonly clauseCount: number;
+  readonly sentenceCount: number;
+  readonly maxNesting: number;
+  readonly blockerCount: number;
+}
+
+export interface B1EvidenceDecision {
+  readonly outcome: B1EvidenceOutcome;
+  readonly ruleId: string;
+  readonly reason: B1EvidenceReason;
+  readonly blockers: readonly B1EvidenceBlocker[];
+  readonly supports: readonly B1EvidenceSupport[];
+  readonly scope: B1EvidenceScope;
+  readonly grammarVersion: string;
+  readonly grammarHash: string;
+}
+
+export interface B1ClassifyEvidenceOptions {
+  profile?: B1EvidenceProfile;
+  requireDirectSupport?: boolean;
+}
+
+export interface B1EvidenceContextInput {
+  chunk?: { text: string };
+  quoteKind?: string;
+  meta?: { spanStart?: number; spanEnd?: number };
+  profile?: B1EvidenceProfile;
+  requireDirectSupport?: boolean;
+}
+
+export const B1_EVIDENCE_RULE_PREFIX = 'b1-auth-v1:' as const;
+
+// Future Stage 2 gray-zone contract: pure types only, no model / no storage.
+export const B1_STAGE2_OUTPUTS = Object.freeze(['observation_only', 'reject', 'abstain'] as const);
+export type B1Stage2Output = typeof B1_STAGE2_OUTPUTS[number];
+export type B1Stage2Route = 'stage2_eligible' | 'none';
+export const B1_STAGE2_ELIGIBLE_REASONS = Object.freeze([
+  'NO_POSITIVE_SUPPORT',
+  'UNRECOGNIZED_STRUCTURE',
+  'MODIFIER_UNRESOLVED',
+  'AMBIGUOUS_ANCHOR',
+] as const);
 
 
 // §2 Chunk validation helper types (kept in facade implementations).

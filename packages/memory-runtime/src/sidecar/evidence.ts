@@ -4,7 +4,7 @@
 // checks. Directness lives in the evidence-* modules; this facade preserves the
 // existing public export surface and compatibility adapters.
 //
-// Pure module: no @mebular/core import; never stores quote plaintext into
+// Pure module: no core package import; never stores quote plaintext into
 // record provenance.
 //
 // Module layout (one-way data flow):
@@ -28,14 +28,10 @@ import {
   verifyQuoteSpan,
 } from './normalization.js';
 import {
-  B1_EVIDENCE_QUOTE_KINDS,
-  B1_EVIDENCE_VERSION,
-  B1_MAX_CANDIDATES_PER_BATCH,
   B1_MAX_EVIDENCE_JSON_BYTES,
   B1_MAX_EVIDENCE_PER_CANDIDATE,
   B1_MAX_QUOTE_CODE_POINTS,
   B1_MAX_QUOTE_UTF8_BYTES,
-  B1_OPEN_VALID_TO,
   B1_ROLES,
   B1_SHA256_HEX_RE,
   B1_SOURCE_CHUNK_ID_RE,
@@ -46,16 +42,11 @@ import {
   type B1EvidenceResolveReason,
   type B1EvidenceResolution,
   type B1EvidenceRole,
-  type B1QuoteKind,
   type B1ResolvedEvidence,
   type B1SourceChunkInput,
 } from './evidence-types.js';
 import { resolveQuoteContext } from './evidence-structure.js';
-import {
-  classifyB1Directness,
-  hasPastedExternalContent,
-  isB1DirectSkillContext,
-} from './evidence-decision.js';
+import { isB1DirectSkillContext } from './evidence-decision.js';
 
 export {
   B1_EVIDENCE_VERSION,
@@ -84,12 +75,31 @@ export type {
   B1EvidenceResolveOptions,
   B1DirectnessRuleId,
   B1DirectnessClassification,
+  B1EvidenceOutcome,
+  B1EvidenceProfile,
+  B1EvidenceBlockerCode,
+  B1EvidenceSupportCode,
+  B1EvidenceReason,
+  B1EvidenceBlocker,
+  B1EvidenceSupport,
+  B1EvidenceScope,
+  B1EvidenceDecision,
+  B1ClassifyEvidenceOptions,
+  B1EvidenceContextInput,
+  B1Stage2Output,
+  B1Stage2Route,
 } from './evidence-types.js';
+export { B1_STAGE2_OUTPUTS, B1_STAGE2_ELIGIBLE_REASONS } from './evidence-types.js';
 export { resolveQuoteContext } from './evidence-structure.js';
 export {
   classifyB1Directness,
   hasPastedExternalContent,
   isDirectUserStatementContext,
+  classifyB1Evidence,
+  routeUndecided,
+  parseB1Stage2Output,
+  stage2OutputCanGrantExplicit,
+  isB1Stage2Output,
 } from './evidence-decision.js';
 
 /** `sourceChunkId = "c_" + sha256(agentId\0threadId\0messageId\0role\0chunkIndex\0contentHash).slice(0,40)`. */

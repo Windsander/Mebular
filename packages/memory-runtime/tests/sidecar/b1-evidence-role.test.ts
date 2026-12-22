@@ -2732,12 +2732,13 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     const grammarSource = readFileSync('packages/memory-runtime/src/sidecar/evidence-grammar.ts', 'utf8');
     const lexiconBlock = /const B1_EVIDENCE_GRAMMAR_V1 = \(\(\) => \{([\s\S]*?)\n\}\)\(\);/.exec(grammarSource)?.[1] ?? '';
     expect(lexiconBlock).toBeTruthy();
-    const rawBlock = /const raw = \{([\s\S]*?)\n {2}\} as const;/.exec(lexiconBlock)?.[1] ?? '';
-    const entryCount = (rawBlock.match(/'[^']*'/gu) ?? []).length;
+    const rawBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(grammarSource)?.[1] ?? '';
+    const rawObjCheck = new Function(`"use strict"; return ({${rawBlock}});`)() as Record<string, readonly string[]>;
+    const entryCount = Object.values(rawObjCheck).reduce((sum, words) => sum + new Set(words).size, 0);
     expect(entryCount).toBeLessThanOrEqual(220);
-    expect(Buffer.byteLength(rawBlock, 'utf8')).toBeLessThanOrEqual(8 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(rawObjCheck), 'utf8')).toBeLessThanOrEqual(8 * 1024);
     expect(lexiconBlock).toContain('Object.freeze');
-    expect(lexiconBlock).toContain('entries > 220');
+    expect(lexiconBlock).toContain('entriesCount > 220');
     expect(lexiconBlock).toContain('bytes > 8 * 1024');
     expect(source).not.toContain('B1_EN_VENDOR_NAME_RE');
     expect(source).not.toContain('B1_EN_COLLECTIVE_OWNER_SOURCE');
@@ -4725,7 +4726,7 @@ describe('evidence/properties: seeded filler, short/full parity, monotonicity an
 
   it('de-permit mutation: disabling Phase B rejects every core/non-core/filler expression', () => {
     const source = readFileSync('packages/memory-runtime/src/sidecar/evidence-decision.ts', 'utf8');
-    const phaseBCall = 'const positive = matchB1PositiveRules(safeText, assertedValue, profile);';
+    const phaseBCall = 'const positive = matchB1PositiveRules(safeText, value, profile);';
     expect(source).toContain(phaseBCall);
     const mutatedSource = source.replace(phaseBCall, 'const positive = null;');
     const mutated = compileEvidenceModule({ file: 'evidence-decision.ts', source: mutatedSource });
@@ -4777,8 +4778,6 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
   ]));
   const allSource = EVIDENCE_MODULE_FILES.map((file) => moduleSources[file]!).join('\n');
   const grammarSource = moduleSources['evidence-grammar.ts']!;
-  const facadeSource = moduleSources['evidence.ts']!;
-  const decisionSource = moduleSources['evidence-decision.ts']!;
   const sourceFiles = EVIDENCE_MODULE_FILES.map((file) => ({
     file,
     source: moduleSources[file]!,
@@ -4828,17 +4827,19 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       'computeB1SourceChunkId', 'b1ContentHashHex', 'validateB1ChunkForEvidence', 'buildB1ChunkIndex',
       'isMessageIdAmbiguous', 'quoteLimitsOk', 'sanitizeB1EvidenceInput', 'resolveQuoteContext',
       'classifyB1Directness', 'hasPastedExternalContent',
-      'isDirectUserStatementContext', 'resolveCandidateEvidence', 'candidateValueMatchesQuote',
+      'isDirectUserStatementContext', 'classifyB1Evidence', 'routeUndecided',
+      'parseB1Stage2Output', 'stage2OutputCanGrantExplicit', 'isB1Stage2Output',
+      'resolveCandidateEvidence', 'candidateValueMatchesQuote',
       'validateSkillEvidence', 'isUserDirectiveQuote', 'ensureEvidenceMetaNoQuote', 'validateEvidenceMetaShape',
       'evidenceBlockBytes', 'quoteSpanCodes',
     ].sort());
 
     const decisionSf = sfOf('evidence-decision.ts');
-    const classifyNode = decisionSf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'classifyB1Directness');
-    const classifyBody = classifyNode?.getText(decisionSf) ?? '';
-    expect(classifyBody).toContain('decideB1Directness');
-    expect(classifyBody).not.toMatch(/\.test\(|new RegExp|trusted: true/gu);
-    const decideNode = decisionSf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'decideB1Directness');
+    const classifyAdapter = decisionSf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'classifyB1Directness');
+    const classifyAdapterBody = classifyAdapter?.getText(decisionSf) ?? '';
+    expect(classifyAdapterBody).toContain('classifyB1Evidence');
+    expect(classifyAdapterBody).not.toMatch(/\.test\(|new RegExp|trusted: true/gu);
+    const decideNode = decisionSf.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'classifyB1Evidence');
     const decideBody = decideNode?.getText(decisionSf) ?? '';
     expect(decideBody).toBeTruthy();
     expect(decideBody).not.toContain('requireDirectSupport');
@@ -4847,11 +4848,11 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(decideBody.indexOf('collectB1Blockers')).toBeGreaterThan(-1);
     expect(decideBody.indexOf('if (blockers.length > 0)')).toBeGreaterThan(decideBody.indexOf('collectB1Blockers'));
     expect(decideBody.indexOf('matchB1PositiveRules')).toBeGreaterThan(decideBody.indexOf('if (blockers.length > 0)'));
-    expect(decideBody.indexOf("outcome: 'direct'")).toBeGreaterThan(decideBody.indexOf('if (!positive)'));
-    expect((decideBody.match(/outcome: 'direct'/g) ?? []).length).toBe(1);
+    expect(decideBody.indexOf("governanceDecision('direct'")).toBeGreaterThan(decideBody.indexOf('if (!positive)'));
+    expect((decideBody.match(/governanceDecision\('direct'/g) ?? []).length).toBe(1);
     expect(allSource).not.toMatch(/options\?\.requireDirectSupport|options\.requireDirectSupport/u);
     const positiveCalls = [...allSource.matchAll(/matchB1PositiveRules\s*\(/gu)].length;
-    expect(positiveCalls).toBe(2); // one declaration + one call in decideB1Directness
+    expect(positiveCalls).toBe(2); // one declaration + one call in classifyB1Evidence
 
     for (const file of ['evidence.ts', 'evidence-tokenizer.ts', 'evidence-structure.ts', 'evidence-blockers.ts', 'evidence-rules.ts', 'evidence-decision.ts']) {
       expect(moduleSources[file]).not.toMatch(/^(?:export\s+)?(?:let|var)\s/mu);
@@ -4875,34 +4876,50 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       'B1_MAX_QUOTE_UTF8_BYTES', 'B1_MAX_EVIDENCE_JSON_BYTES', 'B1_MAX_CANDIDATES_PER_BATCH',
       'B1_OPEN_VALID_TO', 'B1_SOURCE_CHUNK_ID_RE', 'B1_SHA256_HEX_RE', 'B1_ROLES',
       'B1_EVIDENCE_QUOTE_KINDS', 'B1_AUTH_CONTEXT_WINDOW_CHARS', 'B1_AUTH_CONTEXT_TRUNCATED_MARKER',
+      'B1_EVIDENCE_RULE_PREFIX', 'B1_STAGE2_OUTPUTS', 'B1_STAGE2_ELIGIBLE_REASONS',
+      'raw', 'rules', 'categoryMeta', 'B1_BLOCKER_PRIORITY', 'B1_LEGACY_RULE_BY_BLOCKER',
     ].sort());
     const limitsSf = sfOf('evidence-types.ts');
     const limitsNode = limitsSf.statements.find((node): node is ts.VariableStatement => ts.isVariableStatement(node)
       && node.declarationList.declarations.some((decl) => decl.name.getText(limitsSf) === 'B1_DIRECTNESS_LIMITS'));
     expect(limitsNode?.getText(limitsSf) ?? '').not.toMatch(/['"`]/u);
 
-    const lexiconBlock = /const raw = \{([\s\S]*?)\n {2}\} as const;/.exec(grammarSource)?.[1];
+    const lexiconBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(grammarSource)?.[1];
     expect(lexiconBlock).toBeTruthy();
     const rawObj = new Function(`"use strict"; return ({${lexiconBlock}});`)() as Record<string, readonly string[]>;
     const entries = Object.values(rawObj).reduce((sum, words) => sum + new Set(words).size, 0);
     const rawBytes = Buffer.byteLength(JSON.stringify(rawObj), 'utf8');
+    const rulesBlock = /const rules = \[([\s\S]*?)\n\] as const;/.exec(grammarSource)?.[1];
+    expect(rulesBlock).toBeTruthy();
+    const rulesObj = new Function(`"use strict"; return ([${rulesBlock}]);`)() as unknown[];
+    const canonical = (value: unknown): string => {
+      if (value === null) return 'null';
+      if (typeof value !== 'object') return JSON.stringify(value);
+      if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+      const record = value as Record<string, unknown>;
+      return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(',')}}`;
+    };
+    const canonicalGrammar = canonical({ entries: rawObj, rules: rulesObj });
     const versionMatch = /const B1_EVIDENCE_GRAMMAR_VERSION = '([^']+)'/u.exec(grammarSource);
     const hashMatch = /const B1_EVIDENCE_GRAMMAR_HASH = '([0-9a-f]{64})'/u.exec(grammarSource);
-    expect(versionMatch?.[1]).toBe('b1-evidence-grammar-v2');
+    expect(versionMatch?.[1]).toBe('b1-evidence-grammar-v3');
     expect(hashMatch).toBeTruthy();
     expect(entries).toBeLessThanOrEqual(220);
     expect(rawBytes).toBeLessThanOrEqual(8 * 1024);
-    const computedHash = createHash('sha256').update(`${versionMatch?.[1]}\n${JSON.stringify(rawObj)}`, 'utf8').digest('hex');
+    expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBeLessThanOrEqual(8 * 1024);
+    const computedHash = createHash('sha256').update(`${versionMatch?.[1]}\n${canonicalGrammar}`, 'utf8').digest('hex');
     expect(computedHash).toBe(hashMatch?.[1]);
-    expect(grammarSource).toContain('entries > 220');
+    expect(grammarSource).toContain('entriesCount > 220');
     expect(grammarSource).toContain('bytes > 8 * 1024');
     expect(grammarSource).toContain('hash !== B1_EVIDENCE_GRAMMAR_HASH');
     expect(Object.keys(rawObj).sort()).toEqual([
-      'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enConditional', 'enConj', 'enCopula', 'enDet',
-      'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb', 'enExternalPhrases',
-      'enExternalSources', 'enFirstPerson', 'enHistory', 'enModal', 'enNeg', 'enPerception',
-      'enReportVerbs', 'schemaEn', 'schemaZh', 'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs',
-      'zhAttributionMarkers', 'zhConditional', 'zhFirstPerson', 'zhModal', 'zhQuestion', 'zhReason',
+      'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enAuxDo', 'enConditional', 'enConj', 'enCopula', 'enDet',
+      'enDirectiveFrame', 'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb',
+      'enExternalPhrases', 'enExternalSources', 'enFirstPerson', 'enGerund', 'enHedge', 'enHistory',
+      'enModal', 'enNeg', 'enPerception', 'enPronOther', 'enReason', 'enReportVerbs', 'schemaEn', 'schemaZh',
+      'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs', 'zhAttributionMarkers', 'zhAttributionPreps',
+      'zhConditional', 'zhFirstPerson', 'zhHedge', 'zhHistory', 'zhModal', 'zhNeg', 'zhPerception',
+      'zhQuestion', 'zhReason',
     ].sort());
     expect(Object.keys(rawObj)).not.toContain('enReasonBlockedSubjects');
     expect(Object.keys(rawObj).some((key) => /(?:role|people|collective|human|occupation|persona)/iu.test(key))).toBe(false);
@@ -4922,12 +4939,20 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       b1ClauseHasAnaphor: ['it', 'them', 'this', 'that', 'these', 'those'],
       clauseHasB1VendorOrigin: ['from', 'by'],
       sentenceHasB1ThirdPartyPossessive: ['my', 'our', 'it', 'there', 'what'],
-      sentenceHasB1PrepositionalAttribution: ['by', 'from'],
+      sentenceHasB1PrepositionalAttribution: ['by', 'from', 'to', 'now', 'on', 'used', 'per'],
       b1SentenceHasFirstPersonMarker: ['i', 'we', 'me', 'us'],
       ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
       hasB1NegationCue: ["n't"],
+      clauseHasB1SelfPossessiveModifierShape: ['my', 'our'],
+      clauseHasB1ThirdPartySubjectSignal: ['i', 'we', 'you'],
+      clauseHasB1ThirdPartyContentAfterConjunction: ['and', 'but', 'or', 'nor', 'so', 'yet'],
+      sentenceHasB1LooseSelfPossessiveShape: ['my', 'our', '我的', '是', '为'],
+      sentenceHasB1AmbiguousCoordinatedSubject: ['i', 'we', 'and', 'or'],
+      clauseHasB1EmbeddedHedgeThirdParty: ['you'],
+      clauseHasB1ZhThirdPartyAttribution: ['是', '为', '的'],
+      isEvidenceContextInput: ['chunk', 'quoteKind', 'meta'],
     };
-    const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
+    const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
     const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
     const tokenLiteralViolations: string[] = [];
     for (const file of ['evidence-blockers.ts', 'evidence-rules.ts', 'evidence-decision.ts']) {
@@ -4966,8 +4991,8 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     expect(allSource).not.toContain('b1TokenLooksLikeProperNoun');
     expect(allSource).not.toContain('isB1InnocentPriorFinitePossessive');
     expect(allSource).not.toContain('buildB1AuthorizationScope');
-    expect(moduleSources['evidence-blockers.ts']).toContain("add(b1SentenceSpansExceedCap(text), 'SCOPE_TRUNCATED', 'scope_truncated')");
-    expect(moduleSources['evidence-blockers.ts']).toContain("add(sentence.capped, 'SCOPE_TRUNCATED', 'scope_truncated')");
+    expect(moduleSources['evidence-decision.ts']).toContain("governanceDecision('undecided', 'SCOPE_OR_TOKEN_CAP'");
+    expect(moduleSources['evidence-decision.ts']).toContain('if (decision.scope.capped || decision.scope.truncated) return \'scope_truncated\';');
     expect(allSource).not.toContain('makes it easy');
     expect(Object.values(frozenTemplateAllowlist).flat()).not.toEqual(expect.arrayContaining(['makes', 'easy', 'debugger']));
     expect(allSource).not.toMatch(/Priya|software|utility|endorsed|loved|chose|picked|voted/iu);
@@ -4982,14 +5007,14 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     const wordAltRegex = /(?:[A-Za-z\u3400-\u9fff]{2,})\||\|(?:[A-Za-z\u3400-\u9fff]{2,})/u;
     const badRegexes: string[] = [];
     for (const { file, sf } of sourceFiles) {
-      function visit(node: ts.Node): void {
+      const visit = (node: ts.Node): void => {
         if (ts.isRegularExpressionLiteral(node)) {
           const raw = node.getText(sf);
           const stripped = raw.replace(/\\p\{[^}]+\}/gu, 'P').replace(/\\./gu, 'X').replace(/\[[^\]]*\]/gu, '[]');
           if (wordAltRegex.test(stripped)) badRegexes.push(`${file}:${lineOfIn(sf, node)}:${raw}`);
         }
         ts.forEachChild(node, visit);
-      }
+      };
       visit(sf);
     }
     expect(badRegexes).toEqual([]);

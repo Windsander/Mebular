@@ -130,7 +130,9 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.gzipOsByte === 255
     ))).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'plugin-release-gate-false')).toBe(true);
-    expect(manifest.stages).toEqual(['PR-1', 'PR-2']);
+    expect(manifest.stages).toEqual(['PR-1', 'PR-2', 'PR-3']);
+    expect(manifest.pr3?.grammarVersion).toBe('b1-evidence-grammar-v3');
+    expect(manifest.checks.some((check) => check.name === 'pr3-evidence-engine')).toBe(true);
     expect(manifest.pr2?.gateDormantByDefault).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);

@@ -96,8 +96,18 @@ export function clauseContainsB1Value(text: string, assertedValue: string | unde
 }
 
 export interface B1Span { text: string; start: number; end: number; }
-export interface B1ClauseView extends B1Span { tokens: B1Token[]; valuePresent: boolean; capped: boolean; }
-export interface B1SentenceView extends B1Span { clauses: B1ClauseView[]; valuePresent: boolean; capped: boolean; }
+export interface B1ClauseView extends B1Span {
+  clauseId: string;
+  tokens: B1Token[];
+  valuePresent: boolean;
+  capped: boolean;
+}
+export interface B1SentenceView extends B1Span {
+  sentenceId: string;
+  clauses: B1ClauseView[];
+  valuePresent: boolean;
+  capped: boolean;
+}
 
 export function pushB1Span(out: B1Span[], text: string, rawStart: number, rawEnd: number): void {
   let start = rawStart;
@@ -136,20 +146,21 @@ export function splitB1ClauseSpans(sentence: B1Span): B1Span[] {
   return relative.map((span) => ({ text: span.text, start: sentence.start + span.start, end: sentence.start + span.end }));
 }
 
-export function buildB1ClauseView(span: B1Span, assertedValue: string | undefined): B1ClauseView {
+export function buildB1ClauseView(span: B1Span, assertedValue: string | undefined, clauseId = 's0c0'): B1ClauseView {
   const { tokens, capped } = tokenizeB1Capped(span.text);
   markB1ValueOverlay(tokens, assertedValue);
-  return { ...span, tokens, valuePresent: clauseContainsB1Value(span.text, assertedValue), capped };
+  return { ...span, clauseId, tokens, valuePresent: tokens.some((token) => token.isValue), capped };
 }
 
-export function buildB1SentenceView(sentence: B1Span, assertedValue: string | undefined): B1SentenceView {
+export function buildB1SentenceView(sentence: B1Span, assertedValue: string | undefined, sentenceId = 's0'): B1SentenceView {
   const clauseSpans = splitB1ClauseSpans(sentence);
   const truncatedClauses = clauseSpans.length > B1_DIRECTNESS_LIMITS.maxClauses;
   const clauses = clauseSpans
     .slice(0, B1_DIRECTNESS_LIMITS.maxClauses)
-    .map((clause) => buildB1ClauseView(clause, assertedValue));
+    .map((clause, clauseIndex) => buildB1ClauseView(clause, assertedValue, `${sentenceId}c${clauseIndex}`));
   return {
     ...sentence,
+    sentenceId,
     clauses,
     valuePresent: clauses.some((clause) => clause.valuePresent),
     capped: truncatedClauses || clauses.some((clause) => clause.capped),
@@ -164,7 +175,7 @@ export function parseB1Structure(text: string, assertedValue: string | undefined
   const spans = splitB1SentenceSpans(text);
   const bounded = spans.slice(0, B1_DIRECTNESS_LIMITS.maxSentenceScan);
   return bounded
-    .map((span) => buildB1SentenceView(span, assertedValue))
+    .map((span, index) => buildB1SentenceView(span, assertedValue, `s${index}`))
     .filter((sentence) => sentence.text.length > 0);
 }
 
@@ -192,6 +203,10 @@ export function b1ContainsPhrase(text: string, category: B1GrammarCategory): boo
 
 export function b1TokenInCategory(token: B1Token, category: B1GrammarCategory): boolean {
   return isB1GrammarToken(category, token.norm);
+}
+export function b1TextHasCategoryToken(text: string, category: B1GrammarCategory): boolean {
+  const { tokens } = tokenizeB1Capped(text);
+  return tokens.some((token) => token.kind !== 'punct' && b1TokenInCategory(token, category));
 }
 
 export function b1ClausePlainTokens(clause: B1ClauseView): B1Token[] {
@@ -240,7 +255,8 @@ export function b1DirectiveBareValueValid(slot: string): boolean {
   const plain = tokens.filter((token) => token.kind !== 'punct');
   if (plain.length !== 1) return false;
   const token = plain[0]!;
-  return token.kind === 'word' || token.kind === 'other-letter' || token.kind === 'symbol' || token.kind === 'cjk';
+  if (token.kind === 'cjk') return Array.from(token.raw).length === 1;
+  return token.kind === 'word' || token.kind === 'other-letter' || token.kind === 'symbol';
 }
 
 export function b1ChineseDirectiveSlotFromText(rawText: string): string | null {
@@ -255,11 +271,14 @@ export function b1ChineseDirectiveSlotFromText(rawText: string): string | null {
   if (!rest.endsWith('编辑')) return null;
   const slot = rest.slice(0, -2).trim();
   if (!slot || /[.!?。！？，,;；:：、]/u.test(slot)) return null;
-  if (b1ContainsPhrase(slot, 'zhReason') || b1ContainsPhrase(slot, 'zhAssertVerbs')
-    || b1ContainsPhrase(slot, 'zhAttributionMarkers') || b1ContainsPhrase(slot, 'zhQuestion')
-    || b1ContainsPhrase(slot, 'zhConditional') || b1ContainsPhrase(slot, 'zhModal')
-    || b1ContainsPhrase(slot, 'enConj') || b1ContainsPhrase(slot, 'enReportVerbs')
-    || b1ContainsPhrase(slot, 'enPerception') || b1ContainsPhrase(slot, 'enAssertVerbs')) return null;
+  if (b1TextHasCategoryToken(slot, 'zhReason') || b1TextHasCategoryToken(slot, 'zhAssertVerbs')
+    || b1TextHasCategoryToken(slot, 'zhAttributionMarkers') || b1TextHasCategoryToken(slot, 'zhQuestion')
+    || b1TextHasCategoryToken(slot, 'zhConditional') || b1TextHasCategoryToken(slot, 'zhModal')
+    || b1TextHasCategoryToken(slot, 'zhNeg') || b1TextHasCategoryToken(slot, 'zhHistory')
+    || b1TextHasCategoryToken(slot, 'zhAttributionPreps') || b1TextHasCategoryToken(slot, 'zhPerception')
+    || b1TextHasCategoryToken(slot, 'zhHedge')
+    || b1TextHasCategoryToken(slot, 'enConj') || b1TextHasCategoryToken(slot, 'enReportVerbs')
+    || b1TextHasCategoryToken(slot, 'enPerception') || b1TextHasCategoryToken(slot, 'enAssertVerbs')) return null;
   return slot;
 }
 
@@ -274,7 +293,7 @@ export function b1EnglishDirectiveSlotText(sentence: B1SentenceView): string | n
   if (!useToken) return null;
   const slot = trimB1EdgePunctuation(clause.text.slice(useToken.end));
   if (!slot || /[.!?。！？]/u.test(slot)) return null;
-  if (b1ContainsPhrase(slot, 'enConj') || b1ContainsPhrase(slot, 'zhReason')) return null;
+  if (b1TextHasCategoryToken(slot, 'enConj') || b1TextHasCategoryToken(slot, 'zhReason')) return null;
   return slot;
 }
 

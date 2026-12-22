@@ -1,26 +1,23 @@
 // B1 evidence Phase B closed positive rules (S1, S2, S3, S4, S6).
-import { normalizeB1 } from './normalization.js';
-import { b1GrammarList, isB1GrammarToken, type B1GrammarCategory } from './evidence-grammar.js';
+import { type B1EvidenceSupportCode } from './evidence-types.js';
+import { b1GrammarList } from './evidence-grammar.js';
 import { tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
 import {
   b1ChineseDirectiveSlotText,
   b1ClausePlainTokens,
-  b1ContainsPhrase,
-  b1DirectiveBareValueValid,
   b1DirectiveSlotText,
-  b1EnglishDirectiveSlotText,
   b1ListedPhrase,
   b1SentencePlainTokens,
   b1SlotMatchesValue,
+  b1TextHasCategoryToken,
   b1TokenInCategory,
   compactB1Normalized,
   parseB1Structure,
   trimB1EdgePunctuation,
-  type B1ClauseView,
   type B1SentenceView,
 } from './evidence-structure.js';
 
-export interface B1PositiveMatch { ruleId: string; supports: string; }
+export interface B1PositiveMatch { ruleId: B1EvidenceSupportCode; supports: B1EvidenceSupportCode; clauseId: string; }
 
 export function b1SentenceMatchesCoreStructure(sentence: B1SentenceView, value: string | undefined): boolean {
   return matchB1S1English(sentence, value)
@@ -105,7 +102,7 @@ export function matchB1S1Chinese(sentence: B1SentenceView, anchorValue: string |
   if (verbs === 0) return false;
   const slot = trimB1EdgePunctuation(rest);
   if (!slot) return false;
-  if (b1ContainsPhrase(slot, 'zhReason')) return false;
+  if (b1TextHasCategoryToken(slot, 'zhReason')) return false;
   return b1SlotMatchesValue(slot, anchorValue, true);
 }
 
@@ -232,7 +229,7 @@ export function matchB1S4English(sentence: B1SentenceView, assertedValue: string
   const useToken = lastTokens[useLocalIndex]!;
   const slot = trimB1EdgePunctuation(lastClause.text.slice(useToken.end));
   if (!slot || /[.!?。！？]/u.test(slot)) return false;
-  if (b1ContainsPhrase(slot, 'enConj') || b1ContainsPhrase(slot, 'zhReason')) return false;
+  if (b1TextHasCategoryToken(slot, 'enConj') || b1TextHasCategoryToken(slot, 'zhReason')) return false;
   if (!b1SlotMatchesValue(slot, assertedValue, false)) return false;
   const beforeUse = lastTokens.slice(0, useLocalIndex);
   if (sentence.clauses.length === 1 && useLocalIndex === 4
@@ -290,17 +287,21 @@ export function matchB1S6HedgeChinese(sentence: B1SentenceView, assertedValue: s
 
 export function matchB1PositiveRules(text: string, assertedValue: string | undefined, profile: 'assertion' | 'skill'): B1PositiveMatch | null {
   const sentences = parseB1Structure(text, assertedValue);
-  const anchorValue = sentences.some((sentence) => sentence.valuePresent) ? assertedValue : undefined;
+  const hasDeclaredValue = typeof assertedValue === 'string' && assertedValue.trim().length > 0;
+  const hasAnchor = sentences.some((sentence) => sentence.valuePresent);
+  if (hasDeclaredValue && !hasAnchor) return null;
+  const anchorValue = hasDeclaredValue ? assertedValue : undefined;
   for (const sentence of sentences) {
     if (sentence.capped) continue;
+    const clauseId = sentence.clauses[0]?.clauseId ?? sentence.sentenceId;
     if (profile === 'skill') {
-      if (matchB1S4Directive(sentence, anchorValue)) return { ruleId: 'S4_DIRECTIVE', supports: 'S4_DIRECTIVE' };
+      if (matchB1S4Directive(sentence, anchorValue)) return { ruleId: 'S4_DIRECTIVE', supports: 'S4_DIRECTIVE', clauseId };
       continue;
     }
-    if (matchB1S1English(sentence, anchorValue) || matchB1S1Chinese(sentence, anchorValue)) return { ruleId: 'S1_FIRST_PERSON_ASSERTION', supports: 'S1_FIRST_PERSON_ASSERTION' };
-    if (matchB1S2English(sentence, anchorValue) || matchB1S2Chinese(sentence, anchorValue)) return { ruleId: 'S2_SELF_POSSESSIVE', supports: 'S2_SELF_POSSESSIVE' };
-    if (matchB1S3English(sentence, anchorValue) || matchB1S3Chinese(sentence, anchorValue)) return { ruleId: 'S3_VALUE_FIRST_RELATIVE', supports: 'S3_VALUE_FIRST_RELATIVE' };
-    if (matchB1S6HedgeEnglish(sentence, anchorValue) || matchB1S6HedgeChinese(sentence, anchorValue)) return { ruleId: 'S6_SELF_HEDGE', supports: 'S6_SELF_HEDGE' };
+    if (matchB1S1English(sentence, anchorValue) || matchB1S1Chinese(sentence, anchorValue)) return { ruleId: 'S1_FIRST_PERSON_ASSERTION', supports: 'S1_FIRST_PERSON_ASSERTION', clauseId };
+    if (matchB1S2English(sentence, anchorValue) || matchB1S2Chinese(sentence, anchorValue)) return { ruleId: 'S2_SELF_POSSESSIVE', supports: 'S2_SELF_POSSESSIVE', clauseId };
+    if (matchB1S3English(sentence, anchorValue) || matchB1S3Chinese(sentence, anchorValue)) return { ruleId: 'S3_VALUE_FIRST_RELATIVE', supports: 'S3_VALUE_FIRST_RELATIVE', clauseId };
+    if (matchB1S6HedgeEnglish(sentence, anchorValue) || matchB1S6HedgeChinese(sentence, anchorValue)) return { ruleId: 'S6_SELF_HEDGE', supports: 'S6_SELF_HEDGE', clauseId };
   }
   return null;
 }

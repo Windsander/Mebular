@@ -1,0 +1,117 @@
+// B1 PR-3 evidence performance: adversarial linear-time smoke and low-heap
+// child-process plateau (no caching / cross-request state).
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from '@jest/globals';
+import { classifyB1Evidence, classifyB1Directness } from '../../src/sidecar/evidence.js';
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
+  it('scans adversarial long Latin/CJK/possessive/from-by inputs in bounded time', () => {
+    const adversarial = [
+      'from Acme by Vercel '.repeat(2000),
+      "John's decision ".repeat(2000),
+      `${'我'.repeat(12000)}张三推荐`,
+      `${'from '.repeat(5000)}Acme`,
+      'My editor is VS Code. '.repeat(1500),
+      `${'我的'.repeat(5000)}编辑器`,
+      "x's ".repeat(5000),
+      `${'😀'.repeat(3000)}推荐 VS Code`,
+      `${'e\u0301lodie '.repeat(3000)}VS Code`,
+      '请记住以后使用 Vim 编辑'.repeat(900),
+    ];
+    const started = Date.now();
+    for (const sample of adversarial) {
+      const decision = classifyB1Evidence(sample, 'VS Code');
+      expect(decision.outcome).not.toBe('direct');
+      expect(decision.blockers.length).toBeLessThanOrEqual(32);
+      expect(decision.scope.end).toBe(sample.length);
+      expect(classifyB1Directness(sample, 'VS Code').trusted).toBe(false);
+    }
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it('keeps heap plateau in a low-heap child process (64MB old space, no cache/state)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mebular-b1-evidence-perf-'));
+    tempDirs.push(dir);
+    const scriptPath = join(dir, 'child.cjs');
+    const script = `
+const fs = require('fs');
+const path = require('path');
+const ts = require(path.join(process.cwd(), 'node_modules', 'typescript'));
+const crypto = require('crypto');
+const dir = process.argv[2];
+const cache = new Map();
+function load(rel) {
+  const cached = cache.get(rel);
+  if (cached) return cached.exports;
+  const src = fs.readFileSync(path.join(dir, rel.endsWith('.js') ? rel.replace(/\\.js$/, '.ts') : rel), 'utf8');
+  const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
+  const mod = { exports: {} };
+  cache.set(rel, mod);
+  const req = (id) => {
+    if (id === 'node:crypto') return crypto;
+    if (id.endsWith('.js') && (id.startsWith('./evidence-') || id === './normalization.js')) return load(id);
+    throw new Error('unexpected require: ' + id);
+  };
+  new Function('require', 'module', 'exports', js)(req, mod, mod.exports);
+  return mod.exports;
+}
+const ev = load('./evidence.js');
+const values = ['zephyr-42', 'Ｖｉｍ', '😀', 'A\\u030Angela', 'John张三', '妈妈', 'x'.repeat(80)];
+const texts = [
+  'I use VALUE', 'My editor is VALUE', 'The editor I recommend is VALUE',
+  'My friend uses VALUE', 'John said I use VALUE', "I don't use VALUE",
+  '我的编辑器是 VALUE', '张三说我喜欢使用 VALUE', '请记住以后使用 VALUE 编辑',
+  'I use VALUE because John makes it easy', 'x'.repeat(320), '我'.repeat(320),
+  "John's decision ".repeat(40),
+];
+const groups = [];
+for (let i = 0; i < values.length; i += 1) {
+  const v = values[i];
+  groups.push(texts.map((text) => text.split('VALUE').join(v).slice(0, 2200)));
+}
+function run(rounds) {
+  let count = 0;
+  for (let r = 0; r < rounds; r += 1) {
+    for (let g = 0; g < groups.length; g += 1) {
+      const v = values[g];
+      for (const text of groups[g]) {
+        const decision = ev.classifyB1Evidence(text, v);
+        if (decision.blockers.length > 32) throw new Error('blocker cap violated');
+        if (decision.scope.start !== 0 || decision.scope.end !== text.length) throw new Error('scope offset');
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+run(1);
+global.gc();
+const base = process.memoryUsage().heapUsed;
+run(3);
+global.gc();
+const after1 = process.memoryUsage().heapUsed;
+run(3);
+global.gc();
+const after2 = process.memoryUsage().heapUsed;
+process.stdout.write(JSON.stringify({ base, after1, after2, delta: after2 - after1 }));
+`;
+    writeFileSync(scriptPath, script, 'utf8');
+    const result = spawnSync(
+      process.execPath,
+      ['--expose-gc', '--max-old-space-size=64', scriptPath, 'packages/memory-runtime/src/sidecar'],
+      { cwd: process.cwd(), encoding: 'utf8', timeout: 30_000 },
+    );
+    expect({ status: result.status, stderr: result.stderr }).toMatchObject({ status: 0 });
+    const metrics = JSON.parse(result.stdout) as { base: number; after1: number; after2: number; delta: number };
+    expect(metrics.after2).toBeLessThan(48 * 1024 * 1024);
+    expect(Math.abs(metrics.delta)).toBeLessThan(8 * 1024 * 1024);
+  });
+});

@@ -1,65 +1,216 @@
-// B1 evidence frozen grammar table (PR-3 module split).
+// §0 FrozenData: single versioned closed-class evidence grammar + closed rule
+// templates. No open-class names/vendors/roles/domains/modifiers/products or
+// evaluative/collective lists may be added here; additions require a version
+// bump, budget/hash update, review and golden update.
 import { createHash } from 'node:crypto';
 
-// §0 FrozenData
-// B1 evidence grammar lexicon: single frozen closed-class grammar table. All
-// closed-class operators, schema heads, structural template tokens and blocker
-// cue tokens live here; no other word-list tables or static lexicon regexes.
-const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v2' as const;
-const B1_EVIDENCE_GRAMMAR_HASH = '2f0d8030e7f91075177191ec13aaa1fe78d7c174ed2ece8cc920d289f8d9c7c6';
+export type B1GrammarRole =
+  | 'PRON1'
+  | 'PRON_OTHER'
+  | 'DET'
+  | 'AUX'
+  | 'NEG'
+  | 'PREP'
+  | 'CONJ'
+  | 'REL'
+  | 'DIRECTIVE'
+  | 'ATTR_OP'
+  | 'STANCE_OP'
+  | 'TIME_HIST'
+  | 'HEDGE'
+  | 'SCHEMA_HEAD'
+  | 'CONTENT'
+  | 'SYMBOL';
+export type B1GrammarLang = 'en' | 'zh' | 'und';
+export interface B1GrammarEntry {
+  readonly s: string;
+  readonly lang: B1GrammarLang;
+  readonly role: B1GrammarRole;
+  readonly op?: string;
+}
+export interface B1GrammarRule {
+  readonly id: string;
+  readonly template: readonly string[];
+  readonly profile?: 'assertion' | 'skill';
+  readonly requires?: readonly string[];
+  readonly outcome: 'direct';
+  readonly priority: number;
+}
+
+const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v3' as const;
+const B1_EVIDENCE_GRAMMAR_HASH = 'd20e6556f64f65de5c045e6b6acaed47668ca6340f518a1f668813e4a3939330';
+
+const raw = {
+  enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our'],
+  enDet: ['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'them'],
+  enConj: ['and', 'or', 'but', 'nor', 'so', 'yet', 'because', 'although', 'though', 'while', 'when', 'if', 'then', 'that', 'which', 'who'],
+  enNeg: ['not', 'never', 'none', 'nothing', 'nobody'],
+  enCopula: ['is', 'are', 'was', 'were'],
+  enAttributionPreps: ['for', 'to', 'of', 'by', 'from', 'per'],
+  enReportVerbs: ['said', 'says', 'told', 'tells', 'mentioned', 'claims', 'claimed', 'stated', 'reported', 'suggested', 'recommended', 'thinks', 'thought', 'believes', 'believe', 'feel', 'feels'],
+  enExternalSources: ['webpage', 'docs', 'tool', 'model'],
+  enPerception: ['heard', 'hear', 'hears', 'read', 'reads', 'learned', 'saw', 'see', 'sees', 'seen', 'noticed', 'found', 'find'],
+  enExternalPhrases: ['according to', 'as reported in', 'it is said', 'people say'],
+  enDirectivePhrases: ['from now on'],
+  zhFirstPerson: ['我', '我们', '咱们', '本人'],
+  schemaEn: ['editor', 'theme', 'timezone', 'region', 'preference', 'choice', 'decision'],
+  schemaZh: ['编辑器', '偏好', '部署区域'],
+  enAssertVerbs: ['use', 'prefer', 'recommend', 'speak'],
+  zhAssertVerbs: ['使用', '用', '偏好', '偏爱', '喜欢', '推荐', '选择', '选', '说'],
+  zhAssertAux: ['会', '可以', '能'],
+  enDirectiveVerb: ['use'],
+  enAdverbs: ['currently', 'usually', 'now', 'always', 'often', 'sometimes', 'generally', 'normally', 'typically', 'regularly', 'still'],
+  enDirectiveMarkers: ['please', 'kindly', 'remember', 'always', 'to'],
+  enHistory: ['used to', 'previously', 'formerly', 'no longer', 'not anymore', 'at one time', 'in the past'],
+  zhAnaphor: ['它', '它们', '这个', '那个', '该', '此', '这款', '那款'],
+  zhQuestion: ['吗', '呢', '是否', '是不是', '为什么'],
+  zhAttributionMarkers: ['的', '由'],
+  zhReason: ['因为', '由于'],
+  enConditional: ['whether', 'unless', 'provided', 'assuming', 'suppose'],
+  zhConditional: ['如果', '要是', '假如', '假设', '除非', '若是', '倘若', '只要'],
+  enModal: ['might', 'maybe', 'perhaps', 'possibly', 'probably', 'would', 'could', 'can', 'may'],
+  zhModal: ['可能', '也许'],
+  enPronOther: ['he', 'she', 'they', 'you', 'his', 'her', 'their'],
+  enDirectiveFrame: ['want'],
+  enAuxDo: ['do', 'does', 'did'],
+  enHedge: ['think'],
+  zhHedge: ['我觉得'],
+  enReason: ['because'],
+  zhNeg: ['不', '没', '没有', '别'],
+  zhHistory: ['以前', '曾经', '过去'],
+  zhAttributionPreps: ['据', '按照', '根据', '经', '在', '被'],
+  zhPerception: ['听说', '看到', '读到'],
+  enGerund: ['using'],
+} as const;
+
+const rules = [
+  { id: 'S1_FIRST_PERSON_ASSERTION', template: ['PRON1', 'ADV*', 'STANCE_OP', 'VALUE'], profile: 'assertion', outcome: 'direct', priority: 1 },
+  { id: 'S2_SELF_POSSESSIVE', template: ['PRON1_POSSESSIVE', 'SCHEMA_HEAD', 'AUX', 'VALUE'], profile: 'assertion', outcome: 'direct', priority: 2 },
+  { id: 'S3_VALUE_FIRST_RELATIVE', template: ['VALUE', 'AUX', 'SCHEMA_HEAD', 'REL?', 'PRON1', 'STANCE_OP'], profile: 'assertion', outcome: 'direct', priority: 3 },
+  { id: 'S4_DIRECTIVE', template: ['DIRECTIVE*', 'IMPERATIVE_USE', 'VALUE'], profile: 'skill', outcome: 'direct', priority: 4 },
+  { id: 'S6_SELF_HEDGE', template: ['PRON1', 'HEDGE', 'SELF_ASSERTION'], profile: 'assertion', outcome: 'direct', priority: 5 },
+] as const;
+
+const categoryMeta: Readonly<Record<keyof typeof raw, { role: B1GrammarRole; lang: B1GrammarLang }>> = Object.freeze({
+  enFirstPerson: { role: 'PRON1', lang: 'en' },
+  enDet: { role: 'DET', lang: 'en' },
+  enConj: { role: 'CONJ', lang: 'en' },
+  enNeg: { role: 'NEG', lang: 'en' },
+  enCopula: { role: 'AUX', lang: 'en' },
+  enAttributionPreps: { role: 'PREP', lang: 'en' },
+  enReportVerbs: { role: 'ATTR_OP', lang: 'en' },
+  enExternalSources: { role: 'ATTR_OP', lang: 'en' },
+  enPerception: { role: 'ATTR_OP', lang: 'en' },
+  enExternalPhrases: { role: 'ATTR_OP', lang: 'en' },
+  enDirectivePhrases: { role: 'DIRECTIVE', lang: 'en' },
+  zhFirstPerson: { role: 'PRON1', lang: 'zh' },
+  schemaEn: { role: 'SCHEMA_HEAD', lang: 'en' },
+  schemaZh: { role: 'SCHEMA_HEAD', lang: 'zh' },
+  enAssertVerbs: { role: 'STANCE_OP', lang: 'en' },
+  zhAssertVerbs: { role: 'STANCE_OP', lang: 'zh' },
+  zhAssertAux: { role: 'AUX', lang: 'zh' },
+  enDirectiveVerb: { role: 'DIRECTIVE', lang: 'en' },
+  enAdverbs: { role: 'TIME_HIST', lang: 'en' },
+  enDirectiveMarkers: { role: 'DIRECTIVE', lang: 'en' },
+  enHistory: { role: 'TIME_HIST', lang: 'en' },
+  zhAnaphor: { role: 'PRON_OTHER', lang: 'zh' },
+  zhQuestion: { role: 'AUX', lang: 'zh' },
+  zhAttributionMarkers: { role: 'PREP', lang: 'zh' },
+  zhReason: { role: 'CONJ', lang: 'zh' },
+  enConditional: { role: 'CONJ', lang: 'en' },
+  zhConditional: { role: 'CONJ', lang: 'zh' },
+  enModal: { role: 'AUX', lang: 'en' },
+  zhModal: { role: 'AUX', lang: 'zh' },
+  enPronOther: { role: 'PRON_OTHER', lang: 'en' },
+  enDirectiveFrame: { role: 'DIRECTIVE', lang: 'en' },
+  enAuxDo: { role: 'AUX', lang: 'en' },
+  enHedge: { role: 'HEDGE', lang: 'en' },
+  zhHedge: { role: 'HEDGE', lang: 'zh' },
+  enReason: { role: 'CONJ', lang: 'en' },
+  zhNeg: { role: 'NEG', lang: 'zh' },
+  zhHistory: { role: 'TIME_HIST', lang: 'zh' },
+  zhAttributionPreps: { role: 'PREP', lang: 'zh' },
+  zhPerception: { role: 'ATTR_OP', lang: 'zh' },
+  enGerund: { role: 'STANCE_OP', lang: 'en' },
+});
+
+type B1GrammarCategory = keyof typeof raw;
+
+function canonicalGrammarJson(value: unknown): string {
+  if (value === null) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalGrammarJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalGrammarJson(record[key])}`).join(',')}}`;
+}
+
 const B1_EVIDENCE_GRAMMAR_V1 = (() => {
-  const raw = {
-    enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our', 'myself', 'ourselves'],
-    enDet: ['the', 'a', 'an', 'this', 'that', 'these', 'those', 'no', 'one', 'it', 'them'],
-    enConj: ['and', 'or', 'but', 'nor', 'so', 'yet', 'because', 'although', 'though', 'while', 'when', 'if', 'then', 'that', 'which', 'who'],
-    enNeg: ['not', 'never', 'none', 'nothing', 'nobody'],
-    enCopula: ['is', 'are', 'was', 'were'],
-    enAttributionPreps: ['for', 'to', 'of', 'by', 'from'],
-    enReportVerbs: ['said', 'says', 'wrote', 'writes', 'told', 'tells', 'mentioned', 'claims', 'claimed', 'stated', 'reported', 'suggested', 'recommended', 'thinks', 'thought', 'believes', 'explained', 'outputs'],
-    enExternalSources: ['webpage', 'website', 'docs', 'documentation', 'article', 'post', 'email', 'message', 'tool', 'command', 'assistant', 'model', 'bot', 'system'],
-    enPerception: ['heard', 'hear', 'hears', 'read', 'reads', 'learning', 'learned', 'learnt', 'saw', 'see', 'sees', 'seen', 'noticed', 'found', 'find'],
-    enExternalPhrases: ['according to', 'as stated in', 'as shown in', 'as mentioned in', 'as reported in', 'it is said', 'people say'],
-    enDirectivePhrases: ['from now on'],
-    zhFirstPerson: ['我', '我们', '咱们', '本人', '个人', '咱'],
-    schemaEn: ['editor', 'theme', 'timezone', 'region', 'preference', 'choice', 'decision'],
-    schemaZh: ['编辑器', '偏好', '部署区域'],
-    enAssertVerbs: ['use', 'prefer', 'recommend', 'speak'],
-    zhAssertVerbs: ['使用', '用', '偏好', '偏爱', '喜欢', '推荐', '选择', '选', '说'],
-    zhAssertAux: ['会', '可以', '能'],
-    enDirectiveVerb: ['use'],
-    enAdverbs: ['currently', 'usually', 'now', 'always', 'often', 'sometimes', 'generally', 'normally', 'typically', 'regularly', 'still'],
-    enDirectiveMarkers: ['please', 'kindly', 'remember', 'always', 'to'],
-    enHistory: ['used to', 'previously', 'formerly', 'no longer', 'not anymore', 'at one time', 'in the past'],
-    zhAnaphor: ['它', '它们', '这个', '那个', '该', '此', '这款', '那款'],
-    zhQuestion: ['吗', '呢', '是否', '是不是', '为什么', '怎么', '哪'],
-    zhAttributionMarkers: ['的', '由'],
-    zhReason: ['因为', '由于'],
-    enConditional: ['whether', 'unless', 'provided', 'assuming', 'suppose'],
-    zhConditional: ['如果', '要是', '假如', '假设', '除非', '若是', '倘若', '只要'],
-    enModal: ['might', 'maybe', 'perhaps', 'possibly', 'probably'],
-    zhModal: ['可能', '也许', '或许', '大概', '恐怕'],
-  } as const;
   const lists = Object.freeze(Object.fromEntries(
     Object.entries(raw).map(([category, words]) => [category, Object.freeze([...new Set(words)])]),
   )) as unknown as Readonly<Record<B1GrammarCategory, readonly string[]>>;
   const sets = Object.freeze(Object.fromEntries(
     Object.entries(lists).map(([category, words]) => [category, new Set(words)]),
   )) as unknown as Readonly<Record<B1GrammarCategory, ReadonlySet<string>>>;
-  const entries = Object.values(raw).reduce((sum, words) => sum + new Set(words).size, 0);
-  const bytes = Buffer.byteLength(JSON.stringify(raw), 'utf8');
-  const hash = createHash('sha256').update(`${B1_EVIDENCE_GRAMMAR_VERSION}\n${JSON.stringify(raw)}`, 'utf8').digest('hex');
-  if (entries > 220 || bytes > 8 * 1024 || hash !== B1_EVIDENCE_GRAMMAR_HASH) {
-    throw new Error(`B1_EVIDENCE_GRAMMAR_V1 budget exceeded: entries=${entries} bytes=${bytes} hash=${hash}`);
+  const entries: B1GrammarEntry[] = [];
+  for (const category of Object.keys(raw) as B1GrammarCategory[]) {
+    const meta = categoryMeta[category];
+    for (const s of lists[category]) entries.push(Object.freeze({ s, lang: meta.lang, role: meta.role }));
   }
-  return Object.freeze({ version: B1_EVIDENCE_GRAMMAR_VERSION, hash, lists, sets });
+  const frozenRules: B1GrammarRule[] = rules.map((rule) => Object.freeze({
+    ...rule,
+    template: Object.freeze([...rule.template]),
+  }));
+  const entriesCount = entries.length;
+  const canonical = canonicalGrammarJson({ entries: raw, rules });
+  const bytes = Buffer.byteLength(canonical, 'utf8');
+  const hash = createHash('sha256').update(`${B1_EVIDENCE_GRAMMAR_VERSION}\n${canonical}`, 'utf8').digest('hex');
+  if (entriesCount > 220 || frozenRules.length > 16 || bytes > 8 * 1024 || hash !== B1_EVIDENCE_GRAMMAR_HASH) {
+    throw new Error(`B1_EVIDENCE_GRAMMAR_V1 budget exceeded: entries=${entriesCount} bytes=${bytes} hash=${hash}`);
+  }
+  const closedWords = new Set<string>();
+  const cjkPrefixEntries = new Set<string>();
+  for (const entry of entries) {
+    if (!entry.s.includes(' ')) closedWords.add(entry.s);
+    else for (const part of entry.s.split(/\s+/u)) if (part) closedWords.add(part.toLowerCase());
+    if (entry.lang === 'zh' && /^[\p{Script=Han}]+$/u.test(entry.s)) cjkPrefixEntries.add(entry.s);
+  }
+  return Object.freeze({
+    version: B1_EVIDENCE_GRAMMAR_VERSION,
+    hash,
+    lists,
+    sets,
+    entries: Object.freeze(entries),
+    rules: Object.freeze(frozenRules),
+    closedWords,
+    cjkPrefixEntries,
+    canonicalBytes: bytes,
+  });
 })();
 
+export { B1_EVIDENCE_GRAMMAR_VERSION, B1_EVIDENCE_GRAMMAR_HASH, B1_EVIDENCE_GRAMMAR_V1 };
+export type { B1GrammarCategory };
 
-export type B1GrammarCategory = 'enFirstPerson' | 'enDet' | 'enConj' | 'enNeg' | 'enCopula' | 'enAttributionPreps' | 'enReportVerbs' | 'enExternalSources' | 'enPerception' | 'enExternalPhrases' | 'enDirectivePhrases' | 'zhFirstPerson' | 'schemaEn' | 'schemaZh' | 'enAssertVerbs' | 'zhAssertVerbs' | 'zhAssertAux' | 'enDirectiveVerb' | 'enDirectiveMarkers' | 'enAdverbs' | 'enHistory' | 'zhAnaphor' | 'zhQuestion' | 'zhAttributionMarkers' | 'zhReason' | 'enConditional' | 'zhConditional' | 'enModal' | 'zhModal';
-// §0 FrozenData grammar helpers.
+export function b1GrammarList(category: B1GrammarCategory): readonly string[] {
+  return B1_EVIDENCE_GRAMMAR_V1.lists[category];
+}
 export function isB1GrammarToken(category: B1GrammarCategory, token: string): boolean {
   return B1_EVIDENCE_GRAMMAR_V1.sets[category].has(token);
 }
-export function b1GrammarList(category: B1GrammarCategory): readonly string[] {
-  return B1_EVIDENCE_GRAMMAR_V1.lists[category];
+export function b1GrammarIsClosedWord(token: string): boolean {
+  return B1_EVIDENCE_GRAMMAR_V1.closedWords.has(token);
+}
+export function b1GrammarLongestCjkPrefix(text: string, index: number): string | null {
+  const maxLen = Math.min(4, text.length - index);
+  for (let len = maxLen; len >= 1; len -= 1) {
+    const candidate = text.slice(index, index + len);
+    if (B1_EVIDENCE_GRAMMAR_V1.cjkPrefixEntries.has(candidate)) return candidate;
+  }
+  return null;
+}
+export function b1GrammarEntryCount(): number {
+  return B1_EVIDENCE_GRAMMAR_V1.entries.length;
+}
+export function b1GrammarRuleIds(): readonly string[] {
+  return B1_EVIDENCE_GRAMMAR_V1.rules.map((rule) => rule.id);
 }

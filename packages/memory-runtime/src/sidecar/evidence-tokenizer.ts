@@ -1,6 +1,7 @@
 // §5 Tokenizer/segmenter: bounded linear tokenizer with UTF-16 offsets and value overlay.
 import { normalizeB1 } from './normalization.js';
 import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
+import { b1GrammarLongestCjkPrefix } from './evidence-grammar.js';
 
 export function normalizeB1PossessiveSpacing(input: string): string {
   return input.replace(/([\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{S}\p{Cf}])\s*['’]\s*s\b/gu, "$1's");
@@ -33,8 +34,8 @@ export function consumeB1LatinAtom(text: string, start: number): number {
     const cp = text.codePointAt(index);
     if (cp === undefined) break;
     const ch = String.fromCodePoint(cp);
-    if (/[\p{Script=Latin}\p{M}0-9_'’+\-#]/u.test(ch)) { index += ch.length; continue; }
-    if (ch === '.' && index + 1 < text.length && /[\p{Script=Latin}0-9]/u.test(String.fromCodePoint(text.codePointAt(index + 1) ?? 0))) {
+    if (/[\p{Script=Latin}\p{M}0-9\p{Nd}_'’+\-#]/u.test(ch)) { index += ch.length; continue; }
+    if (ch === '.' && index + 1 < text.length && /[\p{Script=Latin}0-9\p{Nd}]/u.test(String.fromCodePoint(text.codePointAt(index + 1) ?? 0))) {
       index += 1;
       continue;
     }
@@ -74,7 +75,7 @@ export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | un
   if (!valueCompact) return;
   for (let start = 0; start < tokens.length; start += 1) {
     let joined = '';
-    for (let end = start; end < tokens.length && end < start + 12; end += 1) {
+    for (let end = start; end < tokens.length; end += 1) {
       joined += tokens[end]!.norm.replace(/\s+/gu, '');
       if (joined === valueCompact) {
         for (let mark = start; mark <= end; mark += 1) tokens[mark]!.isValue = true;
@@ -84,6 +85,61 @@ export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | un
       if (joined.length >= valueCompact.length) break;
     }
   }
+}
+
+export interface B1DelimiterScan {
+  maxNesting: number;
+  unclosed: boolean;
+  unclosedOffset: number;
+  overflow: boolean;
+  overflowOffset: number;
+}
+
+function closingB1Delimiter(open: string): string | null {
+  if (open === '(') return ')';
+  if (open === '[') return ']';
+  if (open === '{') return '}';
+  if (open === '（') return '）';
+  if (open === '【') return '】';
+  if (open === '「') return '」';
+  if (open === '『') return '』';
+  if (open === '"') return '"';
+  if (open === '“') return '”';
+  return null;
+}
+
+function isB1OpeningDelimiter(ch: string): boolean {
+  return closingB1Delimiter(ch) !== null;
+}
+
+/** Linear delimiter stack scan: unclosed or depth > maxNesting fails closed. */
+export function scanB1Delimiters(text: string): B1DelimiterScan {
+  const stack: string[] = [];
+  let maxNesting = 0;
+  let overflow = false;
+  let overflowOffset = 0;
+  let unclosedOffset = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    if (ch === '”' || ch === ')' || ch === ']' || ch === '}' || ch === '）' || ch === '】' || ch === '」' || ch === '』') {
+      const top = stack[stack.length - 1];
+      if (top !== undefined && closingB1Delimiter(top) === ch) stack.pop();
+      continue;
+    }
+    if (!isB1OpeningDelimiter(ch)) continue;
+    stack.push(ch);
+    if (stack.length > maxNesting) maxNesting = stack.length;
+    if (stack.length > B1_DIRECTNESS_LIMITS.maxNesting && !overflow) {
+      overflow = true;
+      overflowOffset = index;
+    }
+    if (stack.length > B1_DIRECTNESS_LIMITS.maxNesting * 4) {
+      // Bound pathological nesting input while remaining O(window).
+      stack.length = B1_DIRECTNESS_LIMITS.maxNesting + 1;
+    }
+  }
+  if (stack.length > 0 && !overflow) unclosedOffset = text.length;
+  return { maxNesting, unclosed: stack.length > 0, unclosedOffset, overflow, overflowOffset };
 }
 
 export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boolean } {
@@ -97,11 +153,17 @@ export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boo
     const full = cp === undefined ? ch : String.fromCodePoint(cp);
     const start = index;
     if (isB1HanChar(full)) {
-      index += full.length;
-      tokens.push({ raw: full, norm: full, start, end: index, kind: 'cjk', isValue: false });
+      const matched = b1GrammarLongestCjkPrefix(text, index);
+      if (matched) {
+        index += matched.length;
+        tokens.push({ raw: matched, norm: normalizeB1TokenNorm(matched), start, end: index, kind: 'cjk', isValue: false });
+      } else {
+        index += full.length;
+        tokens.push({ raw: full, norm: normalizeB1TokenNorm(full), start, end: index, kind: 'cjk', isValue: false });
+      }
       continue;
     }
-    if (/[\p{Script=Latin}0-9]/u.test(full)) {
+    if (/[\p{Script=Latin}0-9\p{Nd}]/u.test(full)) {
       index = consumeB1LatinAtom(text, index);
       const raw = text.slice(start, index);
       tokens.push({ raw, norm: normalizeB1TokenNorm(raw), start, end: index, kind: 'word', isValue: false });
@@ -122,7 +184,7 @@ export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boo
     if (/[\p{Extended_Pictographic}\p{S}\p{Cf}\p{Regional_Indicator}]/u.test(full)) {
       index = consumeB1SymbolCluster(text, index);
       const raw = text.slice(start, index);
-      tokens.push({ raw, norm: raw, start, end: index, kind: 'symbol', isValue: false });
+      tokens.push({ raw, norm: normalizeB1TokenNorm(raw), start, end: index, kind: 'symbol', isValue: false });
       continue;
     }
     index += full.length;

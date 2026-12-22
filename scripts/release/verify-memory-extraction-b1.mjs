@@ -472,6 +472,40 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     explicitGovernancePreserved: true,
   });
 
+  // PR-3 evidence generalized engine (tri-state decision, closed grammar, route guard).
+  const pr3Direct = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code');
+  const pr3SelfPossessive = sidecarEvidence.classifyB1Evidence('My editor is VS Code', 'VS Code');
+  const pr3Skill = sidecarEvidence.classifyB1Evidence('Please use Vim', 'Vim', { profile: 'skill' });
+  const pr3NotDirect = sidecarEvidence.classifyB1Evidence("John's decision. My editor is VS Code.", 'My editor is VS Code');
+  const pr3Undecided = sidecarEvidence.classifyB1Evidence('VS Code is fast', 'VS Code');
+  assert(pr3Direct.outcome === 'direct' && pr3Direct.ruleId === 'b1-auth-v1:S1_FIRST_PERSON_ASSERTION'
+    && pr3Direct.supports.some((support) => support.code === 'S1_FIRST_PERSON_ASSERTION')
+    && pr3Direct.blockers.length === 0, 'PR-3 S1 direct decision');
+  assert(pr3SelfPossessive.outcome === 'direct' && pr3SelfPossessive.ruleId === 'b1-auth-v1:S2_SELF_POSSESSIVE', 'PR-3 S2 direct decision');
+  assert(pr3Skill.outcome === 'direct' && pr3Skill.ruleId === 'b1-auth-v1:S4_DIRECTIVE', 'PR-3 S4 directive decision');
+  assert(pr3NotDirect.outcome === 'not_direct' && pr3NotDirect.blockers.length > 0, 'PR-3 hard blocker decision');
+  assert(pr3Undecided.outcome === 'undecided' && pr3Undecided.reason === 'NO_POSITIVE_SUPPORT'
+    && pr3Undecided.blockers.length === 0, 'PR-3 undecided decision');
+  assert(pr3Direct.grammarVersion === 'b1-evidence-grammar-v3' && /^[0-9a-f]{64}$/u.test(pr3Direct.grammarHash), 'PR-3 grammar version/hash');
+  assert(sidecarEvidence.classifyB1Directness('I use VS Code', 'VS Code').trusted === true, 'PR-3 legacy direct compat');
+  assert(sidecarEvidence.classifyB1Directness('VS Code is fast', 'VS Code').ruleId === 'missing_direct_support', 'PR-3 legacy undecided fail-closed');
+  assert(sidecarEvidence.routeUndecided(pr3Undecided) === 'stage2_eligible'
+    && sidecarEvidence.routeUndecided(pr3Direct) === 'none'
+    && sidecarEvidence.routeUndecided(pr3NotDirect) === 'none', 'PR-3 Stage-2 route guard direct/not_direct never routed');
+  assert(sidecarEvidence.parseB1Stage2Output({ output: 'observation_only' }) === 'observation_only'
+    && sidecarEvidence.parseB1Stage2Output({ output: 'reject', confidence: 0.99 }) === 'abstain'
+    && sidecarEvidence.stage2OutputCanGrantExplicit('observation_only') === false, 'PR-3 Stage-2 schema/authority guard');
+  checks.push({
+    name: 'pr3-evidence-engine',
+    grammarVersion: pr3Direct.grammarVersion,
+    grammarHash: pr3Direct.grammarHash,
+    triState: ['direct', 'not_direct', 'undecided'],
+    directRules: ['S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE', 'S4_DIRECTIVE', 'S6_SELF_HEDGE'],
+    legacyCompat: true,
+    stage2Guard: true,
+    undecidedFailClosed: true,
+  });
+
   const attestationBody = sidecarAttestation.buildWriteAttestationBody({
     requestId: hmacFixture.signatureVector.input.requestId,
     actor: { type: 'agent', agentId: 'r10-test' },
@@ -696,12 +730,22 @@ async function main() {
       schema: 1,
       kind: 'memory-extraction-b1-development-manifest',
       stage: 'PR-1',
-      stages: ['PR-1', 'PR-2'],
+      stages: ['PR-1', 'PR-2', 'PR-3'],
       pr2: {
         scope: ['evidence-authority', 'role-policy', 'supersede-policy', 'trust-score', 'provenance-attestation', 'detail-provenance', 'recall-projection'],
         gateDormantByDefault: true,
         sidecarVersionDeclaresB1: false,
         capabilityAttestation: 'independent-256bit-secret-fixed-file',
+        fixtureBindingsUnchanged: true,
+      },
+      pr3: {
+        scope: ['evidence-engine', 'evidence-grammar', 'evidence-tokenizer', 'evidence-structure', 'evidence-blockers', 'evidence-rules', 'evidence-decision', 'stage2-types'],
+        moduleFiles: 8,
+        grammarVersion: 'b1-evidence-grammar-v3',
+        grammarBudgetEntriesMax: 220,
+        grammarBudgetBytesMax: 8192,
+        releaseGateDormantByDefault: true,
+        sidecarVersionDeclaresB1: false,
         fixtureBindingsUnchanged: true,
       },
       generatedAt: new Date().toISOString(),

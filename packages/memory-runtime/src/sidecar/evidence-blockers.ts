@@ -1,34 +1,64 @@
-// B1 evidence Phase A hard blocker detectors (PR-3 module split).
-import { type B1DirectnessRuleId } from './evidence-types.js';
-import { b1GrammarList, isB1GrammarToken } from './evidence-grammar.js';
-import { tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
+// §4 Legacy detectors (de-permitted) / §7 Phase A hard blocker collection.
+// Legacy detectors cannot produce directness or permit decisions; all
+// detectors are pure and structural; blockers accumulate without early return.
 import {
-  B1_AUTH_CONTEXT_TRUNCATED_MARKER,
+  B1_DIRECTNESS_LIMITS,
+  type B1EvidenceBlockerCode,
+  type B1EvidenceProfile,
+} from './evidence-types.js';
+import {
+  b1GrammarIsClosedWord,
+  b1GrammarList,
+  isB1GrammarToken,
+  type B1GrammarCategory,
+} from './evidence-grammar.js';
+import {
+  markB1ValueOverlay,
+  tokenizeB1Capped,
+  type B1Token,
+} from './evidence-tokenizer.js';
+import {
   b1ChineseDirectiveSlotFromText,
   b1ClausePlainTokens,
   b1ContainsPhrase,
   b1ListedPhrase,
   b1SentenceHasAnaphor,
   b1SentencePlainTokens,
-  b1SentenceSpansExceedCap,
   b1TokenInCategory,
   parseB1Structure,
+  trimB1EdgePunctuation,
   type B1ClauseView,
   type B1SentenceView,
 } from './evidence-structure.js';
-import {
-  b1DirectiveSlotTokens,
-  b1SentenceMatchesCoreStructure,
-  b1SentenceReferencesSlotTokens,
-} from './evidence-rules.js';
 
-// §4 Legacy detectors (de-permitted)
-// All pre-PR-2 legacy detector functions and open-class tables are removed.
-// Legacy detectors cannot produce directness or permit decisions; their
-// behavior is folded into the grammar-driven Phase A blockers.
-export type B1BlockerHit = { code: string; ruleId: B1DirectnessRuleId };
-export function pushB1BlockerHit(hits: B1BlockerHit[], condition: boolean, code: string, ruleId: B1DirectnessRuleId): void {
-  if (condition) hits.push({ code, ruleId });
+export interface B1BlockerHit {
+  readonly code: B1EvidenceBlockerCode;
+  readonly clauseId: string;
+  readonly offset: number;
+}
+export interface B1BlockerCollection {
+  readonly hits: B1BlockerHit[];
+  readonly capped: boolean;
+  readonly rawCount: number;
+}
+
+function pushBlockerHit(
+  hits: B1BlockerHit[],
+  condition: boolean,
+  code: B1EvidenceBlockerCode,
+  clauseId: string,
+  offset: number,
+): void {
+  if (condition) hits.push({ code, clauseId, offset: Math.max(0, offset) });
+}
+function sentenceOffset(sentence: B1SentenceView): number {
+  return sentence.start;
+}
+function clauseOffset(clause: B1ClauseView): number {
+  return clause.start;
+}
+function tokenOffset(clause: B1ClauseView, token: B1Token): number {
+  return clause.start + token.start;
 }
 
 export function b1HasUnsupportedToken(token: B1Token): boolean {
@@ -36,7 +66,6 @@ export function b1HasUnsupportedToken(token: B1Token): boolean {
   const stripped = token.raw.replace(/[\p{Cf}\uFE0F]/gu, '');
   return stripped.length > 0;
 }
-
 export function sentenceHasB1UnsupportedContent(sentence: B1SentenceView): boolean {
   return sentence.clauses.some((clause) => clause.tokens.some((token) => b1HasUnsupportedToken(token)));
 }
@@ -57,10 +86,10 @@ export function clauseHasB1VendorOrigin(clause: B1ClauseView): boolean {
   if (b1ListedPhrase(clause.text.trim(), 'enDirectivePhrases')) return false;
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
-    if (token.kind !== 'word') continue;
+    if (token.isValue || token.kind !== 'word') continue;
     if (token.norm !== 'from' && token.norm !== 'by') continue;
     const next = tokens[index + 1]!;
-    if (next.kind !== 'word') continue;
+    if (next.isValue || next.kind !== 'word') continue;
     if (!/^\p{Lu}/u.test(next.raw)) continue;
     if (isB1GrammarToken('enFirstPerson', next.norm)) continue;
     return true;
@@ -68,44 +97,75 @@ export function clauseHasB1VendorOrigin(clause: B1ClauseView): boolean {
   return false;
 }
 
-export function hasB1NegationCue(sentence: B1SentenceView): boolean {
-  for (const clause of sentence.clauses) {
-    for (const token of clause.tokens) {
-      if (token.isValue || token.kind !== 'word') continue;
-      if (isB1GrammarToken('enNeg', token.norm) || token.norm.endsWith("n't")) return true;
-    }
+function sentenceClausesHaveTokenCategory(
+  sentence: B1SentenceView,
+  category: B1GrammarCategory,
+  skipValue = true,
+): boolean {
+  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
+    (token.kind === 'word' || token.kind === 'cjk')
+    && !(skipValue && token.isValue)
+    && b1TokenInCategory(token, category)));
+}
+function sentenceHasClosedPhraseCue(sentence: B1SentenceView, category: B1GrammarCategory): boolean {
+  const text = sentence.text.toLowerCase();
+  for (const phrase of b1GrammarList(category)) {
+    if (text.includes(phrase.toLowerCase())) return true;
   }
   return false;
 }
-
-export function hasB1HistoryCue(sentence: B1SentenceView): boolean {
-  return b1ContainsPhrase(sentence.text, 'enHistory');
+export function hasB1NegationCue(sentence: B1SentenceView): boolean {
+  if (sentenceClausesHaveTokenCategory(sentence, 'zhNeg')) return true;
+  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
+    !token.isValue && token.kind === 'word'
+    && (isB1GrammarToken('enNeg', token.norm) || token.norm.endsWith("n't"))));
 }
-
+export function hasB1HistoryCue(sentence: B1SentenceView): boolean {
+  return b1ContainsPhrase(sentence.text, 'enHistory')
+    || sentenceHasClosedPhraseCue(sentence, 'zhHistory');
+}
 export function hasB1QuestionCue(sentence: B1SentenceView): boolean {
   const text = sentence.text.trim();
   if (/\?|？/u.test(text)) return true;
   return b1ContainsPhrase(text, 'zhQuestion');
 }
-
 export function hasB1ConditionalCue(sentence: B1SentenceView): boolean {
   if (b1ContainsPhrase(sentence.text, 'zhConditional')) return true;
   if (b1ContainsPhrase(sentence.text, 'enConditional')) return true;
   return sentence.clauses.some((clause) => b1ClausePlainTokens(clause).some((token) => token.norm === 'if'));
 }
-
 export function hasB1ModalCue(sentence: B1SentenceView): boolean {
   if (b1ContainsPhrase(sentence.text, 'zhModal')) return true;
   return sentence.clauses.some((clause) => b1ClausePlainTokens(clause).some((token) => b1TokenInCategory(token, 'enModal')));
 }
+function hasB1ReasonCue(sentence: B1SentenceView): boolean {
+  if (b1ContainsPhrase(sentence.text, 'zhReason')) return true;
+  return sentenceClausesHaveTokenCategory(sentence, 'enReason');
+}
+function hasB1ZhAttributionPrepositionCue(sentence: B1SentenceView): boolean {
+  const prep = sentenceClausesHaveTokenCategory(sentence, 'zhAttributionPreps');
+  const perception = sentenceClausesHaveTokenCategory(sentence, 'zhPerception');
+  if (!prep && !perception) return false;
+  if (perception) return true;
+  return sentenceClausesHaveTokenCategory(sentence, 'zhAssertVerbs')
+    || b1ContainsPhrase(sentence.text, 'zhHedge');
+}
+function hasB1GenericYouCue(sentence: B1SentenceView, profile: B1EvidenceProfile): boolean {
+  if (profile === 'skill' && sentence.clauses.some((clause) =>
+    clause.tokens.some((token) => isB1GrammarToken('enDirectiveFrame', token.norm))
+    && clause.tokens.some((token) => isB1GrammarToken('enDirectiveVerb', token.norm)))) return false;
+  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
+    !token.isValue && token.kind === 'word' && token.norm === 'you'));
+}
 
 export function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boolean {
-  const tokens = b1SentencePlainTokens(sentence);
+  const tokens = b1SentencePlainTokens(sentence).filter((token) => !token.isValue);
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
     if (token.kind !== 'word' || token.norm !== 'by') continue;
     const next = tokens[index + 1]!;
-    if (next.isValue || !next.norm || isB1GrammarToken('enFirstPerson', next.norm)) return false;
+    if (!next.norm || isB1GrammarToken('enFirstPerson', next.norm)) continue;
+    if (isB1GrammarToken('enDet', next.norm)) continue;
     return true;
   }
   return false;
@@ -124,107 +184,306 @@ export function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boo
 }
 
 export function sentenceHasB1PrepositionalAttribution(sentence: B1SentenceView): boolean {
-  const tokens = b1SentencePlainTokens(sentence);
+  const tokens = b1SentencePlainTokens(sentence).filter((token) => !token.isValue);
   for (let index = 0; index < tokens.length - 1; index += 1) {
     const token = tokens[index]!;
     if (token.kind !== 'word' || !isB1GrammarToken('enAttributionPreps', token.norm)) continue;
     const next = tokens[index + 1]!;
+    if (token.norm !== 'per' && (isB1GrammarToken('enFirstPerson', next.norm) || isB1GrammarToken('enDet', next.norm))) continue;
+    if (token.norm === 'from' && next.norm === 'now' && tokens[index + 2]?.norm === 'on') continue;
+    if (token.norm === 'to' && tokens[index - 1]?.norm === 'used') continue;
+    if (token.norm === 'to' && (isB1GrammarToken('enDirectiveVerb', next.norm) || isB1GrammarToken('enDirectiveMarkers', next.norm))) continue;
     if (next.kind !== 'word' && next.kind !== 'cjk') continue;
-    if (isB1GrammarToken('enFirstPerson', next.norm)) continue;
-    if (isB1GrammarToken('enDet', next.norm)) continue;
     return true;
   }
   return false;
 }
 
 export function sentenceHasB1SchemaHeadReference(sentence: B1SentenceView): boolean {
-  for (const clause of sentence.clauses) {
-    for (const token of clause.tokens) {
-      if (token.kind === 'word' && b1TokenInCategory(token, 'schemaEn')) return true;
-    }
-  }
-  return false;
+  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
+    token.kind === 'word' && !token.isValue && b1TokenInCategory(token, 'schemaEn')));
 }
-
 export function sentenceHasB1ReportVerb(sentence: B1SentenceView): boolean {
-  for (const clause of sentence.clauses) {
-    for (const token of clause.tokens) {
-      if (token.kind === 'word' && b1TokenInCategory(token, 'enReportVerbs')) return true;
-    }
-  }
-  return false;
+  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
+    token.kind === 'word' && !token.isValue && b1TokenInCategory(token, 'enReportVerbs')));
 }
-
 export function sentenceHasB1PerceptionCue(sentence: B1SentenceView): boolean {
-  for (const clause of sentence.clauses) {
-    for (const token of clause.tokens) {
-      if (token.kind === 'word' && b1TokenInCategory(token, 'enPerception')) return true;
-    }
-  }
-  return false;
+  return sentence.clauses.some((clause) => clause.tokens.some((token) =>
+    token.kind === 'word' && !token.isValue && b1TokenInCategory(token, 'enPerception')));
 }
-
-
 export function b1SentenceHasFirstPersonMarker(sentence: B1SentenceView): boolean {
   for (const clause of sentence.clauses) {
     for (const token of clause.tokens) {
       if (token.kind === 'word' && (token.norm === 'i' || token.norm === 'we' || token.norm === 'me' || token.norm === 'us')) return true;
     }
   }
-  const text = sentence.text.trim();
-  return b1ListedPhrase(text, 'zhFirstPerson') !== null;
+  return b1ListedPhrase(sentence.text.trim(), 'zhFirstPerson') !== null;
 }
 
-export function b1ClauseHasThirdPartyPredicateAttribution(clause: B1ClauseView): boolean {
-  return b1ClausePlainTokens(clause).length > 0;
+function cloneTokensWithOverlay(text: string, assertedValue: string | undefined): B1Token[] {
+  const { tokens } = tokenizeB1Capped(text);
+  markB1ValueOverlay(tokens, assertedValue);
+  return tokens;
 }
 
-export function sentenceHasB1ThirdPartyPredicateAttribution(sentence: B1SentenceView): boolean {
-  return sentence.clauses.some((clause) => b1ClauseHasThirdPartyPredicateAttribution(clause));
+function collectColonBlockers(text: string, assertedValue: string | undefined, hits: B1BlockerHit[]): void {
+  const tokens = cloneTokensWithOverlay(text, assertedValue);
+  for (const token of tokens) {
+    if (token.isValue || token.kind !== 'punct') continue;
+    if (token.norm === ':' || token.norm === '：' || token.norm === ';' || token.norm === '；') {
+      hits.push({ code: 'COLON_ATTRIBUTION', clauseId: 's0c0', offset: token.start });
+      return;
+    }
+  }
 }
 
-export function collectStructuralBlockerHits(text: string, assertedValue: string | undefined): B1BlockerHit[] {
+function collectBracketBlockers(sentence: B1SentenceView, hits: B1BlockerHit[]): void {
+  for (const clause of sentence.clauses) {
+    const tokens = clause.tokens;
+    const stack: Array<{ open: string; index: number }> = [];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index]!;
+      if (token.kind !== 'punct') continue;
+      if (token.norm === '(' || token.norm === '（' || token.norm === '[' || token.norm === '【') {
+        stack.push({ open: token.norm, index });
+        continue;
+      }
+      if (token.norm !== ')' && token.norm !== '）' && token.norm !== ']' && token.norm !== '】') continue;
+      const open = stack.pop();
+      if (!open) continue;
+      const inner = tokens.slice(open.index + 1, index);
+      if (!inner.some((innerToken) => !innerToken.isValue && innerToken.kind !== 'punct')) continue;
+      const isRound = open.open === '(' || open.open === '（';
+      hits.push({
+        code: isRound ? 'PARENTHETICAL_ATTRIBUTION' : 'BRACKET_ATTRIBUTION',
+        clauseId: clause.clauseId,
+        offset: tokenOffset(clause, token),
+      });
+      return;
+    }
+  }
+}
+
+function rawClauseTokens(clause: B1ClauseView): B1Token[] {
+  return clause.tokens.filter((token) => token.kind !== 'punct');
+}
+
+function clauseHasB1SelfPossessiveModifierShape(clause: B1ClauseView): boolean {
+  const tokens = rawClauseTokens(clause);
+  if (tokens.length === 0) return false;
+  const first = tokens[0]!;
+  if (!(first.kind === 'word' && (first.norm === 'my' || first.norm === 'our'))) return false;
+  let schemaIndex = -1;
+  let valueIndex = -1;
+  for (let index = 1; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token.isValue && valueIndex === -1) valueIndex = index;
+    if (schemaIndex === -1 && token.kind === 'word'
+      && b1TokenInCategory(token, 'schemaEn')) schemaIndex = index;
+  }
+  if (schemaIndex < 1 || valueIndex <= schemaIndex) return false;
+  for (let index = schemaIndex + 1; index < valueIndex; index += 1) {
+    const token = tokens[index]!;
+    if (!(token.kind === 'word' && b1TokenInCategory(token, 'enCopula'))) return false;
+  }
+  return true;
+}
+
+function zhTextStartsWithThirdParty(text: string): boolean {
+  const trimmed = trimB1EdgePunctuation(text).trim();
+  if (!trimmed) return false;
+  const hedge = b1ListedPhrase(trimmed, 'zhHedge');
+  if (hedge) return zhTextStartsWithThirdParty(trimmed.slice(hedge.length).trim());
+  const subject = b1ListedPhrase(trimmed, 'zhFirstPerson');
+  if (!subject) {
+    const cp = trimmed.codePointAt(0);
+    if (cp === undefined) return false;
+    const first = String.fromCodePoint(cp);
+    if (!/[\p{Script=Han}]/u.test(first)) return false;
+    return b1ContainsPhrase(trimmed, 'zhAssertVerbs')
+      || b1ContainsPhrase(trimmed, 'zhHedge')
+      || b1ContainsPhrase(trimmed, 'zhAttributionMarkers');
+  }
+  let rest = trimmed.slice(subject.length);
+  if (rest.startsWith('的')) {
+    rest = rest.slice(1);
+    const schema = b1ListedPhrase(rest, 'schemaZh');
+    if (schema) {
+      const tail = rest.slice(schema.length);
+      return b1ContainsPhrase(tail, 'zhAssertVerbs') || b1ContainsPhrase(tail, 'zhHedge') || tail.includes('的');
+    }
+    if (b1ContainsPhrase(rest, 'zhAssertVerbs') || b1ContainsPhrase(rest, 'zhHedge')) return true;
+    return rest.includes('的');
+  }
+  if (!rest) return false;
+  if (b1ListedPhrase(rest, 'zhAssertAux') || b1ListedPhrase(rest, 'zhAssertVerbs')) return false;
+  if (b1ListedPhrase(rest, 'zhHedge') || b1ContainsPhrase(rest, 'zhHedge')) return false;
+  if (b1ListedPhrase(rest, 'zhNeg')) return false;
+  const cp = rest.codePointAt(0);
+  if (cp === undefined) return false;
+  const nextChar = String.fromCodePoint(cp);
+  return /[\p{Script=Han}A-Za-z]/u.test(nextChar);
+}
+function clauseHasB1ZhFirstPersonThirdParty(clause: B1ClauseView): boolean {
+  const plain = b1ClausePlainTokens(clause);
+  if (plain.length > 0 && plain[0]!.isValue) return false;
+  const text = clause.text.trim();
+  if (!b1ListedPhrase(text, 'zhHedge') && !b1ListedPhrase(text, 'zhFirstPerson')) return false;
+  return zhTextStartsWithThirdParty(text);
+}
+
+function isB1ContentWord(token: B1Token): boolean {
+  return token.kind === 'word' && !token.isValue && !b1GrammarIsClosedWord(token.norm);
+}
+function clauseHasB1EmbeddedHedgeThirdParty(tokens: readonly B1Token[], profile: B1EvidenceProfile): boolean {
+  const valueIndex = tokens.findIndex((token) => token.isValue);
+  const limit = valueIndex < 0 ? tokens.length : valueIndex;
+  const directiveFrame = profile === 'skill'
+    && tokens.some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enDirectiveFrame'))
+    && tokens.some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enDirectiveVerb'));
+  for (let index = 0; index < limit; index += 1) {
+    const token = tokens[index]!;
+    if (token.kind === 'word' && token.norm === 'you') {
+      if (directiveFrame) continue;
+      return true;
+    }
+    if (token.kind === 'word' && b1TokenInCategory(token, 'enPronOther')) return true;
+    const isHedge = (token.kind === 'word' && b1TokenInCategory(token, 'enHedge'))
+      || (token.kind === 'cjk' && b1ContainsPhrase(clauseTokenText(tokens), 'zhHedge'));
+    if (!isHedge) continue;
+    for (let inner = index + 1; inner < limit; inner += 1) {
+      if (isB1ContentWord(tokens[inner]!)) return true;
+    }
+  }
+  return false;
+}
+function clauseTokenText(tokens: readonly B1Token[]): string {
+  return tokens.map((token) => token.raw).join(' ');
+}
+function clauseHasB1ThirdPartySubjectSignal(clause: B1ClauseView, profile: B1EvidenceProfile): boolean {
+  const tokens = rawClauseTokens(clause);
+  if (tokens.length === 0 || tokens[0]!.isValue) return false;
+  if (clauseHasB1ZhFirstPersonThirdParty(clause)) return true;
+  const first = tokens[0]!;
+  if (first.kind === 'word' && (first.norm === 'i' || first.norm === 'we')) {
+    return clauseHasB1EmbeddedHedgeThirdParty(tokens, profile);
+  }
+  const modifierShape = clauseHasB1SelfPossessiveModifierShape(clause);
+  if (modifierShape) return false;
+  for (const token of tokens) {
+    if (token.isValue) break;
+    if (token.kind === 'word' && token.norm === 'you' && profile !== 'skill') return true;
+    if (token.kind === 'word' && b1TokenInCategory(token, 'enPronOther')) return true;
+    if (isB1ContentWord(token)) return true;
+  }
+  return false;
+}
+
+function clauseHasB1ThirdPartyContentAfterConjunction(clause: B1ClauseView): boolean {
+  const tokens = rawClauseTokens(clause);
+  let seenValue = false;
+  let seenConj = false;
+  for (const token of tokens) {
+    if (token.isValue) { seenValue = true; continue; }
+    if (!seenValue || token.kind !== 'word') continue;
+    if (b1TokenInCategory(token, 'enConj') && (token.norm === 'and' || token.norm === 'but' || token.norm === 'or' || token.norm === 'nor' || token.norm === 'so' || token.norm === 'yet')) {
+      seenConj = true;
+      continue;
+    }
+    if (seenConj && (b1TokenInCategory(token, 'enPronOther') || isB1ContentWord(token))) return true;
+  }
+  return false;
+}
+
+function clauseHasB1ZhThirdPartyAttribution(clause: B1ClauseView): boolean {
+  if (!clause.valuePresent) return false;
+  const text = clause.text.trim();
+  const copula = text.startsWith('是') ? 0 : text.indexOf('是');
+  const wei = text.indexOf('为');
+  const indices = [copula, wei].filter((index) => index >= 0);
+  for (const index of indices) {
+    const after = text.slice(index + 1).trim();
+    if (!after) continue;
+    if (b1ListedPhrase(after, 'zhFirstPerson')) continue;
+    if (b1ListedPhrase(after, 'zhHedge')) continue;
+    if (b1ContainsPhrase(after, 'zhAssertVerbs')) return true;
+    const deIndex = after.indexOf('的');
+    if (deIndex >= 0) {
+      const tail = after.slice(deIndex + 1);
+      if (!b1ListedPhrase(tail, 'schemaZh')) return true;
+    }
+  }
+  return false;
+}
+function collectSentenceBlockers(
+  sentence: B1SentenceView,
+  assertedValue: string | undefined,
+  profile: B1EvidenceProfile,
+  hits: B1BlockerHit[],
+): void {
+  const offset = sentenceOffset(sentence);
+  pushBlockerHit(hits, sentenceHasB1UnsupportedContent(sentence), 'UNSUPPORTED_SYMBOL_OR_SCRIPT', sentence.sentenceId, offset);
+  pushBlockerHit(hits, sentenceHasB1ThirdPartyPossessive(sentence), 'THIRD_PARTY_OWNER', sentence.sentenceId, offset);
+  pushBlockerHit(hits, sentenceHasB1PerceptionCue(sentence), 'HEARSAY_EVIDENTIAL', sentence.sentenceId, offset);
+  pushBlockerHit(hits, sentenceHasB1ReportVerb(sentence), 'REPORTED_SPEECH', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1NegationCue(sentence), 'NEGATION', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1HistoryCue(sentence), 'HISTORICAL_CURRENT_PREF', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1QuestionCue(sentence), 'QUESTION', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1ConditionalCue(sentence), 'CONDITIONAL', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1ModalCue(sentence), 'MODAL_POSSIBLE', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1ReasonCue(sentence), 'REASON_EFFECT', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1ZhAttributionPrepositionCue(sentence), 'THIRD_PARTY_SUBJECT', sentence.sentenceId, offset);
+  pushBlockerHit(hits, hasB1GenericYouCue(sentence, profile), 'GENERIC_YOU', sentence.sentenceId, offset);
+  pushBlockerHit(hits, sentenceHasB1PassiveByAttribution(sentence), 'PASSIVE_NON_USER_AGENT', sentence.sentenceId, offset);
+  pushBlockerHit(hits, sentenceHasB1PrepositionalAttribution(sentence), 'PREPOSITIONAL_ATTRIBUTION', sentence.sentenceId, offset);
+  pushBlockerHit(hits, b1SentenceHasAnaphor(sentence), 'ANAPHOR_ATTRIBUTION', sentence.sentenceId, offset);
+  collectBracketBlockers(sentence, hits);
+}
+
+function collectSentenceStructuralState(
+  sentence: B1SentenceView,
+  assertedValue: string | undefined,
+  hasAnchor: boolean,
+  isPrimaryAnchor: boolean,
+  hits: B1BlockerHit[],
+): void {
+  if (!hasAnchor && (typeof assertedValue !== 'string' || assertedValue.trim().length === 0)) return;
+  if (!hasAnchor) return;
+  if (isPrimaryAnchor) return;
+  const offset = sentenceOffset(sentence);
+  pushBlockerHit(hits, b1SentencePlainTokens(sentence).length > 0 || sentence.valuePresent, 'UNRELATED_SENTENCE', sentence.sentenceId, offset);
+  pushBlockerHit(hits, b1SentenceHasFirstPersonMarker(sentence), 'EMBEDDED_FIRST_PERSON_ATTRIBUTION', sentence.sentenceId, offset);
+  pushBlockerHit(hits, sentenceHasB1SchemaHeadReference(sentence), 'CANDIDATE_HEAD_ATTRIBUTION', sentence.sentenceId, offset);
+}
+
+function collectCandidateClauseBlockers(
+  clause: B1ClauseView,
+  profile: B1EvidenceProfile,
+  hits: B1BlockerHit[],
+): void {
+  pushBlockerHit(hits, clauseHasB1HanThirdPartySubject(clause), 'THIRD_PARTY_SUBJECT', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clauseHasB1ZhFirstPersonThirdParty(clause), 'THIRD_PARTY_OWNER', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clauseHasB1VendorOrigin(clause), 'VENDOR_ORIGIN', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clause.valuePresent && clauseHasB1ThirdPartySubjectSignal(clause, profile), 'THIRD_PARTY_SUBJECT', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clauseHasB1ZhThirdPartyAttribution(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clause.valuePresent && clauseHasB1ThirdPartyContentAfterConjunction(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
+}
+
+export function collectStructuralBlockerHits(
+  text: string,
+  assertedValue: string | undefined,
+  profile: B1EvidenceProfile,
+): B1BlockerHit[] {
   const hits: B1BlockerHit[] = [];
-  const add = (condition: boolean, code: string, ruleId: B1DirectnessRuleId): void => pushB1BlockerHit(hits, condition, code, ruleId);
-  add(b1SentenceSpansExceedCap(text), 'SCOPE_TRUNCATED', 'scope_truncated');
   const sentences = parseB1Structure(text, assertedValue);
   const hasAnchor = sentences.some((sentence) => sentence.valuePresent);
   const firstAnchor = sentences.findIndex((sentence) => sentence.valuePresent);
-  for (let sentenceIndex = 0; sentenceIndex < sentences.length; sentenceIndex += 1) {
-    const sentence = sentences[sentenceIndex]!;
-    add(sentence.capped, 'SCOPE_TRUNCATED', 'scope_truncated');
-    add(sentenceHasB1UnsupportedContent(sentence), 'UNSUPPORTED_SUBJECT', 'third_party_attribution');
-    add(sentenceHasB1ThirdPartyPossessive(sentence), 'THIRD_PARTY_POSSESSIVE', 'third_party_owner');
-    add(sentenceHasB1PerceptionCue(sentence), 'PERCEIVED_OR_HEARSAY', 'hearsay');
-    const coreStructure = b1SentenceMatchesCoreStructure(sentence, sentence.valuePresent ? assertedValue : undefined);
-    if (sentence.valuePresent) {
-      add(!coreStructure, 'NON_CORE_CANDIDATE_CLAUSE', 'missing_direct_support');
-    } else {
-      if (hasAnchor && coreStructure) add(true, 'DIFFERENT_VALUE_PREFERENCE', 'missing_direct_support');
-      if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) {
-        const slotTokens = b1DirectiveSlotTokens(sentences);
-        add(!coreStructure && b1SentenceReferencesSlotTokens(sentence, slotTokens), 'NON_DIRECTIVE_RELATED_SENTENCE', 'missing_direct_support');
-        add(!coreStructure && b1SentenceHasFirstPersonMarker(sentence), 'EMBEDDED_FIRST_PERSON_ATTRIBUTION', 'third_party_attribution');
-      } else if (hasAnchor && sentenceIndex < firstAnchor) {
-        add(!coreStructure, 'PRIOR_ATTRIBUTION', 'third_party_attribution');
-      } else if (hasAnchor) {
-        add(b1SentenceHasFirstPersonMarker(sentence), 'EMBEDDED_FIRST_PERSON_ATTRIBUTION', 'third_party_attribution');
-        add(!coreStructure && sentenceHasB1SchemaHeadReference(sentence), 'CANDIDATE_HEAD_ATTRIBUTION', 'third_party_attribution');
-      }
-      add(b1SentenceHasAnaphor(sentence), 'ANAPHOR_ATTRIBUTION', 'third_party_attribution');
-      add(!coreStructure && sentenceHasB1ReportVerb(sentence), 'REPORTED_SPEECH', 'reported_speech');
-      add(!coreStructure && sentenceHasB1ThirdPartyPredicateAttribution(sentence), 'THIRD_PARTY_PREDICATE_ATTRIBUTION', 'third_party_attribution');
-      add(!coreStructure && sentenceHasB1PassiveByAttribution(sentence), 'PASSIVE_BY_ATTRIBUTION', 'third_party_attribution');
-      add(!coreStructure && sentenceHasB1PrepositionalAttribution(sentence), 'PREPOSITIONAL_ATTRIBUTION', 'third_party_attribution');
-    }
-    add(hasB1NegationCue(sentence), 'NEGATION', 'missing_direct_support');
-    add(hasB1HistoryCue(sentence), 'HISTORICAL_PREFERENCE', 'missing_direct_support');
-    add(hasB1QuestionCue(sentence), 'QUESTION', 'missing_direct_support');
-    add(hasB1ConditionalCue(sentence), 'CONDITIONAL', 'missing_direct_support');
-    add(hasB1ModalCue(sentence), 'MODAL_POSSIBLE', 'missing_direct_support');
+  for (let index = 0; index < sentences.length; index += 1) {
+    const sentence = sentences[index]!;
+    collectSentenceBlockers(sentence, assertedValue, profile, hits);
+    collectSentenceStructuralState(sentence, assertedValue, hasAnchor, index === firstAnchor, hits);
     for (const clause of sentence.clauses) {
-      add(clauseHasB1HanThirdPartySubject(clause), 'THIRD_PARTY_SUBJECT', 'third_party_attribution');
-      add(clauseHasB1VendorOrigin(clause), 'VENDOR_ORIGIN', 'third_party_attribution');
+      collectCandidateClauseBlockers(clause, profile, hits);
     }
   }
   return hits;
@@ -241,24 +500,37 @@ export function textHasB1ExternalSourceFrame(text: string): boolean {
   return false;
 }
 
-export function collectFormattingBlockerHits(text: string, trimmed: string): B1BlockerHit[] {
+export function collectFormattingBlockerHits(
+  text: string,
+  trimmed: string,
+  assertedValue: string | undefined,
+): B1BlockerHit[] {
   const hits: B1BlockerHit[] = [];
-  const add = (condition: boolean, code: string, ruleId: B1DirectnessRuleId): void => pushB1BlockerHit(hits, condition, code, ruleId);
-  add(text.includes(B1_AUTH_CONTEXT_TRUNCATED_MARKER), 'SCOPE_TRUNCATED', 'scope_truncated');
-  add(/```|~~~/u.test(text), 'PASTED_FENCE', 'pasted_fence');
-  add(/(^|\n)\s*>\s?/u.test(text), 'PASTED_BLOCKQUOTE', 'pasted_blockquote');
-  add(/https?:\/\/\S+/iu.test(text), 'EXTERNAL_URL', 'external_url');
-  add(b1ContainsPhrase(text, 'enExternalPhrases') || text.includes('<tool') || text.includes('[tool'), 'EXTERNAL_SOURCE', 'external_source');
-  add(textHasB1ExternalSourceFrame(text), 'EXTERNAL_SOURCE_FRAME', 'external_source');
-  add(/^["“'‘「『].*["”'’」』]$/su.test(trimmed), 'WRAPPED_QUOTE', 'external_quote');
-  add(/["“”「」『』]/u.test(text), 'QUOTED_CONTENT', 'external_quote');
-  add(/^\s*[{[]/u.test(trimmed), 'STRUCTURED_PAYLOAD', 'structured_payload');
+  const add = (condition: boolean, code: B1EvidenceBlockerCode, offset = 0): void => pushBlockerHit(hits, condition, code, 's0c0', offset);
+  add(/```|~~~/u.test(text), 'PASTED_FENCE', text.search(/```|~~~/u));
+  add(/(^|\n)\s*>\s?/u.test(text), 'PASTED_BLOCKQUOTE', text.search(/(^|\n)\s*>\s?/u));
+  add(/https?:\/\/\S+/iu.test(text), 'URL', text.search(/https?:\/\/\S+/iu));
+  add(text.includes('<tool') || text.includes('[tool'), 'TOOL_PAYLOAD');
+  add(b1ContainsPhrase(text, 'enExternalPhrases') || textHasB1ExternalSourceFrame(text), 'EXTERNAL_SOURCE_FRAME');
+  add(/^["“'‘「『].*["”'’」』]$/su.test(trimmed), 'QUOTED_OR_NESTED');
+  add(/["“”「」『』]/u.test(text), 'QUOTED_OR_NESTED', text.search(/["“”「」『』]/u));
+  add(/^\s*[{[]/u.test(trimmed), 'STRUCTURED_PAYLOAD', text.search(/^\s*[{[]/u));
+  collectColonBlockers(text, assertedValue, hits);
   return hits;
 }
 
-export function collectB1Blockers(text: string, assertedValue: string | undefined, trimmed: string): B1BlockerHit[] {
-  const hits: B1BlockerHit[] = [];
-  hits.push(...collectFormattingBlockerHits(text, trimmed));
-  hits.push(...collectStructuralBlockerHits(text, assertedValue));
-  return hits;
+export function collectB1Blockers(
+  text: string,
+  assertedValue: string | undefined,
+  trimmed: string,
+  profile: B1EvidenceProfile,
+): B1BlockerCollection {
+  const raw: B1BlockerHit[] = [];
+  raw.push(...collectFormattingBlockerHits(text, trimmed, assertedValue));
+  raw.push(...collectStructuralBlockerHits(text, assertedValue, profile));
+  const maxBlockers = B1_DIRECTNESS_LIMITS.maxBlockers;
+  if (raw.length <= maxBlockers) return { hits: raw, capped: false, rawCount: raw.length };
+  const cappedHits = raw.slice(0, maxBlockers - 1);
+  cappedHits.push({ code: 'BLOCKER_CAP', clauseId: 's0c0', offset: 0 });
+  return { hits: cappedHits, capped: true, rawCount: raw.length };
 }

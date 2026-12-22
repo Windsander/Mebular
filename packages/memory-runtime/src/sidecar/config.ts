@@ -211,6 +211,8 @@ export interface SidecarPaths {
   policyStatePath: string;
   hostTokenPath: string;
   capabilityTokenPath: string;
+  /** `<dataDir>/provenance-attestation-secret` (0600, fixed independent B1 secret). */
+  provenanceAttestationSecretPath: string;
   startLockPath: string;
   /** `<dataDir>/staging`：未沉降 chunk；不是权威。 */
   stagingDir: string;
@@ -479,6 +481,7 @@ export function resolveSidecarPaths({
     policyStatePath: join(resolvedDataDir, 'policy', 'state.json'),
     hostTokenPath: join(resolvedDataDir, 'host-token'),
     capabilityTokenPath: join(resolvedDataDir, 'capability-token'),
+    provenanceAttestationSecretPath: join(resolvedDataDir, 'provenance-attestation-secret'),
     startLockPath: join(resolvedDataDir, 'start.lock'),
     stagingDir: join(resolvedDataDir, 'staging'),
     tracesPath: join(resolvedDataDir, 'traces.jsonl'),

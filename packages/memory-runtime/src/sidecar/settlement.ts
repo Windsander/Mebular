@@ -73,6 +73,14 @@ export interface SettlementRuntimeOptions {
   diagnostics?: DiagnosticLog | null;
   /** 重启/启动原因；来自 supervisor 或 CLI，不包含真实 home。 */
   restartReason?: string | null;
+  /** Hidden code-level test/embedding dependencies (never config/env/UI). */
+  dependencies?: {
+    b1ReleaseGate?: boolean;
+    releaseGate?: boolean;
+    runtimeUnicodeSupported?: boolean;
+    runtimeUnicodeVersion?: string;
+    [key: string]: unknown;
+  };
   now?: () => number;
   replayerIntervalMs?: number;
   autoStartReplayer?: boolean;
@@ -491,6 +499,7 @@ export class SettlementRuntime {
       policy: this.policy,
       ...(this.inference ? { inference: this.inference } : {}),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
+      ...(options.dependencies ? { dependencies: options.dependencies } : {}),
       ...(options.now ? { now: options.now } : {}),
     };
     this.ingest = new IngestService(ingestOptions);
@@ -537,6 +546,7 @@ export class SettlementRuntime {
       ...(options.effectiveIntervention ? { effectiveIntervention: options.effectiveIntervention } : {}),
       ...(options.diagnosticShadow !== undefined ? { diagnosticShadow: options.diagnosticShadow } : {}),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
+      ...(options.dependencies ? { dependencies: options.dependencies } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
     // 非 replayer 的 dead-letter 路径（Ttl/启动清理/配额等）也必须清理对象 pending。

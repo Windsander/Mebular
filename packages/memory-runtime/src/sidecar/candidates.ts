@@ -23,6 +23,17 @@ import {
   type SidecarPolicy,
 } from './domains.js';
 import { SidecarSettlementError } from './errors.js';
+import type { B1EvidenceMeta } from './evidence.js';
+import {
+  evidenceDigest as b1EvidenceDigest,
+  normalizeProvenanceMeta,
+  provenanceDigest as b1ProvenanceDigest,
+} from './hmac-canonical.js';
+import { isB1ModelExtractor } from './role-policy.js';
+import {
+  finalizeB1WriteProvenance,
+  type B1WriteIdentity,
+} from './b1-ingest.js';
 
 export const MAX_CANDIDATES = 100;
 export const MAX_CONTENT_BYTES = 262_144;
@@ -40,6 +51,26 @@ const CLIENT_ITEM_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 export type CandidateKind = 'fact' | 'preference' | 'episode' | 'observation' | 'skill' | 'entity';
 export type Confirmation = 'explicit' | 'policy' | 'none';
 
+export interface B1CandidateExtractionMeta {
+  batchId: string | null;
+  promptVersion: string | null;
+  schemaVersion: string;
+  extractor: string;
+  degraded: boolean;
+  fallbackReason: string | null;
+}
+
+export interface B1CandidateMetadata {
+  evidence: B1EvidenceMeta[];
+  evidenceStatus: string;
+  trustScore: string;
+  trustPolicyVersion: string;
+  sourceRole: string;
+  verifiedUserQuoteCount: number;
+  verifiedAssistantToolQuoteCount: number;
+  extraction: B1CandidateExtractionMeta;
+}
+
 export interface CandidateInput {
   kind: CandidateKind;
   content: Record<string, unknown>;
@@ -49,6 +80,8 @@ export interface CandidateInput {
   validFrom?: number;
   validTo?: number;
   confirmation: Confirmation;
+  b1?: B1CandidateMetadata;
+  b1Warnings?: string[];
 }
 
 export interface RoutedCandidate extends CandidateInput {
@@ -274,17 +307,57 @@ function normalizeContent(kind: CandidateKind, raw: Record<string, unknown>): Re
 }
 
 /** 校验一条宿主候选；非法时抛 validation_failed。 */
-export function normalizeCandidate(value: unknown): CandidateInput {
+export function normalizeCandidate(
+  value: unknown,
+  options?: { extractor?: string; model?: boolean } | string,
+): CandidateInput {
   if (!isObject(value)) invalid('candidate', 'candidate 必须是对象');
+  const optionExtractor = typeof options === 'string' ? options : options?.extractor;
+  const modelCandidate = options !== undefined && (
+    (typeof options !== 'string' && (options.model === true || isB1ModelExtractor(options.extractor)))
+    || (typeof options === 'string' && isB1ModelExtractor(options))
+  );
+  void optionExtractor;
   const kind = value.kind;
   if (typeof kind !== 'string' || !WRITE_KINDS.has(kind)) {
     invalid('kind', 'kind 非法');
   }
   const typedKind = kind as CandidateKind;
-  const rawContent = isObject(value.content) ? value.content : (isObject(value.data) ? value.data : null);
-  if (!rawContent) invalid('content', 'candidate.content 必须是非空对象');
+  const rawContentSource = isObject(value.content) ? value.content : (isObject(value.data) ? value.data : null);
+  if (!rawContentSource) invalid('content', 'candidate.content 必须是非空对象');
+  let rawContent = rawContentSource;
+  if (modelCandidate) {
+    // Model candidate content fields are untrusted: never read time/domain/
+    // confidence/source/tags/supersedes from model output.
+    const stripped: Record<string, unknown> = {};
+    const ignored = new Set([
+      'validFrom', 'validTo', 'at', 'source', 'namespace', 'domain', 'tags',
+      'relatedTo', 'confirmation', 'confidence', 'supersedes', 'correction',
+      'role', 'provenance', 'trustScore', 'evidenceStatus', 'extractor', 'model',
+    ]);
+    for (const [key, entry] of Object.entries(rawContentSource)) {
+      if (!ignored.has(key)) stripped[key] = entry;
+    }
+    rawContent = stripped;
+  }
 
   const content = normalizeContent(typedKind, rawContent);
+
+  if (modelCandidate) {
+    if (value.clientItemId !== undefined && value.clientItemId !== null) {
+      if (typeof value.clientItemId !== 'string' || !CLIENT_ITEM_ID_RE.test(value.clientItemId)) {
+        invalid('clientItemId', 'clientItemId 格式非法');
+      }
+    }
+    return {
+      kind: typedKind,
+      content,
+      domainHint: null,
+      tags: [],
+      relatedTo: [],
+      confirmation: 'none',
+    };
+  }
 
   const domainValue = value.domain ?? value.namespace;
   let domainHint: string | null = null;
@@ -580,6 +653,12 @@ export interface WriteProvenance {
   detailIds?: string[];
   confirmation: Confirmation;
   agentName?: string;
+  evidenceVersion?: number;
+  evidence?: B1EvidenceMeta[];
+  evidenceStatus?: string;
+  trustScore?: string;
+  trustPolicyVersion?: string;
+  extraction?: B1CandidateExtractionMeta;
 }
 
 export interface CapabilityWriteItem {
@@ -594,6 +673,8 @@ export interface CapabilityWriteItem {
   /** 记录级修正：同域、同 subject/predicate 的旧事实 id。 */
   supersedes?: string[];
   provenance: WriteProvenance;
+  provenanceDigest?: string;
+  evidenceDigest?: string;
 }
 
 /** 由内容派生稳定的逐项幂等键；不用宿主正文做 id。 */
@@ -617,17 +698,69 @@ export function toWriteItem(
     messageIds?: string[];
     rawChunkIds?: string[];
     provenance: Omit<WriteProvenance, 'confirmation'>;
+    b1Finalize?: {
+      identity: B1WriteIdentity;
+      at: number;
+      warnings?: string[];
+    };
   },
 ): CapabilityWriteItem {
+  let b1 = candidate.b1;
+  const messageIds = [...(context.messageIds ?? [])].slice(0, 16);
+  const rawChunkIds = context.rawChunkIds && context.rawChunkIds.length > 0
+    ? [...context.rawChunkIds].slice(0, 32)
+    : [];
+  let validFrom = candidate.validFrom;
+  if (b1) {
+    const finalized = finalizeB1WriteProvenance({
+      kind: candidate.kind,
+      confirmation: candidate.finalConfirmation,
+      evidence: b1.evidence,
+      evidenceStatus: b1.evidenceStatus as never,
+      trustScore: b1.trustScore,
+      extraction: b1.extraction,
+      source: context.provenance.source,
+      extractor: context.provenance.extractor,
+      model: context.provenance.model,
+      agentId: context.agentId,
+      agentName: context.provenance.agentName ?? null,
+      threadId: context.threadId ?? context.provenance.threadId ?? null,
+      messageIds,
+      rawChunkIds,
+      at: context.b1Finalize?.at ?? Date.now(),
+      identity: context.b1Finalize?.identity ?? { hostId: null, deviceId: null },
+      validFrom,
+    });
+    b1 = {
+      ...b1,
+      evidence: finalized.evidence,
+      evidenceStatus: finalized.evidenceStatus,
+      trustScore: finalized.trustScore,
+      trustPolicyVersion: finalized.trustPolicyVersion,
+    };
+    validFrom = finalized.validFrom ?? validFrom;
+    if (context.b1Finalize?.warnings) {
+      for (const warning of finalized.warnings) {
+        if (!context.b1Finalize.warnings.includes(warning)) context.b1Finalize.warnings.push(warning);
+      }
+    }
+  }
   const provenance: WriteProvenance = {
     ...context.provenance,
     confirmation: candidate.finalConfirmation,
     ...(context.threadId ? { threadId: context.threadId } : {}),
-    // capability 的 provenance 上限 8 KiB；这里保守截断，避免 413。
-    messageIds: [...(context.messageIds ?? [])].slice(0, 16),
-    ...(context.rawChunkIds && context.rawChunkIds.length > 0
-      ? { rawChunkIds: [...context.rawChunkIds].slice(0, 32) }
-      : {}),
+    // Provenance is sized/truncated above against the full final object;
+    // messageIds remain bounded at 16 as before.
+    messageIds,
+    ...(rawChunkIds.length > 0 ? { rawChunkIds } : {}),
+    ...(b1 ? {
+      evidenceVersion: 1,
+      evidence: b1.evidence,
+      evidenceStatus: b1.evidenceStatus,
+      trustScore: b1.trustScore,
+      trustPolicyVersion: b1.trustPolicyVersion,
+      extraction: b1.extraction,
+    } : {}),
   };
   const item: CapabilityWriteItem = {
     clientItemId: clientItemIdFor(candidate, context.agentId),
@@ -636,9 +769,14 @@ export function toWriteItem(
     content: candidate.content,
     provenance,
   };
+  if (b1) {
+    const normalizedProvenance = normalizeProvenanceMeta(provenance);
+    item.provenanceDigest = b1ProvenanceDigest(normalizedProvenance);
+    item.evidenceDigest = b1EvidenceDigest(normalizedProvenance.evidence);
+  }
   if (candidate.tags.length > 0) item.tags = [...candidate.tags];
   if (candidate.relatedTo.length > 0) item.relatedTo = [...candidate.relatedTo];
-  if (candidate.validFrom !== undefined) item.validFrom = candidate.validFrom;
+  if (validFrom !== undefined) item.validFrom = validFrom;
   if (candidate.validTo !== undefined) item.validTo = candidate.validTo;
   return item;
 }

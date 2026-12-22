@@ -26,8 +26,8 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
-const EXPECTED_SIDECAR_JS_FILES = 73;
-const EXPECTED_SIDECAR_ALL_FILES = 292;
+const EXPECTED_SIDECAR_JS_FILES = 79;
+const EXPECTED_SIDECAR_ALL_FILES = 316;
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
@@ -53,6 +53,17 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/model-tuple.ts',
   'packages/memory-runtime/src/sidecar/hmac-canonical.ts',
   'packages/memory-runtime/src/sidecar/b1-release-gate.ts',
+  'packages/memory-runtime/src/sidecar/trust-score.ts',
+  'packages/memory-runtime/src/sidecar/evidence.ts',
+  'packages/memory-runtime/src/sidecar/role-policy.ts',
+  'packages/memory-runtime/src/sidecar/supersede-policy.ts',
+  'packages/memory-runtime/src/sidecar/provenance-attestation.ts',
+  'packages/memory-runtime/src/sidecar/b1-ingest.ts',
+  'packages/memory-runtime/src/sidecar/candidates.ts',
+  'packages/memory-runtime/src/sidecar/capability-client.ts',
+  'packages/memory-runtime/src/sidecar/ingest.ts',
+  'packages/memory-runtime/src/sidecar/recall.ts',
+  'packages/memory-runtime/src/sidecar/runtime/startup.ts',
   'packages/memory-runtime/src/sidecar/server.ts',
   'packages/memory-runtime/src/sidecar/index.ts',
 ]);
@@ -379,6 +390,130 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(gzipVectorActual[4] === 0 && gzipVectorActual[5] === 0 && gzipVectorActual[6] === 0 && gzipVectorActual[7] === 0, 'gzip mtime is 0');
   checks.push({ name: 'plugin-parser-and-spool-codec', parserEmptyValid: true, spoolStates: 19, candidatesCodec: true, gzipFixedVectorMatch: true, gzipOsByte: gzipVectorActual[9] });
 
+  // PR-2 evidence/role/supersede/trustScore/attestation conformance checks.
+  const sidecarEvidence = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence.js')).href);
+  const sidecarRole = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'role-policy.js')).href);
+  const sidecarTrust = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'trust-score.js')).href);
+  const sidecarSupersede = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'supersede-policy.js')).href);
+  const sidecarAttestation = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'provenance-attestation.js')).href);
+  const sourceText = '😀 I use VS Code 编辑器';
+  const sourceHash = sidecarHmac.canonicalSha256HexUtf8(sourceText);
+  const sourceChunkId = sidecarEvidence.computeB1SourceChunkId({
+    agentId: 'opencode', threadId: 'th_v', messageId: 'm1', role: 'user', chunkIndex: 0, contentHash: sourceHash,
+  });
+  assert(sourceChunkId.startsWith('c_') && sourceChunkId.length === 42, 'sourceChunkId formula shape');
+  const evidenceResolved = sidecarEvidence.resolveCandidateEvidence(
+    [{ sourceChunkId, messageId: 'm1', role: 'user', quote: 'VS Code', quoteKind: 'quote' }],
+    [{
+      sourceChunkId, messageId: 'm1', role: 'user', chunkIndex: 0, contentHash: sourceHash, text: sourceText,
+      at: 200, atValid: true, threadId: 'th_v', agentId: 'opencode', transcriptVisibleChars: sourceText.length,
+      transcriptTruncated: false,
+    }],
+    { agentId: 'opencode', threadId: 'th_v', detailDomain: 'user', runtimeUnicodeSupported: true },
+  );
+  assert(evidenceResolved.ok && evidenceResolved.evidence[0].meta.spanStart === 9
+    && evidenceResolved.evidence[0].meta.spanEnd === 16
+    && evidenceResolved.evidence[0].meta.quoteHash === sidecarHmac.canonicalSha256HexUtf8('VS Code')
+    && evidenceResolved.evidence[0].meta.normalizationVersion === 'nfkc-utf16-v1'
+    && evidenceResolved.evidence[0].meta.unicodeVersion === '15.1.0', 'evidence UTF-16 span/hash/version');
+  const unsupportedEvidence = sidecarEvidence.resolveCandidateEvidence(
+    [{ sourceChunkId, messageId: 'm1', role: 'user', quote: 'VS Code', quoteKind: 'quote' }],
+    [{
+      sourceChunkId, messageId: 'm1', role: 'user', chunkIndex: 0, contentHash: sourceHash, text: sourceText,
+      at: 200, atValid: true, threadId: 'th_v', agentId: 'opencode',
+    }],
+    { agentId: 'opencode', threadId: 'th_v', detailDomain: 'user', runtimeUnicodeSupported: false },
+  );
+  assert(!unsupportedEvidence.ok && unsupportedEvidence.reason === 'evidence_unicode_unsupported', 'runtime unicode fail-closed');
+  const modelSanitized = sidecarRole.sanitizeModelCandidateFields({
+    kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code', confidence: 0.9, validFrom: 1 },
+    domain: 'evil', validFrom: 1, provenance: { trustScore: '0.99' },
+    evidence: [{ sourceChunkId, messageId: 'm1', quote: 'VS Code', spanStart: 1, role: 'assistant' }],
+  }, 'host');
+  assert(!('domain' in modelSanitized.value) && !('validFrom' in modelSanitized.value)
+    && !('confidence' in modelSanitized.value.content) && !('spanStart' in modelSanitized.value.evidence[0]),
+  'model candidate untrusted fields stripped');
+  const trustVectors = [
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified' }), '0.8800'],
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'fact', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified' }), '0.8800'],
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'episode', sourceRole: 'assistant', verifiedUserQuoteCount: 0, verifiedAssistantToolQuoteCount: 0, confirmation: 'none', evidenceStatus: 'summary_only' }), '0.5500'],
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 0, verifiedAssistantToolQuoteCount: 0, confirmation: 'none', evidenceStatus: 'legacy_unverified', legacy: true }), '0.5500'],
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'observation', sourceRole: 'assistant', verifiedUserQuoteCount: 0, verifiedAssistantToolQuoteCount: 1, confirmation: 'none', evidenceStatus: 'verified', degraded: true }), '0.4200'],
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'preference', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'explicit', evidenceStatus: 'verified', degraded: true }), '0.8300'],
+    [sidecarTrust.computeB1StaticTrustScore({ kind: 'skill', sourceRole: 'user', verifiedUserQuoteCount: 1, verifiedAssistantToolQuoteCount: 0, confirmation: 'policy', evidenceStatus: 'verified' }), '0.8200'],
+    [sidecarTrust.computeB1EffectiveTrustScore('0.4200', { conflictUnresolvedNow: true }), '0.2700'],
+    [sidecarTrust.computeB1EffectiveTrustScore('0.8300', { conflictUnresolvedNow: true, staleNow: true }), '0.4800'],
+    [sidecarTrust.computeB1EffectiveTrustScore('0.4200', { conflictUnresolvedNow: true, staleNow: true }), '0.0700'],
+    [sidecarTrust.computeB1EffectiveTrustScore('0.8800', { projectedEvidenceStatus: 'evidence_invalid' }), '0.6000'],
+    [sidecarTrust.computeLegacyTrustScore({ kind: 'fact', staleNow: true, legacy: true }), '0.4500'],
+  ];
+  for (const [actual, expected] of trustVectors) {
+    assert(actual === expected, `PR-2 trust vector expected ${expected} got ${actual}`);
+  }
+  assert(sidecarSupersede.resolveSupersedePolicy({ b1Active: true, path: 'host' }).allowAutoSupersede === false,
+    'PR-2 auto supersede disabled');
+  assert(sidecarSupersede.resolveSupersedePolicy({ b1Active: true, path: 'explicit_governance', explicitRequested: true }).allowExplicitGovernanceSupersede === true,
+    'PR-2 explicit governance supersede preserved');
+  checks.push({
+    name: 'pr2-evidence-role-trust-supersede',
+    sourceChunkIdFormula: true,
+    utf16SpanHashVersions: true,
+    runtimeUnicodeFailClosed: true,
+    modelFieldsStripped: true,
+    trustVectors: trustVectors.length,
+    autoSupersedeDisabled: true,
+    explicitGovernancePreserved: true,
+  });
+
+  const attestationBody = sidecarAttestation.buildWriteAttestationBody({
+    requestId: hmacFixture.signatureVector.input.requestId,
+    actor: { type: 'agent', agentId: 'r10-test' },
+    items: [{ ...hmacFixture.sampleCanonicalItem, provenance: hmacFixture.sampleProvenanceMeta }],
+    batchId: hmacFixture.signatureVector.input.batchId,
+  });
+  const signed = sidecarAttestation.signProvenanceAttestation({
+    secret: Buffer.from(hmacFixture.syntheticTestSecretHex, 'hex'),
+    keySlot: hmacFixture.signatureVector.input.keySlot,
+    timestamp: hmacFixture.signatureVector.input.timestamp,
+    nonce: hmacFixture.signatureVector.input.nonce,
+    route: hmacFixture.signatureVector.input.route,
+    serverDerivedActor: hmacFixture.signatureVector.input.serverDerivedActor,
+    requestId: hmacFixture.signatureVector.input.requestId,
+    idempotencyKeyHeader: hmacFixture.signatureVector.input.idempotencyKeyHeader,
+    batchId: hmacFixture.signatureVector.input.batchId,
+    rawBody: 'raw-body-fixture-check',
+    payload: attestationBody,
+  });
+  assert(signed.binding.canonicalItems.length === hmacFixture.signatureVector.input.canonicalItems.length,
+    'attestation canonicalItems fixture shape');
+  assert(sidecarHmac.canonicalJsonV1(signed.binding.canonicalItems) === sidecarHmac.canonicalJsonV1(hmacFixture.signatureVector.input.canonicalItems),
+    'attestation canonicalItems match fixture');
+  assert(signed.binding.provenanceDigest === hmacFixture.signatureVector.input.provenanceDigest,
+    'attestation provenanceDigest matches fixture');
+  assert(signed.binding.evidenceDigest === hmacFixture.signatureVector.input.evidenceDigest,
+    'attestation evidenceDigest matches fixture');
+  assert(/^v2\.current\.1730000000\.n_r10_0000000000000001\.[0-9a-f]{64}$/u.test(signed.header),
+    'attestation v2 header shape');
+  assert(sidecarAttestation.PROVENANCE_ATTESTATION_SECRET_FILE === 'provenance-attestation-secret',
+    'attestation fixed secret filename');
+  const hiddenGate = sidecarGate.resolveB1RuntimeContext({
+    dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: true },
+  });
+  assert(hiddenGate.releaseGate === true && hiddenGate.active === true, 'hidden gate injection context');
+  const hiddenUnsupported = sidecarGate.resolveB1RuntimeContext({
+    dependencies: { b1ReleaseGate: true, runtimeUnicodeSupported: false },
+  });
+  assert(hiddenUnsupported.active === false, 'hidden gate unicode fail-closed');
+  checks.push({
+    name: 'pr2-provenance-attestation-canonical',
+    canonicalItemsMatchFixture: true,
+    provenanceDigest: signed.binding.provenanceDigest,
+    evidenceDigest: signed.binding.evidenceDigest,
+    headerShapeV2: true,
+    secretFileFixed: true,
+    hiddenGateContext: true,
+  });
+
   return {
     checks,
     runtimeSupport: {
@@ -554,6 +689,14 @@ async function main() {
       schema: 1,
       kind: 'memory-extraction-b1-development-manifest',
       stage: 'PR-1',
+      stages: ['PR-1', 'PR-2'],
+      pr2: {
+        scope: ['evidence-authority', 'role-policy', 'supersede-policy', 'trust-score', 'provenance-attestation', 'detail-provenance', 'recall-projection'],
+        gateDormantByDefault: true,
+        sidecarVersionDeclaresB1: false,
+        capabilityAttestation: 'independent-256bit-secret-fixed-file',
+        fixtureBindingsUnchanged: true,
+      },
       generatedAt: new Date().toISOString(),
       designContract: contract,
       commit: git.commit,

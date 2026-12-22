@@ -52,6 +52,7 @@ import {
   isDetailRetentionClass,
   isDetailRole,
   normalizeRedaction,
+  removeRecordRefsFromDetailMetadata,
   resolveDetailExpiresAt,
   type DetailDeleteOptions,
   type DetailDeleteReason,
@@ -96,6 +97,11 @@ import {
   LEGACY_FREEFORM_NOTE_ENVELOPE,
   STRUCTURED_RECORD_ENVELOPE,
 } from './envelope.js';
+import {
+  PROVENANCE_AUTHORITY_METADATA_KEY,
+  mergeDetailProvenance,
+  sanitizeUntrustedProvenance,
+} from './provenance.js';
 import {
   buildConflictUnits,
   type ConflictAccess,
@@ -208,6 +214,8 @@ export interface ExistingSupersedeRequest {
 export interface WriteRecordsOptions {
   /** AB：显式 WritePermit（capability/调用方外层 LCK-4 session 必传；无 permit fail-closed）。 */
   permit: WritePermit;
+  /** @internal capability attested write only: server-owned provenance authority marker. */
+  trustedProvenanceAuthority?: 'local-attested';
   /**
    * 向量索引刷新失败时不回滚图写入，仅在结果里标记 vectorIndexed=false。
    * 公共工具保持默认（失败即报错）；capability 用 true 保留 warning 语义。
@@ -511,6 +519,8 @@ export interface NamespaceStatsOptions {
 export interface DetailWriteOptions {
   permit: WritePermit;
   marker?: Record<string, unknown>;
+  /** @internal capability attested detail write only: server-owned authority marker. */
+  trustedProvenanceAuthority?: 'local-attested';
   /** 服务端身份（owner 推导；capability 传入）。 */
   userId?: string;
   /** 测试/维护可注入的时钟。 */
@@ -615,6 +625,7 @@ const MAX_CONTENT_HASH_CACHE_ENTRIES_PER_NAMESPACE = 50_000;
 const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const DETAIL_PROTECTED_METADATA_KEYS = new Set([
   MEMORY_ENVELOPE_METADATA_KEY,
+  PROVENANCE_AUTHORITY_METADATA_KEY,
   'internal',
   'internalObject',
   'provenance',
@@ -654,7 +665,71 @@ interface DetailWritePlan {
   content: Record<string, unknown>;
   provenance: Record<string, unknown>;
   safeMetadata: Record<string, unknown>;
+  trustedAuthority?: 'local-attested';
   clientItemId?: string;
+}
+
+function buildUpdateMetadata(
+  existing: Node,
+  inputMetadata: Record<string, unknown> | undefined,
+  contentChanged: boolean,
+): Record<string, unknown> | undefined {
+  const existingMetadata = isRecord(existing.metadata) ? existing.metadata : {};
+  let metadata: Record<string, unknown> | undefined;
+  if (inputMetadata !== undefined) {
+    const incoming: Record<string, unknown> = { ...inputMetadata };
+    delete incoming[MEMORY_ENVELOPE_METADATA_KEY];
+    delete incoming[PROVENANCE_AUTHORITY_METADATA_KEY];
+    delete incoming.provenanceAuthority;
+    if (incoming.provenance !== undefined) {
+      incoming.provenance = sanitizeUntrustedProvenance(incoming.provenance).provenance;
+    }
+    metadata = { ...existingMetadata, ...incoming };
+    if (inputMetadata.provenance !== undefined) delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+  }
+  if (contentChanged) {
+    // Content mutation without fresh B1 attestation invalidates the
+    // server-owned authority marker and B1 privileged provenance.
+    metadata = { ...(metadata ?? existingMetadata) };
+    delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+    delete metadata.provenanceAuthority;
+    if (metadata.provenance !== undefined) {
+      metadata.provenance = sanitizeUntrustedProvenance(metadata.provenance).provenance;
+    }
+  }
+  return metadata;
+}
+
+function normalizeUpdateMetadataForWrite(
+  existing: Node,
+  input: UpdateMemoryRecordInput,
+  metadata: Record<string, unknown> | undefined,
+  contentChanged: boolean,
+): Record<string, unknown> | undefined {
+  const existingMetadata = isRecord(existing.metadata) ? existing.metadata : {};
+  let next = metadata;
+  if (contentChanged) {
+    const contentHash = contentHashForUpdatedNode(existing, input.content ?? {});
+    if (contentHash !== undefined) {
+      next = { ...(next ?? existingMetadata), contentHash };
+    } else if (next !== undefined) {
+      next = { ...next };
+      delete next.contentHash;
+    }
+  } else if (input.metadata !== undefined
+    && Object.prototype.hasOwnProperty.call(input.metadata, 'contentHash')
+    && next !== undefined) {
+    const keepHash = typeof existingMetadata.contentHash === 'string'
+      ? existingMetadata.contentHash
+      : contentHashForUpdatedNode(existing, isRecord(existing.content) ? existing.content : {});
+    if (keepHash !== undefined) next = { ...next, contentHash: keepHash };
+    else {
+      next = { ...next };
+      delete next.contentHash;
+    }
+  }
+  if (next === undefined) return undefined;
+  return canonicalJson(next) === canonicalJson(existingMetadata) ? undefined : next;
 }
 
 export class MemoryService {
@@ -970,6 +1045,22 @@ export class MemoryService {
           // 保留 marker 不可由调用方 metadata 伪造：剥离输入中的 marker，仅内部 marker 生成。
           const metadata: Record<string, unknown> = { ...rawMetadata };
           delete metadata[MEMORY_ENVELOPE_METADATA_KEY];
+          delete metadata[PROVENANCE_AUTHORITY_METADATA_KEY];
+          delete metadata.provenanceAuthority;
+          const trustedLocal = options?.trustedProvenanceAuthority === 'local-attested';
+          const rawProvenance = isRecord(metadata.provenance) ? metadata.provenance : metadata.provenance;
+          if (trustedLocal) {
+            if (isRecord(rawProvenance)) {
+              const clean = { ...rawProvenance };
+              delete clean.provenanceAuthority;
+              delete clean.provenanceOrigin;
+              metadata.provenance = clean;
+            }
+            metadata[PROVENANCE_AUTHORITY_METADATA_KEY] = 'local-attested';
+          } else if (rawProvenance !== undefined) {
+            const sanitized = sanitizeUntrustedProvenance(rawProvenance);
+            if (sanitized.changed) metadata.provenance = sanitized.provenance;
+          }
           const isLegacyFreeformNote = record.kind === 'fact'
             && (record as unknown as Record<symbol, unknown>)[LEGACY_FREEFORM_NOTE_RECORD] === true;
           const envelope = isLegacyFreeformNote
@@ -2601,7 +2692,21 @@ export class MemoryService {
               break;
             }
           }
-          if (hasLiveOther) continue;
+          if (hasLiveOther) {
+            const currentDetail = (await batch.getNode(detail.id)) ?? detail;
+            const removedIds = refs.filter((id) => newlyDeletedSet.has(id));
+            if (removedIds.length > 0) {
+              let nextContent = isRecord(currentDetail.content) ? currentDetail.content : {};
+              let nextMetadata = isRecord(currentDetail.metadata) ? currentDetail.metadata : {};
+              for (const removedId of removedIds) {
+                const updated = removeRecordRefsFromDetailMetadata(nextContent, nextMetadata, removedId);
+                nextContent = updated.content;
+                nextMetadata = updated.metadata;
+              }
+              await batch.updateNode(detail.id, { content: nextContent, metadata: nextMetadata });
+            }
+            continue;
+          }
           const currentDetail = (await batch.getNode(detail.id)) ?? detail;
           const metadata = {
             ...(isRecord(currentDetail.metadata) ? currentDetail.metadata : {}),
@@ -2740,9 +2845,10 @@ export class MemoryService {
       ...(options.detailLimits ?? {}),
     };
 
+    const trustedDetailAuthority = options.trustedProvenanceAuthority === 'local-attested';
     const plans: DetailWritePlan[] = [];
     for (let index = 0; index < inputs.length; index += 1) {
-      plans.push(await this.validateDetailWrite(inputs[index]!, index, now, userId));
+      plans.push(await this.validateDetailWrite(inputs[index]!, index, now, userId, trustedDetailAuthority));
     }
 
     const live = (await this.detailNodes()).filter((node) => !node.deletedAt);
@@ -2785,11 +2891,34 @@ export class MemoryService {
       if (existing) {
         const existingRecordIds = detailRecordIds(existing);
         const missingRecordIds = plan.recordIds.filter((id) => !existingRecordIds.includes(id));
-        if (missingRecordIds.length > 0) {
+        const existingMeta = isRecord(existing.metadata) ? existing.metadata : {};
+        const existingProvenance = isRecord(existingMeta.provenance) ? existingMeta.provenance : {};
+        const b1Existing = existingProvenance.evidenceVersion === 1
+          || Array.isArray(existingProvenance.spans)
+          || Array.isArray(existingProvenance.evidenceRefs);
+        const planIsB1 = plan.trustedAuthority === 'local-attested' && (
+          plan.provenance.evidenceVersion === 1
+          || Array.isArray(plan.provenance.spans)
+          || Array.isArray(plan.provenance.evidenceRefs)
+        );
+        const currentContent = detailContent(existing);
+        const fieldChanged = (
+          currentContent.text !== plan.text
+          || (currentContent.role ?? null) !== (plan.content.role ?? null)
+          || (currentContent.messageId ?? null) !== (plan.content.messageId ?? null)
+          || (currentContent.chunkIndex ?? 0) !== (plan.content.chunkIndex ?? 0)
+          || (currentContent.turn ?? null) !== (plan.content.turn ?? null)
+          || currentContent.retentionClass !== plan.content.retentionClass
+        );
+        const legacyFieldChanged = (b1Existing || planIsB1) && fieldChanged;
+        if (missingRecordIds.length > 0 || legacyFieldChanged || planIsB1) {
           const existingId = existing.id;
-          // 同一证据后续支撑新记录：只扩充同域反向关联，保留原 expiresAt/正文，
-          // 不重写 MemoryRecord，也不创建第二个内容相同的 Detail。
-          const recordIds = [...existingRecordIds, ...missingRecordIds];
+          // Attested B1 inbound and legacy shared details union recordIds;
+          // an old-client update on an existing B1 detail keeps its old
+          // recordIds replacement behavior while preserving B1 provenance.
+          const recordIds = planIsB1 || !b1Existing
+            ? [...new Set([...existingRecordIds, ...missingRecordIds])]
+            : [...new Set(plan.recordIds)];
           if (recordIds.length > MAX_DETAIL_RECORD_IDS) {
             // 单条详情超限不能拖垮整批：按 item 返回永久失败，其他成功项仍逐项披露。
             failed += 1;
@@ -2809,17 +2938,40 @@ export class MemoryService {
             continue;
           }
           const current = (await batch.getNode(existing.id)) ?? existing;
+          const currentMeta = isRecord(current.metadata) ? current.metadata : {};
+          const currentInternal = detailInternalObject(current);
+          const nextContent = legacyFieldChanged
+            ? { ...detailContent(current), ...plan.content, recordIds }
+            : { ...detailContent(current), recordIds };
+          let nextProvenance: Record<string, unknown> | undefined;
+          let nextMarker: unknown;
+          if (planIsB1) {
+            // Authenticated B1 shared-detail update: merge spans/evidenceRefs
+            // for all linked records and keep the union of recordIds.
+            nextProvenance = mergeDetailProvenance(currentMeta.provenance, plan.provenance);
+            nextMarker = 'local-attested';
+          } else if (b1Existing) {
+            // Legacy old-client update must NOT rewrite B1 authority provenance
+            // (spans/evidenceRefs/sourceChunkId/quoteHash/versions remain original).
+            nextProvenance = isRecord(currentMeta.provenance) ? currentMeta.provenance : existingProvenance;
+            nextMarker = currentMeta[PROVENANCE_AUTHORITY_METADATA_KEY];
+          }
           const updated = await batch.updateNode(existing.id, {
-            content: {
-              ...detailContent(current),
-              recordIds,
-            },
+            content: nextContent,
             metadata: {
-              ...(isRecord(current.metadata) ? current.metadata : {}),
+              ...currentMeta,
               internalObject: {
-                ...detailInternalObject(current),
+                ...currentInternal,
                 recordIds,
+                ...(legacyFieldChanged ? {
+                  contentHash: plan.contentHash,
+                  ...(plan.domain !== undefined ? { detailKind: plan.detailKind } : {}),
+                  ...(plan.threadId !== null ? { threadId: plan.threadId } : {}),
+                  expiresAt: plan.expiresAt,
+                } : {}),
               },
+              ...(nextProvenance ? { provenance: nextProvenance } : {}),
+              ...(nextMarker !== undefined ? { [PROVENANCE_AUTHORITY_METADATA_KEY]: nextMarker } : {}),
             },
           });
           if (!updated) {
@@ -2834,6 +2986,10 @@ export class MemoryService {
           if (liveIndex >= 0) live[liveIndex] = updated;
           for (const [alias, node] of dedupe) {
             if (node.id === existingId) dedupe.set(alias, updated);
+          }
+          if (legacyFieldChanged) {
+            dedupe.set(contentKey, updated);
+            if (clientKey !== null) dedupe.set(clientKey, updated);
           }
         }
         duplicates += 1;
@@ -3539,22 +3695,18 @@ export class MemoryService {
                   field: MEMORY_ENVELOPE_METADATA_KEY,
                 });
               }
-              const providedContentHash = typeof input.metadata?.contentHash === 'string'
-                ? input.metadata.contentHash
-                : undefined;
-              let metadata = input.metadata !== undefined
-                ? { ...(existing.metadata ?? {}), ...input.metadata }
-                : undefined;
-              if (input.content !== undefined && providedContentHash === undefined) {
-                const contentHash = contentHashForUpdatedNode(existing, input.content);
-                if (contentHash !== undefined) {
-                  metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
-                }
-              }
+              const contentChanged = input.content !== undefined
+                && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
+              const metadata = normalizeUpdateMetadataForWrite(
+                existing,
+                input,
+                buildUpdateMetadata(existing, input.metadata, contentChanged),
+                contentChanged,
+              );
               let node = existing;
-              if (input.content !== undefined || metadata !== undefined) {
+              if (contentChanged || metadata !== undefined) {
                 const updated = await batch.updateNode(input.id, {
-                  ...(input.content !== undefined ? { content: input.content } : {}),
+                  ...(contentChanged ? { content: input.content } : {}),
                   ...(metadata !== undefined ? { metadata } : {}),
                 });
                 if (!updated) {
@@ -3581,7 +3733,7 @@ export class MemoryService {
                   }
                 }
               }
-              if (input.validTo !== undefined && input.validTo !== existing.validTo) {
+              if (input.validTo !== undefined && input.validTo !== (existing.validTo ?? OPEN_VALID_TO)) {
                 const current = (await batch.getNode(input.id)) ?? node;
                 const updated = await batch.updateNodeValidity(
                   input.id,
@@ -3634,6 +3786,10 @@ export class MemoryService {
           for (let index = 0; index < outcomes.length; index += 1) {
             const outcome = outcomes[index];
             if (!outcome || !outcome.ok) continue;
+            if (!stagedIds.includes(outcome.id)) {
+              outcomes[index] = { ...outcome, vectorIndexed: true };
+              continue;
+            }
             let vectorIndexed = true;
             try {
               vectorIndexed = await this.memory.indexNode(outcome.id, {
@@ -3716,26 +3872,20 @@ export class MemoryService {
             field: MEMORY_ENVELOPE_METADATA_KEY,
           });
         }
-        const providedContentHash = typeof input.metadata?.contentHash === 'string'
-          ? input.metadata.contentHash
-          : undefined;
-        let metadata = input.metadata !== undefined
-          ? { ...(existing.metadata ?? {}), ...input.metadata }
-          : undefined;
-        if (input.content !== undefined && providedContentHash === undefined) {
-          // capability/直接 core 更新 content 时若没显式带 contentHash，必须重算并合并，
-          // 否则旧 hash 会留在已改内容节点上，后续同内容写入会错误 NOOP 到它。
-          const contentHash = contentHashForUpdatedNode(existing, input.content);
-          if (contentHash !== undefined) {
-            metadata = { ...(metadata ?? existing.metadata ?? {}), contentHash };
-          }
-        }
+        const contentChanged = input.content !== undefined
+          && canonicalJson(input.content) !== canonicalJson(existing.content ?? {});
+        const metadata = normalizeUpdateMetadataForWrite(
+          existing,
+          input,
+          buildUpdateMetadata(existing, input.metadata, contentChanged),
+          contentChanged,
+        );
         // AB：单条记录更新的内容/metadata/tags/validTo 全部合入同一 commitDurableBatch。
         const batch = this.mebular.graph.createMutationBatch();
         let node = existing;
-        if (input.content !== undefined || metadata !== undefined) {
+        if (contentChanged || metadata !== undefined) {
           const updated = await batch.updateNode(input.id, {
-            ...(input.content !== undefined ? { content: input.content } : {}),
+            ...(contentChanged ? { content: input.content } : {}),
             ...(metadata !== undefined ? { metadata } : {}),
           });
           if (!updated) return null;
@@ -3755,7 +3905,7 @@ export class MemoryService {
             }
           }
         }
-        if (input.validTo !== undefined && input.validTo !== existing.validTo) {
+        if (input.validTo !== undefined && input.validTo !== (existing.validTo ?? OPEN_VALID_TO)) {
           const current = await batch.getNode(input.id);
           const updated = await batch.updateNodeValidity(
             input.id,
@@ -3773,10 +3923,12 @@ export class MemoryService {
           }
           node = updated;
         }
-        if (!batch.isEmpty) {
+        const mutated = !batch.isEmpty;
+        if (mutated) {
           const committed = await batch.commit(permit, 'memory_update_record');
           node = committed.nodes.find((entry) => entry.id === input.id) ?? node;
         }
+        if (!mutated) return { node, vectorIndexed: true };
         const vectorIndexed = await this.memory.indexNode(input.id, {
           tolerateFailure: options.tolerateVectorIndexFailure === true,
         });
@@ -4045,6 +4197,7 @@ export class MemoryService {
     index: number,
     now: number,
     userId: string,
+    trustedDetailAuthority = false,
   ): Promise<DetailWritePlan> {
     if (!isRecord(input)) throw detailValidationError(index, 'item', 'item 必须是对象');
     const raw = input as unknown as Record<string, unknown>;
@@ -4102,9 +4255,15 @@ export class MemoryService {
       throw detailValidationError(index, 'turn', 'turn 必须是非负整数');
     }
 
-    const provenanceInput = isRecord(raw.provenance) ? { ...raw.provenance } : {};
+    let provenanceInput = isRecord(raw.provenance) ? { ...raw.provenance } : {};
     if (raw.provenance !== undefined && raw.provenance !== null && !isRecord(raw.provenance)) {
       throw detailValidationError(index, 'provenance', 'provenance 必须是对象');
+    }
+    if (trustedDetailAuthority) {
+      delete provenanceInput.provenanceAuthority;
+      delete provenanceInput.provenanceOrigin;
+    } else {
+      provenanceInput = sanitizeUntrustedProvenance(provenanceInput, { detail: true }).provenance;
     }
     let threadId: string | undefined;
     if (raw.threadId !== undefined && raw.threadId !== null && typeof raw.threadId !== 'string') {
@@ -4261,6 +4420,9 @@ export class MemoryService {
       threadId: threadId ?? null,
     });
 
+    const isB1DetailProvenance = provenance.evidenceVersion === 1
+      || Array.isArray(provenance.spans)
+      || Array.isArray(provenance.evidenceRefs);
     return {
       index,
       domain,
@@ -4277,6 +4439,7 @@ export class MemoryService {
       content,
       provenance,
       safeMetadata,
+      ...(trustedDetailAuthority && isB1DetailProvenance ? { trustedAuthority: 'local-attested' as const } : {}),
       ...(clientItemId !== undefined ? { clientItemId } : {}),
     };
   }
@@ -4294,6 +4457,7 @@ export class MemoryService {
         expiresAt: plan.expiresAt,
       },
       provenance: plan.provenance,
+      ...(plan.trustedAuthority ? { [PROVENANCE_AUTHORITY_METADATA_KEY]: plan.trustedAuthority } : {}),
       ...(plan.clientItemId !== undefined ? { clientItemId: plan.clientItemId } : {}),
       ...plan.safeMetadata,
     };
@@ -4471,7 +4635,21 @@ export class MemoryService {
           break;
         }
       }
-      if (hasLiveOther) continue;
+      if (hasLiveOther) {
+        const removedIds = refs.filter((id) => deletedIds.has(id));
+        if (removedIds.length > 0) {
+          const currentDetail = (await batch.getNode(detail.id)) ?? detail;
+          let nextContent = isRecord(currentDetail.content) ? currentDetail.content : {};
+          let nextMetadata = isRecord(currentDetail.metadata) ? currentDetail.metadata : {};
+          for (const removedId of removedIds) {
+            const updated = removeRecordRefsFromDetailMetadata(nextContent, nextMetadata, removedId);
+            nextContent = updated.content;
+            nextMetadata = updated.metadata;
+          }
+          await batch.updateNode(detail.id, { content: nextContent, metadata: nextMetadata });
+        }
+        continue;
+      }
       if (await this.tombstoneDetailInBatch(batch, detail, 'record_deleted')) {
         detailsDeleted.push(detail.id);
       }

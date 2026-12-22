@@ -4,6 +4,8 @@
 // Default heuristic/legacy extraction never goes through these rules. Frozen
 // against tests/fixtures/memory-extraction-b1/b1-r10-tuple-allowlist-v1.json.
 
+import { normalizeB1 } from './normalization.js';
+
 export const B1_MODEL_TUPLE_ALLOWLIST_VERSION = 'B1_MODEL_TUPLE_ALLOWLIST_V1' as const;
 
 export const B1_MODEL_TUPLE_SLOTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -31,19 +33,20 @@ function isAsciiKeyword(keyword: string): boolean {
 
 export function keywordMatchesQuote(quoteNormalized: string, keyword: string): boolean {
   if (!keyword) return false;
-  if (!isAsciiKeyword(keyword)) {
-    return quoteNormalized.includes(keyword.normalize('NFKC'));
+  const normalizedKeyword = normalizeB1(keyword);
+  if (!isAsciiKeyword(normalizedKeyword)) {
+    return quoteNormalized.includes(normalizedKeyword);
   }
-  if (keyword.length < 2) return false;
+  if (normalizedKeyword.length < 2) return false;
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_])${escapeRegExp(keyword.normalize('NFKC'))}(?![A-Za-z0-9_])`,
+    `(?<![A-Za-z0-9_])${escapeRegExp(normalizedKeyword)}(?![A-Za-z0-9_])`,
     'iu',
   );
   return pattern.test(quoteNormalized);
 }
 
 export function matchingSlotsForQuote(quote: string): string[] {
-  const normalized = String(quote ?? '').normalize('NFKC');
+  const normalized = normalizeB1(String(quote ?? ''));
   const matched: string[] = [];
   for (const slot of B1_MODEL_TUPLE_SLOT_NAMES) {
     const keywords = B1_MODEL_TUPLE_SLOTS[slot] ?? [];
@@ -65,7 +68,7 @@ export type B1ModelTupleResult =
 
 function canonicalUser(value: unknown): boolean {
   if (typeof value !== 'string') return false;
-  return value.normalize('NFKC').trim().toLowerCase() === 'user';
+  return normalizeB1(value).trim().toLowerCase() === 'user';
 }
 
 export function validateModelTupleCandidate(input: {
@@ -90,7 +93,7 @@ export function validateModelTupleCandidate(input: {
   if (typeof slotValue !== 'string' || !Object.prototype.hasOwnProperty.call(B1_MODEL_TUPLE_SLOTS, slotValue)) {
     return { ok: false, applicable: true, reason: 'predicate_not_allowed' };
   }
-  const quoteNormalized = String(input.quote ?? '').normalize('NFKC');
+  const quoteNormalized = normalizeB1(String(input.quote ?? ''));
   if (quoteNormalized.length === 0) {
     return { ok: false, applicable: true, reason: 'predicate_quote_mismatch' };
   }
@@ -98,7 +101,7 @@ export function validateModelTupleCandidate(input: {
   if (typeof objectValue !== 'string' || objectValue.length === 0) {
     return { ok: false, applicable: true, reason: 'predicate_quote_mismatch' };
   }
-  const normalizedObject = objectValue.normalize('NFKC');
+  const normalizedObject = normalizeB1(objectValue);
   if (!quoteNormalized.includes(normalizedObject)) {
     return { ok: false, applicable: true, reason: 'predicate_quote_mismatch' };
   }

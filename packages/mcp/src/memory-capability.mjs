@@ -73,6 +73,15 @@ import {
   idempotencyL2ErrorCodeOf,
   resolveIdempotencyL1OnlyReason,
 } from './idempotency-l1-reason.mjs';
+import {
+  B1_MAX_CANDIDATES_PER_BATCH, ProvenanceAttestationKeyring, ProvenanceAuthorityError, ProvenanceReplayCache,
+  appendRequestWarnings, buildLegacyRecordProvenance as buildProvenance, buildWriteProvenance,
+  isB1CapabilityGateRequired, prepareProvenanceKeyringForGate, replayReceiptWarnings,
+  detectB1PrivilegedFields, parseProvenanceInput as parseLegacyProvenanceInput,
+  prepareAttestedRouteRequest, rejectUnsupportedAttestationHeaders,
+  stripAttestationTimeFieldsForIdempotency, validateAndFinalizeAttestedDetailProvenance,
+  validateAttestedWriteProvenance,
+} from './provenance-authority.mjs';
 
 export { domainOfNamespace };
 
@@ -111,7 +120,6 @@ const MAX_CHECKPOINT_URL_BYTES = 2 * 1024;
 const DEFAULT_CHECKPOINT_LEASE_MS = 60_000;
 const MAX_RELATED = 32;
 const MAX_SUPERSEDES = 16;
-const MAX_MESSAGE_IDS = 64;
 const MAX_JSON_FIELD_BYTES = 16 * 1024;
 const OPEN_VALID_TO = 9999999999999;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -133,11 +141,8 @@ const WRITE_KINDS = new Set(['fact', 'preference', 'episode', 'observation', 'sk
 const RECORD_NODE_TYPES = new Set(['fact', 'preference', 'episode', 'observation', 'skill', 'entity', 'meta']);
 const EPISODE_KINDS = new Set(['conversation', 'task', 'decision', 'error', 'observation', 'other']);
 const ENTITY_KINDS = new Set(['user', 'project', 'tool', 'concept', 'organization', 'location', 'other']);
-const SOURCE_VALUES = new Set(['mcp', 'runtime', 'host', 'import', 'legacy']);
-const EXTRACTOR_VALUES = new Set(['user', 'heuristic', 'local', 'host', 'api']);
-const CONFIRMATION_VALUES = new Set(['explicit', 'policy', 'none']);
 const PROTECTED_METADATA_KEYS = new Set([
-  'mebularEnvelope',
+  'mebularEnvelope', 'mebularProvenanceAuthority',
   'internal',
   'internalObject',
   'provenance',
@@ -450,86 +455,8 @@ function factTriple(content) {
   return { subject, predicate, object };
 }
 
-function normalizeMessageIds(value, field, index) {
-  return stringArray(value, field, index, { maxItems: MAX_MESSAGE_IDS, maxChars: 256 }) ?? [];
-}
-
 function parseProvenanceInput(value, index) {
-  if (value === undefined || value === null) return {};
-  if (!isObject(value)) throw validationError(index, 'provenance', 'provenance 必须是对象');
-  const out = {};
-  if (value.source !== undefined) {
-    if (!SOURCE_VALUES.has(value.source)) throw validationError(index, 'provenance.source', 'provenance.source 非法');
-    out.source = value.source;
-  }
-  if (value.extractor !== undefined) {
-    if (!EXTRACTOR_VALUES.has(value.extractor)) {
-      throw validationError(index, 'provenance.extractor', 'provenance.extractor 非法');
-    }
-    out.extractor = value.extractor;
-  }
-  if (value.model !== undefined && value.model !== null) {
-    if (typeof value.model !== 'string' || value.model.length > 128) {
-      throw validationError(index, 'provenance.model', 'provenance.model 必须是字符串或 null');
-    }
-    out.model = value.model;
-  } else {
-    out.model = null;
-  }
-  if (value.threadId !== undefined && value.threadId !== null) {
-    if (typeof value.threadId !== 'string' || !THREAD_ID_RE.test(value.threadId)) {
-      throw validationError(index, 'provenance.threadId', 'threadId 格式非法');
-    }
-    out.threadId = value.threadId;
-  }
-  if (value.confirmation !== undefined) {
-    if (!CONFIRMATION_VALUES.has(value.confirmation)) {
-      throw validationError(index, 'provenance.confirmation', 'provenance.confirmation 非法');
-    }
-    out.confirmation = value.confirmation;
-  }
-  if (value.agentName !== undefined && value.agentName !== null) {
-    if (typeof value.agentName !== 'string' || value.agentName.length > 128) {
-      throw validationError(index, 'provenance.agentName', 'provenance.agentName 必须是字符串');
-    }
-    out.agentName = value.agentName;
-  }
-  out.messageIds = normalizeMessageIds(value.messageIds, 'provenance.messageIds', index);
-  out.rawChunkIds = normalizeMessageIds(value.rawChunkIds, 'provenance.rawChunkIds', index);
-  return out;
-}
-
-function buildWriteProvenance({
-  input,
-  actor,
-  identity,
-  hostId,
-  now,
-  threadId = null,
-  confirmation = 'none',
-}) {
-  const writerId = actor.type === 'agent'
-    ? actor.agentId
-    : actor.type === 'user'
-      ? (actor.userId ?? identity.userId ?? 'user')
-      : 'system';
-  return {
-    source: input.source ?? 'runtime',
-    writerType: actor.type,
-    writerId,
-    extractor: input.extractor ?? (actor.type === 'agent' ? 'heuristic' : 'user'),
-    model: input.model ?? null,
-    version: APP_VERSION,
-    deviceId: identity.deviceId ?? null,
-    hostId,
-    threadId: input.threadId ?? threadId ?? null,
-    agentId: actor.type === 'agent' ? actor.agentId : null,
-    agentName: actor.displayName ?? input.agentName ?? null,
-    messageIds: [...(input.messageIds ?? [])],
-    rawChunkIds: [...(input.rawChunkIds ?? [])],
-    confirmation,
-    at: now,
-  };
+  return parseLegacyProvenanceInput(value, index, validationError);
 }
 
 function domainWriteForbidden(message, details) {
@@ -1417,52 +1344,6 @@ async function resolveDomains({
   return { domains: allowed, warnings, explicit };
 }
 
-function buildProvenance(metadata, domain, owner, node) {
-  const stored = isObject(metadata?.provenance) ? metadata.provenance : {};
-  const agentIdFromDomain = domain.startsWith('agent:') ? domain.slice('agent:'.length) : null;
-  const threadIdFromDomain = domain.startsWith('task:') ? domain.slice('task:'.length) : null;
-  const writerType = typeof stored.writerType === 'string'
-    ? stored.writerType
-    : owner.ownerType === 'agent'
-      ? 'agent'
-      : owner.ownerType === 'user'
-        ? 'user'
-        : 'system';
-  return {
-    source: typeof stored.source === 'string' ? stored.source : 'legacy',
-    writerType,
-    writerId: typeof stored.writerId === 'string' ? stored.writerId : owner.ownerId,
-    extractor: typeof stored.extractor === 'string' ? stored.extractor : null,
-    model: typeof stored.model === 'string' ? stored.model : null,
-    version: typeof stored.version === 'string' ? stored.version : null,
-    deviceId: typeof stored.deviceId === 'string'
-      ? stored.deviceId
-      : typeof metadata?.deviceId === 'string'
-        ? metadata.deviceId
-        : node?.createdBy ?? null,
-    hostId: typeof stored.hostId === 'string'
-      ? stored.hostId
-      : typeof metadata?.hostId === 'string'
-        ? metadata.hostId
-        : null,
-    threadId: threadIdFromDomain ?? (typeof stored.threadId === 'string' ? stored.threadId : null),
-    agentId: agentIdFromDomain ?? (typeof stored.agentId === 'string' ? stored.agentId : null),
-    agentName: typeof stored.agentName === 'string'
-      ? stored.agentName
-      : typeof metadata?.agentName === 'string'
-        ? metadata.agentName
-        : null,
-    messageIds: Array.isArray(stored.messageIds)
-      ? stored.messageIds.filter((id) => typeof id === 'string').slice(0, 64)
-      : [],
-    rawChunkIds: Array.isArray(stored.rawChunkIds)
-      ? stored.rawChunkIds.filter((id) => typeof id === 'string').slice(0, 64)
-      : [],
-    confirmation: typeof stored.confirmation === 'string' ? stored.confirmation : null,
-    at: typeof stored.at === 'number' ? stored.at : node?.createdAt ?? null,
-  };
-}
-
 function normalizeValidTo(value) {
   return typeof value === 'number' && value !== 9999999999999 ? value : null;
 }
@@ -1814,7 +1695,6 @@ function checkpointTextItem(value, field, index, { maxBytes = MAX_CHECKPOINT_ITE
   };
   return item;
 }
-
 function normalizeCheckpointReferences(value, index) {
   if (value === undefined || value === null) {
     return { recordIds: [], detailIds: [], messageIds: [], fleetTaskId: null, urls: [] };
@@ -1833,7 +1713,6 @@ function normalizeCheckpointReferences(value, index) {
     }),
   };
 }
-
 function normalizeCheckpointState(value, index) {
   if (value === undefined || value === null || !isObject(value)) {
     throw validationError(index, 'state', 'state 必须是 schema 2 对象');
@@ -1990,7 +1869,6 @@ function normalizeCheckpointState(value, index) {
   }
   return state;
 }
-
 function timeoutAfter(promise, ms, message) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -1999,7 +1877,6 @@ function timeoutAfter(promise, ms, message) {
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
-
 function versionPayload() {
   return {
     capabilityApiVersion: CAPABILITY_API_VERSION,
@@ -2047,9 +1924,7 @@ function versionPayload() {
     },
   };
 }
-
 export { idempotencyL2ErrorCodeOf, resolveIdempotencyL1OnlyReason } from './idempotency-l1-reason.mjs';
-
 /**
  * 创建 capability HTTP handler。
  *
@@ -2069,6 +1944,8 @@ export { idempotencyL2ErrorCodeOf, resolveIdempotencyL1OnlyReason } from './idem
  */
 export function createMemoryCapabilityHandler({
   home,
+  dataDir = null,
+  dependencies = null,
   getConfig = () => ({}),
   getService = () => null,
   getApp = () => null,
@@ -2081,6 +1958,7 @@ export function createMemoryCapabilityHandler({
   clearIntervalFn = clearInterval,
   onReconcileSignal = null,
 } = {}) {
+  const b1GateRequired = isB1CapabilityGateRequired(dependencies);
   const factRuntime = createFactRuntime({
     home, env, now: () => now(), getConfig: () => getConfig(), getApp: () => getApp?.() ?? null,
     getService: () => getService?.() ?? null, getIdentity: () => getIdentity?.() ?? {},
@@ -2092,6 +1970,18 @@ export function createMemoryCapabilityHandler({
   let tokenPromise = null;
   let tokenError = null;
   let disposed = false;
+  const resolvedDataDir = typeof dataDir === 'string' && dataDir.length > 0
+    ? dataDir
+    : (typeof home === 'string' && home.length > 0
+      ? (typeof env?.MEBULAR_MEMORY_RUNTIME_HOME === 'string' && env.MEBULAR_MEMORY_RUNTIME_HOME.trim().length > 0
+        ? env.MEBULAR_MEMORY_RUNTIME_HOME
+        : join(home, 'memory-runtime'))
+      : null);
+  const provenanceKeyring = resolvedDataDir
+    ? new ProvenanceAttestationKeyring({ dataDir: resolvedDataDir, now: () => now() })
+    : null;
+  let provenanceGateBlocked = b1GateRequired, provenanceFailureReason = null, prepareChain = Promise.resolve();
+  const provenanceReplayCache = new ProvenanceReplayCache({ now: () => now() });
   let idempotencyTimer = null;
   let idempotencyMaintenanceRun = null;
   let idempotencyMaintenanceStatus = {
@@ -2125,14 +2015,12 @@ export function createMemoryCapabilityHandler({
   const hostId = hostIdForHome(home);
   // canonical 只在内部显式实验开关下运行，sidecar 默认路径始终保持旧行为。
   const canonicalEntityResolutionEnabled = env?.MEBULAR_MEMORY_CANONICAL_ENTITY_RESOLUTION === '1';
-
   function finishActiveRequest() {
     activeRequests = Math.max(0, activeRequests - 1);
     if (activeRequests === 0) {
       for (const resolve of [...activeWaiters]) resolve();
     }
   }
-
   /** 有界等待已认证的在途请求退出；false 表示仍有请求未结算（调用方必须报告 incomplete）。 */
   async function drain({ timeoutMs = 2000 } = {}) {
     if (activeRequests === 0) return true;
@@ -2148,7 +2036,6 @@ export function createMemoryCapabilityHandler({
     });
     return activeRequests === 0;
   }
-
   /**
    * 关闭能力面：先进入不可准入 draining，等待已认证请求（含真实图写）完成，
    * 再撤销 token。drain 超时则报告 incomplete 且不撤销 token，调用方不得声明 clean。
@@ -2163,17 +2050,14 @@ export function createMemoryCapabilityHandler({
     })();
     return closePromise;
   }
-
   /** drain 失败时放弃新请求，但不撤销 token / 不声明已撤销。 */
   function abandon() {
     draining = true;
     disposed = true;
   }
-
   function beginDrain() {
     draining = true;
   }
-
   function assertRequestGeneration(generation, operation = 'write') {
     if (disposed || revoked || draining || generation !== tokenGeneration) {
       throw new CapabilityError(409, 'mode_mismatch', '能力接口已撤销/关闭，写入未提交', {
@@ -2181,17 +2065,16 @@ export function createMemoryCapabilityHandler({
       }, false);
     }
   }
-
   function isLifecycleError(error) {
     return error instanceof CapabilityError
       && error.status === 409
       && error.code === 'mode_mismatch';
   }
-
-  async function ensureToken() {
+  async function ensureToken(options = {}) {
     if (disposed) {
       throw new CapabilityError(503, 'capability_unavailable', '能力接口已关闭', undefined, true);
     }
+    if (provenanceGateBlocked && options.allowBlocked !== true) throw new CapabilityError(503, 'provenance_secret_unavailable', 'provenance secret 不可用', { reason: provenanceFailureReason ?? 'provenance_secret_unavailable' }, false);
     if (revoked) {
       throw new CapabilityError(401, 'capability_token_invalid', 'capability token 已撤销');
     }
@@ -2229,7 +2112,6 @@ export function createMemoryCapabilityHandler({
     }
     return tokenPromise;
   }
-
   async function ensureCapabilityBarrier() {
     if (graphOnlyMode() || idempotencyInternalMode() === 'l1-only' || !home) return null;
     if (capabilityBarrier) return capabilityBarrier;
@@ -2253,12 +2135,23 @@ export function createMemoryCapabilityHandler({
     })();
     return capabilityBarrierOpening;
   }
-
   /** daemon 启动时/显式恢复时调用（仅 enabled）：准备 token 文件，sidecar 才能发现。 */
-  async function prepare() {
+  function prepare() {
+    const run = prepareChain.then(prepareSerialized, prepareSerialized);
+    prepareChain = run.then(() => undefined, () => undefined); return run;
+  }
+  async function prepareSerialized() {
     if (disposed) return { enabled: false, tokenId: null };
     ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
+    if (b1GateRequired) provenanceGateBlocked = true;
+    const provenancePrep = await prepareProvenanceKeyringForGate(provenanceKeyring, b1GateRequired);
+    if (!provenancePrep.ok) {
+      provenanceFailureReason = provenancePrep.reason; provenanceGateBlocked = true;
+      tokenRecord = null; tokenError = null; tokenGeneration += 1;
+      await removeCapabilityToken({ home }).catch(() => undefined);
+      return { enabled: true, tokenId: null, provenanceReady: false, provenanceError: provenancePrep.reason };
+    }
     if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
       await ensureIdempotencyStore().catch(() => null);
     }
@@ -2273,13 +2166,16 @@ export function createMemoryCapabilityHandler({
     tokenError = null;
     tokenGeneration += 1;
     try {
-      const record = await ensureToken();
-      return { enabled: true, tokenId: record.tokenId };
+      const record = await ensureToken({ allowBlocked: true });
+      // 整个 preparation 成功后才解除 provenance blocked 并清旧错。
+      provenanceGateBlocked = false;
+      provenanceFailureReason = null;
+      return { enabled: true, tokenId: record.tokenId, provenanceReady: provenanceKeyring?.isReady() === true };
     } catch {
-      return { enabled: true, tokenId: null };
+      provenanceGateBlocked = b1GateRequired;
+      return { enabled: true, tokenId: null, provenanceReady: !provenanceGateBlocked && provenanceKeyring?.isReady() === true };
     }
   }
-
   /** 停用/关闭：撤销进程内 token 并删除 token 文件（旧 sidecar 下一次请求 401）。 */
   async function revoke() {
     revoked = true;
@@ -2291,7 +2187,6 @@ export function createMemoryCapabilityHandler({
     if (pending) await pending.catch(() => undefined);
     await removeCapabilityToken({ home });
   }
-
   async function dispose() {
     disposed = true;
     if (purgeUnsubscribe) {
@@ -2321,7 +2216,6 @@ export function createMemoryCapabilityHandler({
       capabilityBarrier = null;
     }
   }
-
   function identitySnapshot() {
     let identity = {};
     try {
@@ -2338,7 +2232,6 @@ export function createMemoryCapabilityHandler({
       hostId,
     };
   }
-
     // [internal-object-write] 内部对象允许直接 GraphStore 写入；普通 MemoryRecord 禁止。
     function runCheckpointMaintenance() {
       if (checkpointMaintenanceRun) return checkpointMaintenanceRun;
@@ -2395,16 +2288,12 @@ export function createMemoryCapabilityHandler({
       })();
       return checkpointMaintenanceRun;
     }
-
-
-
     // ---------- 写路径：L2 SQLite 幂等元数据 + L1 内存缓存 + graph marker / opRecord ----------
     //
     // 固定顺序（同一请求 LCK-4 session 内）：SupersessionIndex 检查 → L1 → L2 →
     // graph marker / opRecord → execute → 成功后才写 L1/L2（图提交失败绝不写 receipt）。
     // L2 仅本机缓存、只存 IDs/hashes/enums；AB-off graph-only 不创建/打开 L2，
     // 不读写旧 JSON 账本。
-
     const L1_MAX_ENTRIES = 5000;
     const L1_MAX_BYTES = 8 * 1024 * 1024;
     const l1Cache = new Map();
@@ -2443,7 +2332,6 @@ export function createMemoryCapabilityHandler({
     const l2Path = () => (typeof home === 'string' && home.length > 0
       ? join(home, 'memory-runtime', 'capability-idempotency.sqlite')
       : null);
-
     async function ensureIdempotencyStore() {
       if (graphOnlyMode() || idempotencyInternalMode() === 'l1-only') {
         l1State.storeMode = currentStoreMode();
@@ -2511,7 +2399,6 @@ export function createMemoryCapabilityHandler({
       })();
       return l1State.l2Opening;
     }
-
     function l1Prune(at = now()) {
       for (const [scope, entry] of l1Cache) {
         if (typeof entry.expiresAt === 'number' && entry.expiresAt <= at) {
@@ -2527,7 +2414,6 @@ export function createMemoryCapabilityHandler({
         l1State.bytes = Math.max(0, l1State.bytes - (entry?.bytes ?? 0));
       }
     }
-
     function ensurePurgeListener() {
       if (purgeUnsubscribe) return;
       const appValue = getApp?.() ?? null;
@@ -2553,7 +2439,6 @@ export function createMemoryCapabilityHandler({
         }
       });
     }
-
     function l1CacheGet(scopeHash, requestHash) {
       l1Prune();
       const entry = l1Cache.get(scopeHash);
@@ -2568,7 +2453,6 @@ export function createMemoryCapabilityHandler({
       l1Cache.set(scopeHash, entry);
       return entry;
     }
-
     function l1CacheSet(scopeHash, value) {
       const existing = l1Cache.get(scopeHash);
       if (existing) l1State.bytes = Math.max(0, l1State.bytes - existing.bytes);
@@ -2579,7 +2463,6 @@ export function createMemoryCapabilityHandler({
       l1State.bytes += bytes;
       l1Prune();
     }
-
     function sanitizeReceiptWarnings(warnings) {
       const out = [];
       for (const warning of Array.isArray(warnings) ? warnings : []) {
@@ -2592,7 +2475,6 @@ export function createMemoryCapabilityHandler({
       }
       return out;
     }
-
     function receiptMetaFor(route, payload, result) {
       const data = isObject(result?.data) ? result.data : {};
       let resultKind = route;
@@ -2716,7 +2598,6 @@ export function createMemoryCapabilityHandler({
         replayMeta,
       };
     }
-
     function parseReplayMeta(raw) {
       if (typeof raw !== 'string' || raw.length === 0 || raw.length > 65536) return null;
       try {
@@ -2726,7 +2607,6 @@ export function createMemoryCapabilityHandler({
         return null;
       }
     }
-
     function replayMetaFromData(route, data) {
       if (route !== 'archive' && route !== 'retire') return null;
       if (!isObject(data)) return null;
@@ -2743,22 +2623,18 @@ export function createMemoryCapabilityHandler({
       const encoded = JSON.stringify(snapshot);
       return encoded.length <= 65536 ? encoded : null;
     }
-
     function markerList(meta) {
       return Array.isArray(meta?.markers)
         ? meta.markers.filter((entry) => isObject(entry) && typeof entry.nodeId === 'string' && entry.nodeId.length > 0)
         : [];
     }
-
     function markerBody(entry) {
       return isObject(entry?.marker) ? entry.marker : {};
     }
-
     function markerIdList(entry, field) {
       const value = markerBody(entry)[field];
       return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id.length > 0) : [];
     }
-
     function mapWriteItemsToMarkers(items, markers, route = null) {
       const used = new Set();
       const mapped = new Array(items.length).fill(null);
@@ -2786,7 +2662,6 @@ export function createMemoryCapabilityHandler({
       if (used.size !== markers.length) complete = false;
       return { mapped, complete };
     }
-
     function detailDeleteSnapshotDigest(body) {
       if (!isObject(body) || !Array.isArray(body.notFoundIds) || !Array.isArray(body.forbiddenIds)
         || !Array.isArray(body.notFoundPresentIds)) return null;
@@ -2799,7 +2674,6 @@ export function createMemoryCapabilityHandler({
         notFoundPresentIds: body.notFoundPresentIds,
       }));
     }
-
     function detailDeleteMarkerSnapshot(markers) {
       const entries = Array.isArray(markers) ? markers : [];
       if (entries.length === 0) return null;
@@ -2826,7 +2700,6 @@ export function createMemoryCapabilityHandler({
       }
       return { snapshotNodeId, snapshotDigest, snapshotBody };
     }
-
     function findDetailDeleteSnapshot(markers) {
       const snapshot = detailDeleteMarkerSnapshot(markers);
       return snapshot?.snapshotBody ?? null;
@@ -3184,7 +3057,7 @@ export function createMemoryCapabilityHandler({
         && parsedReplay && parsedReplay.route === route && isObject(parsedReplay.data)) {
         return {
           data: { ...jsonClone(parsedReplay.data), replayed: true },
-          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          warnings: replayReceiptWarnings(receipt?.warnings),
           degraded: false,
         };
       }
@@ -3202,7 +3075,7 @@ export function createMemoryCapabilityHandler({
         }
         return {
           data: { ...snapshot, replayed: true },
-          warnings: receipt.warnings.map((code) => ({ code, message: code })),
+          warnings: replayReceiptWarnings(receipt?.warnings),
           degraded: false,
         };
       }
@@ -3225,7 +3098,7 @@ export function createMemoryCapabilityHandler({
       }
       return {
         data: replay,
-        warnings: receipt.warnings.map((code) => ({ code, message: code })),
+        warnings: replayReceiptWarnings(receipt?.warnings),
         degraded: false,
       };
     }
@@ -3436,6 +3309,8 @@ export function createMemoryCapabilityHandler({
     res.setHeader('x-request-id', requestId);
     res.setHeader('x-mebular-capability-version', String(CAPABILITY_API_VERSION));
     res.setHeader('x-mebular-degraded', 'false');
+    let requestAttestation = null;
+    let requestWarnings = [];
 
     const sendOk = (data, warnings = [], status = 200, degraded = false) => {
       res.setHeader('x-mebular-degraded', String(degraded));
@@ -3545,6 +3420,7 @@ export function createMemoryCapabilityHandler({
 
     function idempotencyKeyOf(req, payload) {
       const header = req?.headers?.['idempotency-key'];
+      if (requestAttestation?.attested && typeof header === 'string' && Buffer.byteLength(header, 'utf8') <= 256 && /^[A-Za-z0-9._:-]+$/u.test(header)) return header;
       if (hasValue(header) && header !== '') {
         if (typeof header !== 'string' || !IDEMPOTENCY_KEY_RE.test(header)) {
           throw new CapabilityError(400, 'invalid_request', 'Idempotency-Key 格式非法', { field: 'Idempotency-Key' });
@@ -3559,6 +3435,12 @@ export function createMemoryCapabilityHandler({
       }
       return null;
     }
+
+    const prepareRequestAttestation = (route, payload, actor, rawBody) => prepareAttestedRouteRequest({
+      req, route, payload, actor, rawBody,
+      keyring: provenanceKeyring, replayCache: provenanceReplayCache, now: now(),
+    });
+    const rejectUnsupportedAttestationRoute = () => rejectUnsupportedAttestationHeaders(req, url?.pathname ?? null);
 
     async function deleteOpDataForReplay(storage, payload, tokenId, key, opIndex) {
       if (typeof key !== 'string' || key.length === 0) return null;
@@ -3819,7 +3701,7 @@ export function createMemoryCapabilityHandler({
 
     const applyL1OnlyDisclosure = (result, route) => applyL1OnlyDisclosureWithMode(result, route, { graphOnly: graphOnlyMode(), mode: currentStoreMode() });
 
-    async function withIdempotency(route, payload, tokenId, execute) {
+    async function withIdempotency(route, payload, tokenId, execute, options = {}) {
       ensurePurgeListener();
       const appValue = app();
       const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
@@ -3855,9 +3737,10 @@ export function createMemoryCapabilityHandler({
           pendingIndexEventCount = 0;
           return result;
         }
-        const keyToken = tokenId ?? 'none';
-        const requestHash = sha256Hex(canonicalJson(payload));
-        const scopeHash = l2ScopeHash(keyToken, route, key);
+        const keyToken = options.scopeHash ? `b1:${options.actor ?? 'none'}` : (tokenId ?? 'none');
+        const hashPayload = requestAttestation?.route === '/write' ? stripAttestationTimeFieldsForIdempotency(payload, '/write') : payload;
+        const requestHash = sha256Hex(canonicalJson(hashPayload));
+        const scopeHash = options.scopeHash ?? l2ScopeHash(keyToken, route, key);
         if (barrier) {
           try {
             const activeHold = await barrier.findActiveHold({ scopeHash, oldRequestId: key });
@@ -4122,6 +4005,7 @@ export function createMemoryCapabilityHandler({
         }
         if (storage) await maintainIndexesAfterCommit(storage, baselineEpoch);
         const replayResult = jsonClone(result);
+        appendRequestWarnings(replayResult, requestWarnings);
         if (purgeReplayFallback) {
           if (!Array.isArray(replayResult.warnings)) replayResult.warnings = [];
           if (!replayResult.warnings.some((w) => (typeof w === 'string' ? w : w?.code) === 'namespace_purge_idempotency_lost')) {
@@ -4445,7 +4329,8 @@ export function createMemoryCapabilityHandler({
       // `preference` 是 preference 的保留语义标签；其他 kind 不得借它冒充偏好。
       if (raw.kind !== 'preference') tags = tags.filter((tag) => tag !== 'preference');
       const relatedTo = normalizeRelatedTo(raw.relatedTo, index);
-      const supersedes = normalizeSupersedes(raw.supersedes, index);
+      const attestedWrite = requestAttestation?.attested === true && requestAttestation.route === '/write';
+      const supersedes = attestedWrite ? [] : normalizeSupersedes(raw.supersedes, index);
       const validFrom = raw.validFrom === undefined || raw.validFrom === null
         ? now()
         : optionalNumber(raw.validFrom, 'validFrom', index);
@@ -4462,28 +4347,49 @@ export function createMemoryCapabilityHandler({
         normalized.content,
         explicitValidFrom ? validFrom : undefined,
       );
-      const supersedeCheck = await validateSupersedes({
-        ids: supersedes,
-        appValue,
-        actor,
-        domain,
-        kind: raw.kind,
-        content: normalized.content,
-        validFrom,
-        contentHash,
-        ...(clientItemId !== undefined ? { clientItemId } : {}),
-        index,
-      });
+      const supersedeCheck = attestedWrite
+        ? { ids: [], warnings: [] }
+        : await validateSupersedes({
+          ids: supersedes,
+          appValue,
+          actor,
+          domain,
+          kind: raw.kind,
+          content: normalized.content,
+          validFrom,
+          contentHash,
+          ...(clientItemId !== undefined ? { clientItemId } : {}),
+          index,
+        });
       const identity = identitySnapshot();
-      const provenance = buildWriteProvenance({
-        input: provenanceInput,
-        actor,
-        identity,
-        hostId,
-        now: now(),
-        threadId: provenanceInput.threadId ?? requestThreadId ?? null,
-        confirmation: provenanceInput.confirmation ?? 'none',
-      });
+      let provenance;
+      let attestedConfirmation = null;
+      let provenanceAuthority = null;
+      if (attestedWrite) {
+        const finalized = validateAttestedWriteProvenance({
+          item: raw,
+          index,
+          actor,
+          identity,
+          hostId,
+          now: now(),
+          threadId: requestThreadId,
+        });
+        provenance = finalized.provenance;
+        attestedConfirmation = finalized.confirmation;
+        provenanceAuthority = 'b1-attested-local';
+        requestWarnings = [...new Set([...requestWarnings, ...finalized.warnings])];
+      } else {
+        provenance = buildWriteProvenance({
+          input: provenanceInput,
+          actor,
+          identity,
+          hostId,
+          now: now(),
+          threadId: provenanceInput.threadId ?? requestThreadId ?? null,
+          confirmation: provenanceInput.confirmation ?? 'none',
+        });
+      }
       if (byteSize(provenance) > MAX_PROVENANCE_BYTES) {
         throw new CapabilityError(413, 'payload_too_large', `provenance 超过 ${MAX_PROVENANCE_BYTES} 字节`, { index });
       }
@@ -4514,6 +4420,8 @@ export function createMemoryCapabilityHandler({
         ...(supersedeCheck.ids.length > 0 ? { supersedes: supersedeCheck.ids } : {}),
         supersedeWarnings: supersedeCheck.warnings,
         provenance,
+        ...(attestedConfirmation ? { confirmation: attestedConfirmation } : {}),
+        ...(provenanceAuthority ? { provenanceAuthority } : {}),
         ...(clientItemId !== undefined ? { clientItemId } : {}),
         contentHash,
         contentHashIncludesValidFrom: explicitValidFrom,
@@ -4605,7 +4513,7 @@ export function createMemoryCapabilityHandler({
     }
 
     async function handleWrite(payload, actor, generation, ctx = null) {
-      const items = payload.items;
+      let items = payload.items;
       if (!Array.isArray(items) || items.length === 0) {
         throw new CapabilityError(400, 'invalid_request', 'items 必须是非空数组');
       }
@@ -4613,6 +4521,18 @@ export function createMemoryCapabilityHandler({
         throw new CapabilityError(413, 'payload_too_large', `items 最多 ${MAX_BATCH_ITEMS} 条`, {
           maxBatchItems: MAX_BATCH_ITEMS,
         });
+      }
+      if (requestAttestation?.attested && requestAttestation.route === '/write') {
+        let stripped = 0;
+        items = items.map((entry) => {
+          if (!isObject(entry) || entry.supersedes === undefined) return entry;
+          stripped += 1;
+          const { supersedes: _ignored, ...rest } = entry;
+          return rest;
+        });
+        if (stripped > 0) {
+          requestWarnings = [...new Set([...requestWarnings, 'auto_supersede_disabled'])];
+        }
       }
       if (payload.sync !== undefined || payload['self.sync'] !== undefined || payload['checkpoint.sync'] !== undefined) {
         throw new CapabilityError(400, 'legacy_sync_unsupported', '不再支持 sync/self.sync/checkpoint.sync 字段');
@@ -4677,6 +4597,7 @@ export function createMemoryCapabilityHandler({
         metadata: {
           kind: item.kind,
           provenance: item.provenance,
+          ...(item.provenanceAuthority ? { provenanceAuthority: item.provenanceAuthority } : {}),
           contentHash: item.contentHash,
           ...(item.contentHashIncludesValidFrom ? { contentHashValidFrom: item.validFrom } : {}),
           ...(item.clientItemId !== undefined ? { clientItemId: item.clientItemId } : {}),
@@ -4946,11 +4867,12 @@ export function createMemoryCapabilityHandler({
         try {
           assertRequestGeneration(generation, 'write.batch');
           const currentService = service();
+          const attestedWriteRequest = requestAttestation?.attested === true && requestAttestation.route === '/write';
           storedList = await currentService.writeRecords(records, {
             tolerateVectorIndexFailure: true,
             ...(ctx?.permit ? { permit: ctx.permit } : {}),
             ...(extraSupersedes.length > 0 ? { extraSupersedes } : {}),
-          });
+            ...(attestedWriteRequest ? { trustedProvenanceAuthority: 'local-attested' } : {}) });
         } catch (error) {
           if (isLifecycleError(error)) throw error;
           const mapped = mapStorageDomainError(error);
@@ -5209,7 +5131,7 @@ export function createMemoryCapabilityHandler({
               throw validationError(index, `patch.metadata.${key}`, 'metadata 含受保护字段', { field: key });
             }
           }
-          metadata = { ...(isObject(node.metadata) ? node.metadata : {}), ...jsonClone(patch.metadata) };
+          metadata = jsonClone(patch.metadata);
         }
         // validFrom 仍不可变；validTo 仅允许受控缩短/结束 fact 的有效窗口（修正/替代路径）。
         if (patch.validFrom !== undefined && patch.validFrom !== node.validFrom) {
@@ -5281,7 +5203,6 @@ export function createMemoryCapabilityHandler({
             ownerId: owner.ownerId,
           } : null;
           const metadata = {
-            ...(plan.node.metadata ?? {}),
             ...(plan.metadata ?? {}),
             ...(plan.contentHash !== undefined ? { contentHash: plan.contentHash } : {}),
             updatedBy: { actorType: actor.type, actorId: plan.actorId, at: now() },
@@ -5503,6 +5424,7 @@ export function createMemoryCapabilityHandler({
         namespace: primaryNamespace,
       }];
       const tombstones = [];
+      const updatedPuts = [];
       const deletedBy = actor.type === 'agent' ? actor.agentId : actor.type === 'user' ? 'user' : 'system';
       for (const id of newlyDeletedIds) {
         const node = classified.nodes.get(id);
@@ -5560,7 +5482,37 @@ export function createMemoryCapabilityHandler({
               break;
             }
           }
-          if (hasLiveOther) continue;
+          if (hasLiveOther) {
+            const removedIds = refs.filter((id) => newlyDeletedSet.has(id));
+            if (removedIds.length > 0) {
+              const filterFor = (value) => (Array.isArray(value)
+                ? value.filter((entry) => !(isObject(entry) && removedIds.includes(entry.recordId))) : value);
+              const existingInternal = isObject(meta.internalObject) ? meta.internalObject : null;
+              const existingProvenance = isObject(meta.provenance) ? meta.provenance : null;
+              const nextContent = { ...content, recordIds: refs.filter((id) => !newlyDeletedSet.has(id)) };
+              const nextMetadata = {
+                ...meta,
+                ...(existingInternal ? { internalObject: {
+                  ...existingInternal,
+                  ...(Array.isArray(existingInternal.recordIds)
+                    ? { recordIds: existingInternal.recordIds.filter((id) => !newlyDeletedSet.has(id)) } : {}),
+                } } : {}),
+                ...(existingProvenance ? { provenance: {
+                  ...existingProvenance,
+                  ...(Array.isArray(existingProvenance.spans) ? { spans: filterFor(existingProvenance.spans) } : {}),
+                  ...(Array.isArray(existingProvenance.evidenceRefs) ? { evidenceRefs: filterFor(existingProvenance.evidenceRefs) } : {}),
+                } } : {}),
+              };
+              const updatedDetail = { ...detail, content: nextContent, metadata: nextMetadata, updatedAt: at };
+              updatedPuts.push(updatedDetail);
+              eventSpecs.push({
+                type: 'node_updated',
+                data: { nodeId: detail.id, newVersion: updatedDetail },
+                namespace: normalizeNamespace(detail.namespace),
+              });
+            }
+            continue;
+          }
           const detailNs = normalizeNamespace(detail.namespace);
           const updatedMetadata = { ...meta, deletedReason: 'record_deleted' };
           eventSpecs.push({
@@ -5594,7 +5546,7 @@ export function createMemoryCapabilityHandler({
       try {
         commitResult = await storage.commitInternalObject({
           eventSpecs,
-          puts: [],
+          puts: updatedPuts,
           tombstones,
           opRecord: { scopeHash, requestHash },
           expect: { marker: null },
@@ -6803,15 +6755,34 @@ export function createMemoryCapabilityHandler({
       if (detailThreadId !== null) provenanceInput.threadId = detailThreadId;
       assertDomainWrite(actor, domain, provenanceInput, requestThreadId);
       const identity = identitySnapshot();
-      const provenance = buildWriteProvenance({
-        input: provenanceInput,
-        actor,
-        identity,
-        hostId,
-        now: now(),
-        threadId: detailThreadId,
-        confirmation: provenanceInput.confirmation ?? 'none',
-      });
+      const attestedDetail = requestAttestation?.attested === true && requestAttestation.route === '/detail';
+      let provenance;
+      if (attestedDetail) {
+        const finalized = validateAndFinalizeAttestedDetailProvenance({
+          item: raw,
+          index,
+          actor,
+          identity,
+          hostId,
+          now: now(),
+          threadId: detailThreadId,
+          domain,
+          recordIds: [...raw.recordIds],
+          textContentHash: sha256Hex(Buffer.from(raw.text, 'utf8')),
+        });
+        provenance = finalized.provenance;
+        requestWarnings = [...new Set([...requestWarnings, ...finalized.warnings])];
+      } else {
+        provenance = buildWriteProvenance({
+          input: provenanceInput,
+          actor,
+          identity,
+          hostId,
+          now: now(),
+          threadId: detailThreadId,
+          confirmation: provenanceInput.confirmation ?? 'none',
+        });
+      }
       if (byteSize(provenance) > MAX_PROVENANCE_BYTES) {
         throw new CapabilityError(413, 'payload_too_large', `provenance 超过 ${MAX_PROVENANCE_BYTES} 字节`, { index });
       }
@@ -6872,10 +6843,12 @@ export function createMemoryCapabilityHandler({
       assertRequestGeneration(generation, 'detail.write.commit');
       let result;
       try {
+        const attestedDetailRequest = requestAttestation?.attested === true && requestAttestation.route === '/detail';
         result = await currentService.writeDetails(validated, {
           userId: identitySnapshot().userId,
           detailLimits: detailLimitsForConfig(),
           ...(ctx?.permit ? { permit: ctx.permit } : {}),
+          ...(attestedDetailRequest ? { trustedProvenanceAuthority: 'local-attested' } : {}),
           ...(ctx?.idempotency ? { marker: {
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: 'detail', at: now(),
@@ -7248,6 +7221,7 @@ export function createMemoryCapabilityHandler({
       const route = relative === '/' ? '' : relative.replace(/^\/+/, '');
       const isGet = req?.method === 'GET' || req?.method === 'HEAD';
       const isPost = req?.method === 'POST';
+      if (route !== 'write' && route !== 'detail') rejectUnsupportedAttestationHeaders(req, url?.pathname ?? null);
 
       // 6) 写端点：/sync（GET/POST）与 write/update/delete/archive/internal-object。
       if (route === 'sync') {
@@ -7273,18 +7247,40 @@ export function createMemoryCapabilityHandler({
         const payload = requireObjectBody();
         const actor = parseActor(payload.actor);
         const op = payload.op;
+        let attestOptions = {};
+        if (op === 'write') {
+          requestAttestation = prepareRequestAttestation('/detail', payload, actor, body);
+          if (requestAttestation) attestOptions = { scopeHash: requestAttestation.scopeHash, actor: requestAttestation.serverDerivedActor };
+        } else {
+          rejectUnsupportedAttestationRoute();
+          const privileged = detectB1PrivilegedFields('/detail', payload);
+          if (privileged.found) throw new ProvenanceAuthorityError(422, 'provenance_authority_required', 'B1 provenance 字段需要受信 sidecar attestation', { fields: privileged.fields });
+        }
         const execute = (ctx) => handleDetail(payload, actor, requestGeneration, ctx);
         if (op === 'write' || op === 'delete') assertRequestGeneration(requestGeneration, `detail.${String(op)}`);
         const result = (op === 'write' || op === 'delete')
-          ? await withIdempotency(`detail:${op}`, payload, record.tokenId, execute)
+          ? await withIdempotency(`detail:${op}`, payload, record.tokenId, execute, attestOptions)
           : await execute();
-        return sendOk(result.data, result.warnings, 200, result.degraded);
+        const outWarnings = [...new Set([...requestWarnings, ...result.warnings])];
+        return sendOk(result.data, outWarnings, 200, result.degraded);
       }
 
       if (WRITE_ENDPOINTS.has(route)) {
         if (!isPost) throw new CapabilityError(405, 'method_not_allowed', `${route} 仅接受 POST`);
         const payload = requireObjectBody();
         const actor = parseActor(payload.actor);
+        let attestOptions = {};
+        if (route === 'write') {
+          requestAttestation = prepareRequestAttestation('/write', payload, actor, body);
+          if (requestAttestation) {
+            if (Array.isArray(payload.items) && payload.items.length > B1_MAX_CANDIDATES_PER_BATCH) {
+              throw new ProvenanceAuthorityError(422, 'validation_failed', `B1 attested /write 每批最多 ${B1_MAX_CANDIDATES_PER_BATCH} 条`);
+            }
+            attestOptions = { scopeHash: requestAttestation.scopeHash, actor: requestAttestation.serverDerivedActor };
+          }
+        } else {
+          rejectUnsupportedAttestationRoute();
+        }
         let execute;
         if (route === 'write') execute = (ctx) => handleWrite(payload, actor, requestGeneration, ctx);
         else if (route === 'update') execute = (ctx) => handleUpdate(payload, actor, requestGeneration, ctx);
@@ -7294,8 +7290,9 @@ export function createMemoryCapabilityHandler({
         else if (route === 'internal-object') execute = (ctx) => handleInternalObject(payload, actor, requestGeneration, ctx);
         else throw new CapabilityError(404, 'not_found', '未知能力端点', { path: relative });
         assertRequestGeneration(requestGeneration, route);
-        const result = await withIdempotency(route, payload, record.tokenId, execute);
-        return sendOk(result.data, result.warnings, 200, result.degraded);
+        const result = await withIdempotency(route, payload, record.tokenId, execute, attestOptions);
+        const outWarnings = [...new Set([...requestWarnings, ...result.warnings])];
+        return sendOk(result.data, outWarnings, 200, result.degraded);
       }
 
       if (route === 'version') {
@@ -7863,6 +7860,9 @@ export function createMemoryCapabilityHandler({
 
       throw new CapabilityError(404, 'not_found', '未知能力端点', { path: relative });
     } catch (error) {
+      if (error instanceof ProvenanceAuthorityError) {
+        return sendError(error.status, error.code, error.message, error.details, error.retryable);
+      }
       if (error instanceof CapabilityError) {
         if (typeof onReconcileSignal === 'function'
           && ((error.status === 409 && (error.code === 'idempotency_state_unknown' || error.code === 'idempotency_conflict'))
@@ -7893,6 +7893,9 @@ export function createMemoryCapabilityHandler({
     isDraining: () => draining,
     isEnabled: () => isMemoryRuntimeEnabled(getConfig()),
     tokenId: () => tokenRecord?.tokenId ?? null,
+    provenanceReady: () => !provenanceGateBlocked && provenanceKeyring?.isReady() === true,
+    provenanceError: () => provenanceFailureReason,
+    rotateProvenanceSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined), rotateProvenanceAttestationSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined),
     runIdempotencyMaintenance,
     idempotencyIdle: () => idempotencyMaintenanceRun ?? Promise.resolve(null),
     runCheckpointMaintenance,

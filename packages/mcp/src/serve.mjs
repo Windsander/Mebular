@@ -995,6 +995,7 @@ export async function startHttpServer({
   // P1：生命周期状态。所有路由共用**可变**上下文；create/join 成功后就地切换，不重启进程 / 端口。
   let app = initialApp;
   let service = initialService;
+  let memoryCapabilityRef = null;
   let config = initialConfig ?? {};
   const plannerConfigWarnings = (cfg) => readReconcilePlannerConfig(cfg ?? {}).warnings;
   let runtime = initialRuntime;
@@ -1047,6 +1048,7 @@ export async function startHttpServer({
     if (!next?.app || !next?.service) throw new Error('初始化结果缺少 app/service');
     app = next.app;
     service = next.service;
+    if (memoryCapabilityRef) { const deletionLedger = memoryCapabilityRef.getDeletionLedger?.() ?? null; if (deletionLedger) { service?.setDeletionLedger?.(deletionLedger); try { if (app?.storage) app.storage.deletionLedger = deletionLedger; } catch { /* ignore */ } } }
     config = next.config ?? {};
     runtime = next.runtime ?? null;
     deviceId = next.deviceId ?? null;
@@ -1125,6 +1127,8 @@ export async function startHttpServer({
     },
   });
 
+  memoryCapabilityRef = memoryCapability;
+  { const deletionLedger = memoryCapability.getDeletionLedger?.() ?? null; if (deletionLedger) { service?.setDeletionLedger?.(deletionLedger); try { if (app?.storage) app.storage.deletionLedger = deletionLedger; } catch { /* ignore */ } } }
   // 0.3 Memory Runtime sidecar 生命周期适配：只 spawn/health/stop，不 import sidecar 业务。
   // 轻量模式（enabled=false）不会创建目录/token/进程/端口；自动启动在 listen 后异步进行，
   // 不阻塞 MCP READY/29 工具。关闭时只停止本进程启动的 sidecar（attach 的不动）。

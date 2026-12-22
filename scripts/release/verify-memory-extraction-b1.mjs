@@ -531,6 +531,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   // PR-3 durable ledgers: WAL/batch ledger + capability receipt ledger contracts.
   const sidecarBatchLedger = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'extraction-batch-ledger.js')).href);
   const capabilityReceiptLedger = await import(pathToFileURL(join(ROOT, 'packages/mcp/src/capability-receipt-ledger.mjs')).href);
+  const deletionLedgerModule = await import(pathToFileURL(join(ROOT, 'packages/mcp/src/deletion-ledger.mjs')).href);
   const ledgerJsonl = await import(pathToFileURL(join(ROOT, 'packages/mcp/src/ledger-jsonl.mjs')).href);
   assert(sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_TTL_MS === 72 * 60 * 60 * 1000, 'batch ledger TTL is 72h');
   assert(sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_FILE === 'extraction-batch-ledger.jsonl', 'batch ledger fixed filename');
@@ -541,6 +542,14 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_MAX_TTL_MS === 1800000, 'pin max ttl 1800s');
   assert(capabilityReceiptLedger.CAPABILITY_RECEIPT_PIN_ZOMBIE_GRACE_MS === 24 * 60 * 60 * 1000, 'pin zombie grace 24h');
   assert(ledgerJsonl.LEDGER_GENESIS_HASH === '0'.repeat(64), 'ledger genesis hash');
+  assert(deletionLedgerModule.DELETION_LEDGER_FILE === 'deletion-ledger.jsonl', 'deletion ledger fixed filename');
+  assert(deletionLedgerModule.DELETION_LEDGER_RETENTION_MS >= 30 * 24 * 60 * 60 * 1000, 'deletion ledger 30d retention floor');
+  assert(typeof deletionLedgerModule.DeletionLedger === 'function', 'deletion ledger class exported');
+  checks.push({
+    name: 'pr3-deletion-ledger',
+    deletionLedgerFile: deletionLedgerModule.DELETION_LEDGER_FILE,
+    deletionRetentionMs: deletionLedgerModule.DELETION_LEDGER_RETENTION_MS,
+  });
   checks.push({
     name: 'pr3-durable-ledgers',
     batchLedgerTtlMs: sidecarBatchLedger.EXTRACTION_BATCH_LEDGER_TTL_MS,

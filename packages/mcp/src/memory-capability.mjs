@@ -24,57 +24,15 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import {
-  domainOfNamespace,
-  normalizeEntityKey,
-  semanticKindOf,
-  IdempotencyL2Store,
-  l2ScopeHash,
-  namespaceHashOf,
-  normalizeNamespace,
-  computeDeleteScopeHash,
-  computeDeleteRequestHash,
-  computeDeleteTargetDigest,
-  IdempotencyMarkerIndex,
-  OpIndex,
-  SupersessionIndex,
-} from '@mebular/core';
-import {
-  DEFAULT_DETAIL_QUOTA_LIMITS,
-  DETAIL_DELETE_REASONS,
-  DETAIL_KINDS,
-  DETAIL_RETENTION_CLASSES,
-  DETAIL_RETENTION_DAYS,
-  MAX_DETAIL_BATCH_ITEMS,
-  MAX_DETAIL_DOMAINS,
-  MAX_DETAIL_GET_BYTES,
-  MAX_DETAIL_LIST_LIMIT,
-  MAX_DETAIL_RECORD_IDS,
-  MAX_DETAIL_TEXT_BYTES,
-  detailContentHash,
-  detailTextBytes,
-  isDetailDeleteReason,
-  isDetailKind,
-  isDetailMime,
-  isDetailRetentionClass,
-  isDetailRole,
-  resolveDetailExpiresAt,
-} from '@mebular/core';
+import { domainOfNamespace, normalizeEntityKey, semanticKindOf, IdempotencyL2Store, l2ScopeHash, namespaceHashOf, normalizeNamespace, computeDeleteScopeHash, computeDeleteRequestHash, computeDeleteTargetDigest, IdempotencyMarkerIndex, OpIndex, SupersessionIndex } from '@mebular/core';
+import { DEFAULT_DETAIL_QUOTA_LIMITS, DETAIL_DELETE_REASONS, DETAIL_KINDS, DETAIL_RETENTION_CLASSES, DETAIL_RETENTION_DAYS, MAX_DETAIL_BATCH_ITEMS, MAX_DETAIL_DOMAINS, MAX_DETAIL_GET_BYTES, MAX_DETAIL_LIST_LIMIT, MAX_DETAIL_RECORD_IDS, MAX_DETAIL_TEXT_BYTES, detailContentHash, detailTextBytes, isDetailDeleteReason, isDetailKind, isDetailMime, isDetailRetentionClass, isDetailRole, resolveDetailExpiresAt } from '@mebular/core';
 import { ensureCapabilityToken, removeCapabilityToken, verifyCapabilityToken } from './memory-runtime-token.mjs';
 import { APP_VERSION } from './version.mjs';
 import { openCapabilityBarrier } from './reconcile-barrier.mjs';
 import { createFactRuntime } from './fact-runtime.mjs';
 import { createCapabilityReceiptRuntime } from './capability-ledgers.mjs';
 import { applyL1OnlyDisclosure as applyL1OnlyDisclosureWithMode, idempotencyL2ErrorCodeOf, resolveIdempotencyL1OnlyReason } from './idempotency-l1-reason.mjs';
-import {
-  B1_MAX_CANDIDATES_PER_BATCH, ProvenanceAttestationKeyring, ProvenanceAuthorityError, ProvenanceReplayCache,
-  appendRequestWarnings, buildLegacyRecordProvenance as buildProvenance, buildWriteProvenance,
-  isB1CapabilityGateRequired, prepareProvenanceKeyringForGate, replayReceiptWarnings,
-  detectB1PrivilegedFields, parseProvenanceInput as parseLegacyProvenanceInput,
-  prepareAttestedRouteRequest, rejectUnsupportedAttestationHeaders,
-  stripAttestationTimeFieldsForIdempotency, validateAndFinalizeAttestedDetailProvenance,
-  validateAttestedWriteProvenance,
-} from './provenance-authority.mjs';
+import { B1_MAX_CANDIDATES_PER_BATCH, ProvenanceAttestationKeyring, ProvenanceAuthorityError, ProvenanceReplayCache, appendRequestWarnings, buildLegacyRecordProvenance as buildProvenance, buildWriteProvenance, isB1CapabilityGateRequired, prepareProvenanceKeyringForGate, replayReceiptWarnings, detectB1PrivilegedFields, parseProvenanceInput as parseLegacyProvenanceInput, prepareAttestedRouteRequest, rejectUnsupportedAttestationHeaders, stripAttestationTimeFieldsForIdempotency, validateAndFinalizeAttestedDetailProvenance, validateAttestedWriteProvenance } from './provenance-authority.mjs';
 
 export { domainOfNamespace };
 
@@ -1973,7 +1931,7 @@ export function createMemoryCapabilityHandler({
   const provenanceKeyring = resolvedDataDir
     ? new ProvenanceAttestationKeyring({ dataDir: resolvedDataDir, now: () => now() })
     : null;
-  const receiptRuntime = createCapabilityReceiptRuntime({ dataDir: resolvedDataDir, now: () => now(), makeError: (status, code, message, details, retryable = false) => new CapabilityError(status, code, message, details, retryable) });
+  const receiptRuntime = createCapabilityReceiptRuntime({ dataDir: resolvedDataDir, now: () => now(), makeError: (status, code, message, details, retryable = false) => new CapabilityError(status, code, message, details, retryable), getApp: () => getApp?.() ?? null, getService: () => getService?.() ?? null });
   let provenanceGateBlocked = b1GateRequired, provenanceFailureReason = null, prepareChain = Promise.resolve();
   const provenanceReplayCache = new ProvenanceReplayCache({ now: () => now() });
   let idempotencyTimer = null;
@@ -2139,6 +2097,7 @@ export function createMemoryCapabilityHandler({
     ensurePurgeListener();
     if (!isMemoryRuntimeEnabled(getConfig())) return { enabled: false, tokenId: null };
     await receiptRuntime.init();
+    await receiptRuntime.rebuildDeletionLedgerFromGraph().catch(() => undefined); await receiptRuntime.recoverDeletions().catch(() => undefined);
     if (b1GateRequired) provenanceGateBlocked = true;
     const provenancePrep = await prepareProvenanceKeyringForGate(provenanceKeyring, b1GateRequired);
     if (!provenancePrep.ok) {
@@ -5538,6 +5497,8 @@ export function createMemoryCapabilityHandler({
       deleteData.result.forbiddenIds = [...classified.forbidden];
       deleteData.result.internalIds = [...classified.internal];
       if (detailsDeleted.length > 0) deleteData.result.detailsDeleted = [...detailsDeleted];
+      const deletionPlan = receiptRuntime.buildDeletionPlan({ payload, actor, nodes: classified.nodes, recordIds: newlyDeletedIds, detailIds: detailsDeleted, domain: primaryNamespace, requestId: keyValue });
+      const deletionIntent = deletionPlan ? await receiptRuntime.beginDeletionIntent(deletionPlan) : null;
       let commitResult;
       try {
         commitResult = await storage.commitInternalObject({
@@ -5559,6 +5520,7 @@ export function createMemoryCapabilityHandler({
       if (commitResult.status === 'not_found') {
         throw new CapabilityError(409, 'idempotency_state_unknown', 'delete 幂等状态未知', undefined, false);
       }
+      if (deletionIntent) await receiptRuntime.completeDeletionIntent({ operationId: deletionIntent.operationId, plan: deletionPlan, deletedAt: at, deletedBy, reason: 'record_deleted' });
       const opResult = commitResult.result && typeof commitResult.result === 'object'
         ? commitResult.result : null;
       const finalDeleted = Array.isArray(opResult?.deletedIds) ? opResult.deletedIds : deletedIds;
@@ -7012,6 +6974,9 @@ export function createMemoryCapabilityHandler({
         throw new CapabilityError(422, 'validation_failed', 'reason 非法', { field: 'reason', reason });
       }
       const currentService = service();
+      const detailDeletionDomain = typeof payload.domain === 'string' && payload.domain.length > 0 ? payload.domain : (actor.type === 'agent' ? `agent:${actor.agentId}` : 'default');
+      const detailDeletionPlan = receiptRuntime.getDeletionLedger?.() ? receiptRuntime.buildDeletionPlan({ payload, actor, nodes: new Map(), detailIds: ids, domain: detailDeletionDomain, requestId: ctx?.idempotency?.key ?? payload.requestId ?? null }) : null;
+      const detailDeletionIntent = detailDeletionPlan ? await receiptRuntime.beginDeletionIntent(detailDeletionPlan) : null;
       let result;
       try {
         result = await currentService.deleteDetails(ids, {
@@ -7024,10 +6989,13 @@ export function createMemoryCapabilityHandler({
             v: 2, scopeHash: ctx.idempotency.scopeHash, requestHash: ctx.idempotency.requestHash,
             kind: 'detail', at: now(),
           } } : {}),
+          ...(detailDeletionIntent ? { skipDeletionLedger: true } : {}),
         });
       } catch (error) {
+        if (detailDeletionIntent) await receiptRuntime.abortDeletionIntent(detailDeletionIntent.operationId, 'detail_delete_failed');
         throw detailCoreError(error);
       }
+      if (detailDeletionIntent) await receiptRuntime.completeDetailDeletion({ plan: detailDeletionPlan, intent: detailDeletionIntent, deletedIds: result.deleted, payload, actor, domain: detailDeletionDomain, requestId: ctx?.idempotency?.key ?? payload.requestId ?? null, deletedBy: actor.type === 'agent' ? actor.agentId : actor.type, deletedAt: now() });
       return {
         data: {
           deleted: result.deleted,
@@ -7208,6 +7176,7 @@ export function createMemoryCapabilityHandler({
         throw new CapabilityError(401, 'capability_token_invalid', '缺少或无效的 capability token');
       }
 
+      if (receiptRuntime.getDeletionLedger?.()) await receiptRuntime.recoverDeletions().catch(() => undefined);
       // 5) body 上限（contract §9.1）。
       if (body && body.length > MAX_BODY_BYTES) {
         throw new CapabilityError(413, 'payload_too_large', `请求体超过 ${MAX_BODY_BYTES} 字节`);
@@ -7894,7 +7863,7 @@ export function createMemoryCapabilityHandler({
     tokenId: () => tokenRecord?.tokenId ?? null,
     provenanceReady: () => !provenanceGateBlocked && provenanceKeyring?.isReady() === true,
     provenanceError: () => provenanceFailureReason,
-    getReceiptLedger: () => receiptRuntime.getLedger(), receiptLedgerStatus: () => receiptRuntime.status(), compactReceiptLedger: (options = {}) => receiptRuntime.compact(options),
+    getReceiptLedger: () => receiptRuntime.getLedger(), receiptLedgerStatus: () => receiptRuntime.status(), compactReceiptLedger: (options = {}) => receiptRuntime.compact(options), getDeletionLedger: () => receiptRuntime.getDeletionLedger(), deletionLedgerStatus: () => receiptRuntime.deletionLedgerStatus(), compactDeletionLedger: (options = {}) => receiptRuntime.compactDeletionLedger(options),
     rotateProvenanceSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined), rotateProvenanceAttestationSecret: () => (b1GateRequired ? provenanceKeyring?.rotate() : undefined),
     runIdempotencyMaintenance,
     idempotencyIdle: () => idempotencyMaintenanceRun ?? Promise.resolve(null),

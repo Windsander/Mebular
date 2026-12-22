@@ -140,9 +140,20 @@ const LEGACY_FREEFORM_NOTE_RECORD = Symbol('mebularLegacyFreeformNoteRecord');
  */
 export type GraphFusionMode = 'off' | 'rrf' | 'post-fusion';
 
+export interface MemoryDeletionLedgerLike {
+  available?: boolean;
+  initialized?: boolean;
+  init?: () => Promise<unknown>;
+  appendIntent: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  appendCommitted: (input: Record<string, unknown>) => Promise<unknown>;
+  appendAborted?: (input: Record<string, unknown>) => Promise<unknown>;
+}
+
 export interface MemoryServiceOptions {
   /** 用户实体名（preference/profile 的主体锚点，缺省 'user'） */
   userId?: string;
+  /** 可选 DeletionLedger（共享实例由 capability/serve 构造点注入）。 */
+  deletionLedger?: MemoryDeletionLedgerLike | null;
   /** 向量索引（可插拔；缺省回落到门面 semantic 索引） */
   vectorIndex?: VectorIndex;
   /** 同步等待超时（ms，缺省 30s） */
@@ -739,9 +750,15 @@ export class MemoryService {
   private readonly syncTimeoutMs: number;
   private readonly graphFusion: GraphFusionMode;
   private readonly conflictProvider: ConflictProvider | null;
+  private deletionLedger: MemoryDeletionLedgerLike | null;
+
+  setDeletionLedger(ledger: MemoryDeletionLedgerLike | null): void {
+    this.deletionLedger = ledger;
+  }
 
   constructor(mebular: Mebular, options: MemoryServiceOptions = {}) {
     this.mebular = mebular;
+    this.deletionLedger = options.deletionLedger ?? null;
     this.memory = new MemoryStore(
       mebular.graph,
       options.vectorIndex ?? mebular.semanticVectorIndex ?? undefined,
@@ -2635,11 +2652,124 @@ export class MemoryService {
    * 与写生命周期共享 namespace 写锁：锁内重新读取目标再判定，删除优先于并发
    * supersede/retire/update；已删除项幂等返回，但只有 `newlyDeleted` 参与详情级联。
    */
-  async delete(ids: string[], options: { permit: WritePermit }): Promise<DeleteResult> {
-    return this.withPermit(options?.permit, (permit) => this.deleteAuthorized(ids, permit));
+  private coreDeletionOrigin(node: Node): {
+    clientItemId?: string;
+    contentHash?: string;
+    batchIds: string[];
+    sourceChunkIds: string[];
+    threadId?: string;
+  } {
+    const metadata = isRecord(node.metadata) ? node.metadata : {};
+    const provenance = isRecord(metadata.provenance) ? metadata.provenance : {};
+    const identity = isRecord(metadata.idempotency) ? metadata.idempotency : {};
+    const clientItemId = typeof metadata.clientItemId === 'string'
+      ? metadata.clientItemId
+      : (typeof identity.clientItemId === 'string' ? identity.clientItemId : undefined);
+    const contentHash = typeof metadata.contentHash === 'string' ? metadata.contentHash : undefined;
+    const batchIds: string[] = [];
+    if (isRecord(provenance.extraction) && typeof provenance.extraction.batchId === 'string') {
+      batchIds.push(provenance.extraction.batchId);
+    }
+    const sourceChunkIds: string[] = [];
+    if (Array.isArray(provenance.evidence)) {
+      for (const entry of provenance.evidence) {
+        if (isRecord(entry) && typeof entry.sourceChunkId === 'string') sourceChunkIds.push(entry.sourceChunkId);
+      }
+    }
+    const threadId = isRecord(node.content) && typeof node.content.threadId === 'string'
+      ? node.content.threadId
+      : undefined;
+    return {
+      ...(clientItemId ? { clientItemId } : {}),
+      ...(contentHash ? { contentHash } : {}),
+      batchIds: [...new Set(batchIds)],
+      sourceChunkIds: [...new Set(sourceChunkIds)].slice(0, 128),
+      ...(threadId ? { threadId } : {}),
+    };
   }
 
-  private async deleteAuthorized(ids: string[], permit: WritePermit): Promise<DeleteResult> {
+  private async appendCoreDeletionIntent(
+    targets: Array<{ targetType: 'record' | 'detail'; node: Node }>,
+    options: { domain: string; scope?: string; reason: string; deletedBy: string; skip?: boolean },
+  ): Promise<{
+    ledger: MemoryDeletionLedgerLike;
+    operationId: string;
+    targets: Array<{ targetType: 'record' | 'detail'; node: Node }>;
+    domain: string;
+    deletedBy: string;
+    reason: string;
+  } | null> {
+    const ledger = this.deletionLedger;
+    if (!ledger || options.skip === true || targets.length === 0) return null;
+    if (ledger.initialized === false && typeof ledger.init === 'function') await ledger.init();
+    if (ledger.available === false) {
+      throw new MebularError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+    }
+    const origins = targets.map((target) => this.coreDeletionOrigin(target.node));
+    const batchIds = [...new Set(origins.flatMap((origin) => origin.batchIds))];
+    const sourceChunkIds = [...new Set(origins.flatMap((origin) => origin.sourceChunkIds))].slice(0, 128);
+    const clientItemId = origins.find((origin) => origin.clientItemId)?.clientItemId;
+    const contentHash = origins.find((origin) => origin.contentHash)?.contentHash;
+    const threadId = origins.find((origin) => origin.threadId)?.threadId;
+    const intent: Record<string, unknown> = {
+      scope: options.scope ?? (targets[0]?.targetType === 'detail' ? 'detail' : 'record'),
+      domain: options.domain,
+      ...(threadId ? { threadId } : {}),
+      targets: targets.map((target) => ({ targetType: target.targetType, targetId: target.node.id })),
+      ...(clientItemId ? { clientItemId } : {}),
+      ...(contentHash ? { contentHash } : {}),
+      ...(batchIds.length > 0 ? { batchIds } : {}),
+      ...(sourceChunkIds.length > 0 ? { sourceChunkIds } : {}),
+      origin: { source: 'local', actorId: options.deletedBy },
+      requestedAt: Date.now(),
+      deletedBy: options.deletedBy,
+      reason: options.reason,
+    };
+    const record = await ledger.appendIntent(intent);
+    const operationId = typeof record?.operationId === 'string' ? record.operationId : '';
+    if (!operationId) throw new MebularError('deletion intent missing operationId', 'deletion_ledger_invalid_intent');
+    return { ledger, operationId, targets, domain: options.domain, deletedBy: options.deletedBy, reason: options.reason };
+  }
+
+  private async appendCoreDeletionCommitted(
+    handle: {
+      ledger: MemoryDeletionLedgerLike;
+      operationId: string;
+      targets: Array<{ targetType: 'record' | 'detail'; node: Node }>;
+      domain: string;
+      deletedBy: string;
+      reason: string;
+    } | null,
+    deletedAt: number,
+  ): Promise<void> {
+    if (!handle) return;
+    const tombstones = handle.targets.map((target) => {
+      const origin = this.coreDeletionOrigin(target.node);
+      return {
+        targetType: target.targetType,
+        targetId: target.node.id,
+        ...(target.targetType === 'detail' ? { detailId: target.node.id } : { recordId: target.node.id }),
+        scope: target.targetType === 'detail' ? 'detail' : 'record',
+        domain: domainOfNamespace(target.node.namespace) || handle.domain,
+        ...(origin.threadId ? { threadId: origin.threadId } : {}),
+        ...(origin.clientItemId ? { clientItemId: origin.clientItemId } : {}),
+        ...(origin.contentHash ? { contentHash: origin.contentHash } : {}),
+        ...(origin.batchIds.length > 0 ? { batchIds: origin.batchIds } : {}),
+        ...(origin.sourceChunkIds.length > 0 ? { sourceChunkIds: origin.sourceChunkIds } : {}),
+        origin: { source: 'local', actorId: handle.deletedBy },
+        deletedAt,
+        deletedBy: handle.deletedBy,
+        reason: handle.reason,
+      };
+    });
+    await handle.ledger.appendCommitted({ operationId: handle.operationId, tombstones });
+  }
+
+  async delete(ids: string[], options: { permit: WritePermit; skipDeletionLedger?: boolean }): Promise<DeleteResult> {
+    return this.withPermit(options?.permit, (permit) => this.deleteAuthorized(ids, permit, options?.skipDeletionLedger === true));
+  }
+
+  private async deleteAuthorized(ids: string[], permit: WritePermit, skipDeletionLedger = false): Promise<DeleteResult> {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) return { deleted: [], notFound: [] };
 
@@ -2657,7 +2787,9 @@ export class MemoryService {
       const notFound: string[] = [];
       const internal: string[] = [];
       const newlyDeleted: string[] = [];
+      const newlyDeletedNodes: Node[] = [];
       const detailsDeleted: string[] = [];
+      const tombstonedDetailNodes: Node[] = [];
       for (const id of uniqueIds) {
         const node = await this.mebular.graph.getNode(id);
         if (!node) { notFound.push(id); continue; }
@@ -2670,6 +2802,7 @@ export class MemoryService {
         if (!ok) { notFound.push(id); continue; }
         deleted.push(id);
         newlyDeleted.push(id);
+        newlyDeletedNodes.push(node);
       }
       if (newlyDeleted.length > 0) {
         const newlyDeletedSet = new Set(newlyDeleted);
@@ -2713,13 +2846,39 @@ export class MemoryService {
             deletedReason: 'record_deleted',
           };
           await batch.updateNode(detail.id, { metadata });
-          if (await batch.deleteNode(detail.id)) detailsDeleted.push(detail.id);
+          if (await batch.deleteNode(detail.id)) {
+            detailsDeleted.push(detail.id);
+            tombstonedDetailNodes.push(currentDetail);
+          }
         }
       }
+      const deletionHandle = await this.appendCoreDeletionIntent([
+        ...newlyDeletedNodes.map((node) => ({ targetType: 'record' as const, node })),
+        ...tombstonedDetailNodes.map((node) => ({ targetType: 'detail' as const, node })),
+      ], {
+        domain: domainOfNamespace(newlyDeletedNodes[0]?.namespace ?? tombstonedDetailNodes[0]?.namespace ?? 'default') || 'default',
+        scope: 'record',
+        reason: 'record_deleted',
+        deletedBy: 'system',
+        skip: skipDeletionLedger,
+      });
       if (!batch.isEmpty) {
         batch.precheckLimits();
-        await batch.commit(permit, 'memory_delete_records');
+        try {
+          await batch.commit(permit, 'memory_delete_records');
+        } catch (error) {
+          if (deletionHandle) {
+            if (typeof deletionHandle.ledger.appendAborted === 'function') {
+              await deletionHandle.ledger.appendAborted({
+                operationId: deletionHandle.operationId,
+                reason: 'graph_commit_failed',
+              }).catch(() => undefined);
+            }
+          }
+          throw error;
+        }
       }
+      if (deletionHandle) await this.appendCoreDeletionCommitted(deletionHandle, Date.now());
       return { deleted, notFound, internal, newlyDeleted, detailsDeleted };
     });
 
@@ -3112,11 +3271,11 @@ export class MemoryService {
    * capability `/detail op=delete`：写墓碑，不删除 MemoryRecord。
    * agent 只能删除自己域内、自己写入的详情；user/system 可治理全部。
    */
-  async deleteDetails(ids: string[], options: DetailDeleteOptions & { permit: WritePermit }): Promise<DetailDeleteResult> {
-    return this.withPermit(options?.permit, (permit) => this.deleteDetailsAuthorized(ids, options, permit));
+  async deleteDetails(ids: string[], options: DetailDeleteOptions & { permit: WritePermit; skipDeletionLedger?: boolean }): Promise<DetailDeleteResult> {
+    return this.withPermit(options?.permit, (permit) => this.deleteDetailsAuthorized(ids, options as DetailDeleteOptions & { skipDeletionLedger?: boolean }, permit));
   }
 
-  private async deleteDetailsAuthorized(ids: string[], options: DetailDeleteOptions, permit: WritePermit): Promise<DetailDeleteResult> {
+  private async deleteDetailsAuthorized(ids: string[], options: DetailDeleteOptions & { skipDeletionLedger?: boolean }, permit: WritePermit): Promise<DetailDeleteResult> {
     if (!Array.isArray(ids) || ids.length === 0) {
       throw new ValidationError('ids 必须是非空数组', { field: 'ids' });
     }
@@ -3190,10 +3349,32 @@ export class MemoryService {
       }
       (ok ? deleted : notFound).push(node.id);
     }
+    const deletedNodes = candidates.filter((node) => deleted.includes(node.id));
+    const deletionHandle = await this.appendCoreDeletionIntent(
+      deletedNodes.map((node) => ({ targetType: 'detail' as const, node })),
+      {
+        domain: domainOfNamespace(deletedNodes[0]?.namespace ?? 'default') || 'default',
+        scope: 'detail',
+        reason,
+        deletedBy: actorType === 'agent' ? (options.agentId ?? 'agent') : actorType,
+        skip: options.skipDeletionLedger === true,
+      },
+    );
     if (!batch.isEmpty) {
       batch.precheckLimits();
-      await batch.commit(permit, 'memory_delete_details');
+      try {
+        await batch.commit(permit, 'memory_delete_details');
+      } catch (error) {
+        if (deletionHandle && typeof deletionHandle.ledger.appendAborted === 'function') {
+          await deletionHandle.ledger.appendAborted({
+            operationId: deletionHandle.operationId,
+            reason: 'graph_commit_failed',
+          }).catch(() => undefined);
+        }
+        throw error;
+      }
     }
+    if (deletionHandle) await this.appendCoreDeletionCommitted(deletionHandle, Date.now());
     return {
       deleted,
       notFound,
@@ -4654,10 +4835,31 @@ export class MemoryService {
         detailsDeleted.push(detail.id);
       }
     }
+    const deletedDetailNodes = (await this.detailNodes()).filter((node) => detailsDeleted.includes(node.id));
+    const deletionHandle = await this.appendCoreDeletionIntent(
+      deletedDetailNodes.map((node) => ({ targetType: 'detail' as const, node })),
+      {
+        domain: domainOfNamespace(deletedDetailNodes[0]?.namespace ?? 'default') || 'default',
+        scope: 'detail',
+        reason: 'record_deleted',
+        deletedBy: 'system',
+      },
+    );
     if (!batch.isEmpty) {
       batch.precheckLimits();
-      await batch.commit(permit, 'memory_cascade_detail_tombstones');
+      try {
+        await batch.commit(permit, 'memory_cascade_detail_tombstones');
+      } catch (error) {
+        if (deletionHandle && typeof deletionHandle.ledger.appendAborted === 'function') {
+          await deletionHandle.ledger.appendAborted({
+            operationId: deletionHandle.operationId,
+            reason: 'graph_commit_failed',
+          }).catch(() => undefined);
+        }
+        throw error;
+      }
     }
+    if (deletionHandle) await this.appendCoreDeletionCommitted(deletionHandle, Date.now());
     return detailsDeleted;
   }
 

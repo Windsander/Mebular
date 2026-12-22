@@ -148,6 +148,11 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.ingestTimeoutMs === 20000
       && check.queueMax === 8
     ))).toBe(true);
+    expect(manifest.checks.some((check) => (
+      check.name === 'pr3-deletion-ledger'
+      && check.deletionLedgerFile === 'deletion-ledger.jsonl'
+      && check.deletionRetentionMs >= 30 * 24 * 60 * 60 * 1000
+    ))).toBe(true);
 
     expect(manifest.negativeControl).toMatchObject({
       expectedExit: 'nonzero',

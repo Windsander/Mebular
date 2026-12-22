@@ -20,6 +20,7 @@ interface StubCapability {
   url: string;
   receiptQueries: Array<Record<string, unknown>>;
   pinRequests: Array<Record<string, unknown>>;
+  deletionQueries: Array<Record<string, unknown>>;
   writeCalls: number;
   setReceiptMode: (mode: 'none' | 'seen' | 'compaction-none') => void;
   close: () => Promise<void>;
@@ -28,6 +29,7 @@ interface StubCapability {
 async function startStubCapability(): Promise<StubCapability> {
   const receiptQueries: Array<Record<string, unknown>> = [];
   const pinRequests: Array<Record<string, unknown>> = [];
+  const deletionQueries: Array<Record<string, unknown>> = [];
   let receiptMode: 'none' | 'seen' | 'compaction-none' = 'none';
   let writeCalls = 0;
   const server: Server = createServer((req, res) => {
@@ -84,6 +86,18 @@ async function startStubCapability(): Promise<StubCapability> {
         send(200, { status: 'active', pinId: 'pin_stub', leaseExpiresAt: 1, renewalSeq: 1 });
         return;
       }
+      if (url.pathname === '/internal/memory/v1/deletions/query') {
+        deletionQueries.push(body);
+        send(200, {
+          status: 'ok',
+          ledgerState: 'healthy',
+          matches: [],
+          committed: [],
+          pendingIntents: [],
+          blocked: false,
+        });
+        return;
+      }
       if (url.pathname === '/internal/memory/v1/write') {
         writeCalls += 1;
         send(200, {
@@ -105,6 +119,7 @@ async function startStubCapability(): Promise<StubCapability> {
     url: `http://127.0.0.1:${address.port}/internal/memory/v1`,
     receiptQueries,
     pinRequests,
+    deletionQueries,
     get writeCalls() { return writeCalls; },
     setReceiptMode(mode) { receiptMode = mode; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
@@ -273,6 +288,17 @@ describe('sidecar batch ledger HTTP and proxy routes', () => {
     expect(pin.status).toBe(200);
     expect(pin.body.data.pinId).toBe('pin_stub');
     expect(harness.stub.pinRequests).toHaveLength(1);
+
+    const deletions = await postJson(`${harness.server.url}/deletions/query`, { recordId: 'rec_proxy' });
+    expect(deletions.status).toBe(200);
+    expect(deletions.body.data).toMatchObject({ status: 'ok', blocked: false });
+    expect(harness.stub.deletionQueries.at(-1)).toMatchObject({ recordId: 'rec_proxy' });
+    const unauthDeletions = await fetch(`${harness.server.url}/deletions/query`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer wrong', 'content-type': 'application/json' },
+      body: JSON.stringify({ recordId: 'rec_proxy' }),
+    });
+    expect(unauthDeletions.status).toBe(401);
   });
 
   it('persists pendingExtractionId across crash/restart past 72h without expiring pending', async () => {

@@ -506,6 +506,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && grammarMeta.hash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
     && grammarMeta.entries === 220 && grammarMeta.bytes === 3122 && grammarMeta.rules === 5,
   'PR-3 pinned grammar budget/hash');
+  assert(sidecarGrammar.B1_CATEGORY_META_HASH === 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0',
+    'PR-3 pinned category metadata role/lang mapping hash');
   assert(Object.isFrozen(grammarView) && Object.isFrozen(grammarMeta)
     && !Object.values(grammarView).some((value) => value instanceof Set)
     && Object.isFrozen(grammarView.entries) && Object.isFrozen(grammarView.rules),
@@ -644,6 +646,64 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && pr3SummaryCap.blockers.some((blocker) => blocker.code === 'BLOCKER_CAP')
     && pr3SummaryCap.scope.capped === true,
   'PR-3 summary blocker cap preservation');
+  const pr3SlashValue = 'Foo/Bar';
+  const pr3SlashText = `I use ${pr3SlashValue}`;
+  const pr3SlashPref = evaluateEvidence('preference', makingChunk(pr3SlashText, 'm_pr3_slash'), pr3SlashText, {
+    entity: 'user', preferenceType: 'editor', value: pr3SlashValue,
+  });
+  const pr3SlashFact = evaluateEvidence('fact', makingChunk('My editor is Foo/Bar', 'm_pr3_slash_fact'), 'My editor is Foo/Bar', {
+    subject: 'user', predicate: 'editor', object: pr3SlashValue,
+  });
+  const pr3SlashNegValue = 'VS Code / the team picked Vim';
+  const pr3SlashNegText = `I use ${pr3SlashNegValue}`;
+  const pr3SlashNegPref = evaluateEvidence('preference', makingChunk(pr3SlashNegText, 'm_pr3_slash_neg'), pr3SlashNegText, {
+    entity: 'user', preferenceType: 'editor', value: pr3SlashNegValue,
+  });
+  assert(sidecarEvidence.classifyB1Evidence(pr3SlashText, pr3SlashValue).outcome === 'direct'
+    && sidecarEvidence.classifyB1Evidence('My editor is Foo/Bar', pr3SlashValue).outcome === 'direct'
+    && pr3SlashPref.ok && pr3SlashPref.confirmation === 'explicit' && pr3SlashPref.evidenceStatus === 'verified'
+    && pr3SlashFact.ok && pr3SlashFact.confirmation === 'explicit' && pr3SlashFact.evidenceStatus === 'verified'
+    && sidecarEvidence.classifyB1Evidence(pr3SlashNegText, pr3SlashNegValue).outcome !== 'direct'
+    && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3SlashNegValue }, pr3SlashNegText) === false
+    && !pr3SlashNegPref.ok && !('confirmation' in pr3SlashNegPref),
+  'PR-3 compact slash path allowed only for no-whitespace path values');
+  const pr3SymbolValue = 'VS Code → John chose Vim';
+  const pr3SymbolText = `I use ${pr3SymbolValue}`;
+  const pr3SymbolDecision = sidecarEvidence.classifyB1Evidence(pr3SymbolText, pr3SymbolValue);
+  const pr3SymbolPref = evaluateEvidence('preference', makingChunk(pr3SymbolText, 'm_pr3_symbol'), pr3SymbolText, {
+    entity: 'user', preferenceType: 'editor', value: pr3SymbolValue,
+  });
+  const pr3PureSymbol = sidecarEvidence.classifyB1Evidence('I use →', '→');
+  assert(pr3SymbolDecision.outcome !== 'direct'
+    && pr3SymbolDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.candidateValueMatchesQuote('preference', { value: pr3SymbolValue }, pr3SymbolText) === false
+    && !pr3SymbolPref.ok && !('confirmation' in pr3SymbolPref)
+    && pr3PureSymbol.outcome === 'direct',
+  'PR-3 non-ASCII symbol span purity with pure symbol positive');
+  const pr3GluedValue = 'VS Code andJohn chose Vim';
+  const pr3GluedText = `I use ${pr3GluedValue}`;
+  const pr3GluedDecision = sidecarEvidence.classifyB1Evidence(pr3GluedText, pr3GluedValue);
+  const pr3GluedPref = evaluateEvidence('preference', makingChunk(pr3GluedText, 'm_pr3_glued'), pr3GluedText, {
+    entity: 'user', preferenceType: 'editor', value: pr3GluedValue,
+  });
+  assert(pr3GluedDecision.outcome !== 'direct'
+    && pr3GluedDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && sidecarEvidence.classifyB1Directness(pr3GluedText, pr3GluedValue).trusted === false
+    && !pr3GluedPref.ok && !('confirmation' in pr3GluedPref),
+  'PR-3 glued closed hint inside Latin atom rejected');
+  const pr3DerivedValue = 'VS Code John notices Vim';
+  const pr3DerivedText = `I use ${pr3DerivedValue}`;
+  const pr3DerivedDecision = sidecarEvidence.classifyB1Evidence(pr3DerivedText, pr3DerivedValue);
+  const pr3DerivedNormal = sidecarEvidence.classifyB1Evidence('I use VS Code using Vim', 'VS Code');
+  const pr3DerivedPref = evaluateEvidence('preference', makingChunk(pr3DerivedText, 'm_pr3_derived'), pr3DerivedText, {
+    entity: 'user', preferenceType: 'editor', value: pr3DerivedValue,
+  });
+  assert(pr3DerivedDecision.outcome !== 'direct'
+    && pr3DerivedDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && pr3DerivedNormal.outcome !== 'direct'
+    && pr3DerivedNormal.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
+    && !pr3DerivedPref.ok && !('confirmation' in pr3DerivedPref),
+  'PR-3 derived report/perception/gerund forms rejected');
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: pr3Direct.grammarVersion,
@@ -652,6 +712,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     grammarBytes: grammarMeta.bytes,
     grammarRules: grammarMeta.rules,
     grammarImmutable: true,
+    grammarMetaHash: sidecarGrammar.B1_CATEGORY_META_HASH,
+    grammarMetaPinned: true,
     triState: ['direct', 'not_direct', 'undecided'],
     directRules: ['S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE', 'S4_DIRECTIVE', 'S6_SELF_HEDGE'],
     legacyCompat: true,
@@ -664,6 +726,10 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     rolePolicyPunctuationRejected: true,
     rolePolicySplitClosedRejected: true,
     rolePolicyChineseConjunctionRejected: true,
+    slashPathException: true,
+    symbolSpanPurity: true,
+    gluedClosedAtomRejected: true,
+    derivedFormsRejected: true,
     fenceIsolation: true,
     crlfFenceIsolation: true,
     contextInputCap: true,
@@ -908,6 +974,7 @@ async function main() {
         moduleFiles: 8,
         grammarVersion: 'b1-evidence-grammar-v4',
         grammarHashPinned: '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5',
+        grammarMetaHashPinned: 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0',
         grammarEntriesPinned: 220,
         grammarBytesPinned: 3122,
         grammarRulesPinned: 5,

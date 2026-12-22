@@ -39,6 +39,7 @@ export interface B1GrammarRule {
 
 const B1_EVIDENCE_GRAMMAR_VERSION = 'b1-evidence-grammar-v4' as const;
 const B1_EVIDENCE_GRAMMAR_HASH = '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5';
+const B1_CATEGORY_META_HASH = 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0';
 
 const raw = {
   enFirstPerson: ['i', 'we', 'me', 'us', 'my', 'our'],
@@ -166,6 +167,10 @@ const B1_EVIDENCE_GRAMMAR_V1 = (() => {
   if (categoryKeys.length !== rawKeys.length || rawKeys.some((key) => !Object.prototype.hasOwnProperty.call(categoryMeta, key))) {
     throw new Error('B1_EVIDENCE_GRAMMAR_V1 category metadata mismatch');
   }
+  const metaHash = createHash('sha256').update(canonicalGrammarJson(categoryMeta), 'utf8').digest('hex');
+  if (metaHash !== B1_CATEGORY_META_HASH) {
+    throw new Error('B1_EVIDENCE_GRAMMAR_V1 category metadata hash mismatch');
+  }
   for (const meta of Object.values(categoryMeta)) Object.freeze(meta);
   const frozenRules: B1GrammarRule[] = rules.map((rule) => Object.freeze({
     ...rule,
@@ -209,7 +214,7 @@ const B1_GRAMMAR_LOOKUP = (() => {
   });
 })();
 
-export { B1_EVIDENCE_GRAMMAR_VERSION, B1_EVIDENCE_GRAMMAR_HASH, B1_EVIDENCE_GRAMMAR_V1 };
+export { B1_EVIDENCE_GRAMMAR_VERSION, B1_EVIDENCE_GRAMMAR_HASH, B1_CATEGORY_META_HASH, B1_EVIDENCE_GRAMMAR_V1 };
 export type { B1GrammarCategory };
 
 export function b1GrammarList(category: B1GrammarCategory): readonly string[] {

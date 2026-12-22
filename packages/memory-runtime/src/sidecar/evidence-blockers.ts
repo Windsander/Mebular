@@ -15,6 +15,7 @@ import {
 import {
   b1ValueTextHasBlockedStructure,
   markB1ValueOverlay,
+  tokenHasB1GluedClosedStructure,
   tokenIsGerundClosedVerb,
   tokenIsInflectedClosedVerb,
   tokenizeB1Capped,
@@ -125,7 +126,7 @@ export function hasB1NegationCue(sentence: B1SentenceView): boolean {
   if (sentenceClausesHaveTokenCategory(sentence, 'zhNeg')) return true;
   return sentence.clauses.some((clause) => clause.tokens.some((token) =>
     !token.isValue && token.kind === 'word'
-    && (isB1GrammarToken('enNeg', token.norm) || token.norm.endsWith("n't"))));
+    && (b1TokenInCategory(token, 'enNeg') || token.norm.endsWith("n't"))));
 }
 export function hasB1HistoryCue(sentence: B1SentenceView): boolean {
   return b1ContainsPhrase(sentence.text, 'enHistory')
@@ -139,7 +140,8 @@ export function hasB1QuestionCue(sentence: B1SentenceView): boolean {
 export function hasB1ConditionalCue(sentence: B1SentenceView): boolean {
   if (b1ContainsPhrase(sentence.text, 'zhConditional')) return true;
   if (b1ContainsPhrase(sentence.text, 'enConditional')) return true;
-  return sentence.clauses.some((clause) => b1ClausePlainTokens(clause).some((token) => token.norm === 'if'));
+  return sentence.clauses.some((clause) => b1ClausePlainTokens(clause).some((token) =>
+    token.norm === 'if' || b1TokenInCategory(token, 'enConditional')));
 }
 export function hasB1ModalCue(sentence: B1SentenceView): boolean {
   if (b1ContainsPhrase(sentence.text, 'zhModal')) return true;
@@ -472,6 +474,17 @@ function collectSentenceStructuralState(
   pushBlockerHit(hits, sentenceHasB1SchemaHeadReference(sentence), 'CANDIDATE_HEAD_ATTRIBUTION', sentence.sentenceId, offset);
 }
 
+function clauseHasB1GluedStructure(clause: B1ClauseView): boolean {
+  return clause.tokens.some((token) =>
+    !token.isValue && token.kind === 'word' && tokenHasB1GluedClosedStructure(token));
+}
+function clauseHasB1TrailingGerund(clause: B1ClauseView): boolean {
+  const tokens = clause.tokens.filter((token) => token.kind !== 'punct');
+  const valueIndex = tokens.findIndex((token) => token.isValue);
+  if (valueIndex < 0) return false;
+  return tokens.some((token, index) =>
+    index > valueIndex && !token.isValue && token.kind === 'word' && tokenIsGerundClosedVerb(token.norm));
+}
 function collectCandidateClauseBlockers(
   clause: B1ClauseView,
   profile: B1EvidenceProfile,
@@ -483,6 +496,8 @@ function collectCandidateClauseBlockers(
   pushBlockerHit(hits, clause.valuePresent && clauseHasB1ThirdPartySubjectSignal(clause, profile), 'THIRD_PARTY_SUBJECT', clause.clauseId, clauseOffset(clause));
   pushBlockerHit(hits, clauseHasB1ZhThirdPartyAttribution(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
   pushBlockerHit(hits, clauseHasB1ThirdPartyContentAfterConjunction(clause), 'THIRD_PARTY_MATRIX_EMBEDDED', clause.clauseId, clauseOffset(clause));
+  pushBlockerHit(hits, clauseHasB1GluedStructure(clause) || clauseHasB1TrailingGerund(clause),
+    'VALUE_IN_BLOCKED_CLAUSE', clause.clauseId, clauseOffset(clause));
 }
 
 export function collectStructuralBlockerHits(

@@ -6,6 +6,7 @@ import {
   b1ValueTextHasBlockedStructure,
   foldB1ClosedToken,
   markB1ValueOverlay,
+  tokenMatchesB1GluedCategory,
   tokenizeB1Capped,
   type B1Token,
 } from './evidence-tokenizer.js';
@@ -253,7 +254,8 @@ export function b1ContainsPhrase(text: string, category: B1GrammarCategory): boo
 export function b1TokenInCategory(token: B1Token, category: B1GrammarCategory): boolean {
   if (isB1GrammarToken(category, token.norm)) return true;
   const folded = foldB1ClosedToken(token.norm);
-  return folded !== token.norm && isB1GrammarToken(category, folded);
+  if (folded !== token.norm && isB1GrammarToken(category, folded)) return true;
+  return token.kind === 'word' && tokenMatchesB1GluedCategory(token, category);
 }
 export function b1TextHasCategoryToken(text: string, category: B1GrammarCategory): boolean {
   const { tokens } = tokenizeB1Capped(text);

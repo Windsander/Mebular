@@ -89,6 +89,11 @@ const B1_VALUE_BLOCKED_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze(
 const B1_VALUE_BLOCKED_PHRASE_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze([
   'enHistory', 'enExternalPhrases', 'enDirectivePhrases',
 ] as const);
+const B1_GLUED_BLOCKED_CATEGORIES: readonly B1GrammarCategory[] = Object.freeze([
+  'enConj', 'enConditional', 'enReason', 'enReportVerbs', 'enPerception', 'enAssertVerbs',
+  'enNeg', 'enModal', 'enHedge', 'enHistory', 'enDirectiveMarkers', 'enDirectivePhrases',
+  'enDirectiveVerb', 'enDirectiveFrame', 'enAuxDo', 'enAdverbs', 'enPronOther', 'schemaEn',
+] as const);
 
 function nextNonPunctToken(tokens: readonly B1Token[], index: number, endBound: number): number {
   for (let cursor = index + 1; cursor < endBound; cursor += 1) {
@@ -101,7 +106,7 @@ export function foldB1ClosedToken(norm: string): string {
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
     .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/gu, '')
-    .replace(/[-'’]/gu, '')
+    .replace(/[-_'’]/gu, '')
     .toLowerCase();
 }
 function tokenStartsGrammarPhrase(
@@ -146,8 +151,14 @@ export function tokenIsGerundClosedVerb(norm: string): boolean {
   const base = folded.slice(0, -3);
   const stems = [base, `${base}e`];
   if (base.length > 2 && base.at(-1) === base.at(-2)) stems.push(base.slice(0, -1));
+  const categories: readonly B1GrammarCategory[] = [
+    'enAssertVerbs', 'enReportVerbs', 'enPerception', 'enDirectiveVerb',
+    'enDirectiveFrame', 'enHedge', 'enAuxDo',
+  ];
   for (const stem of stems) {
-    if (isB1GrammarToken('enAssertVerbs', stem)) return true;
+    for (const category of categories) {
+      if (isB1GrammarToken(category, stem)) return true;
+    }
   }
   return false;
 }
@@ -159,20 +170,78 @@ function tokenIsJoinableZeroWidth(token: B1Token): boolean {
   if (token.kind !== 'symbol') return false;
   return token.raw.length > 0 && token.raw.replace(/[\uFEFF\u200B\u2060]/gu, '').length === 0;
 }
-function tokenIsValueConnector(tokens: readonly B1Token[], index: number, endBound: number): boolean {
+function isB1PathAtomToken(token: B1Token | undefined): boolean {
+  return token !== undefined && (token.kind === 'word' || token.kind === 'cjk' || token.kind === 'other-letter');
+}
+function spanIsCompactSlashPath(tokens: readonly B1Token[], valueStart: number, endBound: number): boolean {
+  if (endBound - valueStart < 3) return false;
+  let sawSlash = false;
+  for (let index = valueStart; index < endBound; index += 1) {
+    const token = tokens[index]!;
+    if (index > valueStart && token.start !== tokens[index - 1]!.end) return false;
+    if (token.kind === 'punct') {
+      if (token.raw !== '/' || index === valueStart || index + 1 >= endBound) return false;
+      if (!isB1PathAtomToken(tokens[index - 1]) || !isB1PathAtomToken(tokens[index + 1])) return false;
+      sawSlash = true;
+      continue;
+    }
+    if (!isB1PathAtomToken(token)) return false;
+  }
+  return sawSlash;
+}
+function spanHasContentAtom(tokens: readonly B1Token[], valueStart: number, endBound: number): boolean {
+  for (let index = valueStart; index < endBound; index += 1) {
+    if (isB1PathAtomToken(tokens[index])) return true;
+  }
+  return false;
+}
+function spanIsSymbolNumericTag(tokens: readonly B1Token[], valueStart: number, endBound: number): boolean {
+  let sawSymbol = false;
+  let sawDigit = false;
+  let expectDigit = false;
+  for (let index = valueStart; index < endBound; index += 1) {
+    const token = tokens[index]!;
+    if (index > valueStart && token.start !== tokens[index - 1]!.end) return false;
+    if (token.kind === 'symbol' && !tokenIsFormatOnlySymbol(token) && !tokenIsJoinableZeroWidth(token)) {
+      if (expectDigit) return false;
+      sawSymbol = true;
+      continue;
+    }
+    if (token.kind === 'punct' && token.raw === '-') {
+      if (!sawSymbol || expectDigit) return false;
+      expectDigit = true;
+      continue;
+    }
+    if (token.kind === 'word' && /^[0-9]+$/u.test(token.norm)) {
+      if (!expectDigit) return false;
+      sawDigit = true;
+      expectDigit = false;
+      continue;
+    }
+    return false;
+  }
+  return sawSymbol && sawDigit && !expectDigit;
+}
+function tokenIsValueConnector(tokens: readonly B1Token[], index: number, endBound: number, valueStart = 0): boolean {
   const token = tokens[index]!;
   if (token.kind !== 'punct' || index === 0 || index + 1 >= endBound) return false;
-  if (token.raw !== '-' && token.raw !== "'" && token.raw !== '’' && token.raw !== '.') return false;
   const prev = tokens[index - 1]!;
   const next = tokens[index + 1]!;
   if (prev.end !== token.start || token.end !== next.start) return false;
   if (prev.kind === 'punct' || next.kind === 'punct') return false;
+  if (token.raw === '/') return spanIsCompactSlashPath(tokens, valueStart, endBound);
+  if (token.raw !== '-' && token.raw !== "'" && token.raw !== '’' && token.raw !== '.') return false;
   if (token.raw === '.') {
     return /[0-9]$/u.test(prev.raw) && /^[0-9]/u.test(next.raw);
   }
   return true;
 }
-function spanStartsFoldedClosedWord(tokens: readonly B1Token[], index: number, endBound: number): boolean {
+function spanStartsFoldedClosedWord(
+  tokens: readonly B1Token[],
+  index: number,
+  endBound: number,
+  valueStart: number,
+): boolean {
   const startKind = tokens[index]?.kind;
   if (startKind !== 'word' && startKind !== 'cjk' && startKind !== 'other-letter') return false;
   let combined = '';
@@ -191,24 +260,85 @@ function spanStartsFoldedClosedWord(tokens: readonly B1Token[], index: number, e
       }
       continue;
     }
-    if (token.kind === 'punct' && tokenIsValueConnector(tokens, cursor, endBound)) continue;
+    if (token.kind === 'punct' && tokenIsValueConnector(tokens, cursor, endBound, valueStart)) continue;
     if (!tokenIsFormatOnlySymbol(token) && !tokenIsJoinableZeroWidth(token)) break;
+  }
+  return false;
+}
+function categoryUsesB1GlueVerbInflection(category: B1GrammarCategory): boolean {
+  return category === 'enReportVerbs' || category === 'enPerception'
+    || category === 'enAssertVerbs' || category === 'enHedge'
+    || category === 'enAuxDo' || category === 'enDirectiveVerb' || category === 'enDirectiveFrame';
+}
+function b1GlueCandidates(token: B1Token): Array<{ text: string; weak: boolean }> {
+  if (token.kind !== 'word') return [];
+  const rawBase = token.raw
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/gu, '');
+  const chunks = rawBase.split(/[_\-'’.]+/u).filter(Boolean);
+  const pieces: string[] = [];
+  for (const chunk of chunks) {
+    for (const piece of chunk.split(/(?<=[\p{Ll}\p{Nd}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u)) {
+      if (piece) pieces.push(piece);
+    }
+  }
+  const candidates: Array<{ text: string; weak: boolean }> = [];
+  const splitOccurred = chunks.length > 1 || pieces.length > 1;
+  if (splitOccurred) {
+    for (const piece of pieces) candidates.push({ text: piece, weak: false });
+  }
+  for (const piece of pieces) {
+    const limit = Math.min(piece.length - 1, 16);
+    const hasUpper = piece !== piece.toLowerCase();
+    const suffixMin = hasUpper ? 2 : 3;
+    for (let len = suffixMin; len <= limit; len += 1) {
+      candidates.push({ text: piece.slice(piece.length - len), weak: false });
+    }
+    if (!splitOccurred && !hasUpper) {
+      for (let len = 3; len <= limit; len += 1) {
+        candidates.push({ text: piece.slice(0, len), weak: true });
+      }
+    }
+  }
+  return candidates;
+}
+export function tokenMatchesB1GluedCategory(token: B1Token, category: B1GrammarCategory): boolean {
+  if (b1GrammarIsClosedWord(foldB1ClosedToken(token.norm))) return false;
+  const weakCategories: readonly B1GrammarCategory[] = ['enAuxDo', 'enAdverbs', 'schemaEn'];
+  for (const candidate of b1GlueCandidates(token)) {
+    const folded = foldB1ClosedToken(candidate.text);
+    if (candidate.weak && (weakCategories.includes(category)
+      || (category === 'enModal' && folded.length <= 3))) continue;
+    if (folded.length < 2) continue;
+    if (isB1GrammarToken(category, folded)) return true;
+    if (categoryUsesB1GlueVerbInflection(category)
+      && (tokenIsInflectedClosedVerb(candidate.text) || tokenIsGerundClosedVerb(candidate.text))) return true;
+  }
+  return false;
+}
+export function tokenHasB1GluedClosedStructure(token: B1Token): boolean {
+  if (token.kind !== 'word') return false;
+  for (const category of B1_GLUED_BLOCKED_CATEGORIES) {
+    if (tokenMatchesB1GluedCategory(token, category)) return true;
   }
   return false;
 }
 function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, endBound: number, valueStart = 0): boolean {
   const token = tokens[index]!;
-  if (token.kind === 'punct') return !tokenIsValueConnector(tokens, index, endBound);
+  if (token.kind === 'punct') return !tokenIsValueConnector(tokens, index, endBound, valueStart);
   if (token.kind === 'symbol') {
     if (tokenIsJoinableZeroWidth(token)) return false;
     if (tokenIsFormatOnlySymbol(token)) return true;
-    return /[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/u.test(token.raw);
+    if (/[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/u.test(token.raw)) return true;
+    return spanHasContentAtom(tokens, valueStart, endBound)
+      && !spanIsSymbolNumericTag(tokens, valueStart, endBound);
   }
   if (token.kind !== 'word' && token.kind !== 'cjk' && token.kind !== 'other-letter') return true;
   const norm = token.norm;
   const folded = foldB1ClosedToken(norm);
   if (!folded) return true;
-  if (spanStartsFoldedClosedWord(tokens, index, endBound)) return true;
+  if (spanStartsFoldedClosedWord(tokens, index, endBound, valueStart)) return true;
   if (token.kind === 'word') {
     if (/['’]s$/u.test(norm) || /n't$/u.test(norm)) return true;
     if (tokenIsInflectedClosedVerb(folded) || tokenIsGerundClosedVerb(folded)) return true;
@@ -227,10 +357,14 @@ function tokenIsBlockedValueToken(tokens: readonly B1Token[], index: number, end
     }
     if (isB1GrammarToken('enDirectiveMarkers', folded)) return true;
     if (isB1GrammarToken('enAuxDo', folded)) {
+      // Narrow product-name exception: only closed aux after attribution prep "to"
+      // (e.g. Microsoft To Do); every other aux/do form in a value is blocked.
       const prev = index > 0 ? tokens[index - 1] : undefined;
-      if (prev?.kind === 'word' && foldB1ClosedToken(prev.norm) === 'to') return false;
+      if (prev?.kind === 'word' && foldB1ClosedToken(prev.norm) === 'to'
+        && isB1GrammarToken('enAttributionPreps', 'to')) return false;
       return true;
     }
+    if (tokenHasB1GluedClosedStructure(token)) return true;
   }
   for (const category of B1_VALUE_BLOCKED_CATEGORIES) {
     if (isB1GrammarToken(category, folded)) return true;

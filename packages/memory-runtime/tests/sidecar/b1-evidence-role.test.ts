@@ -4873,7 +4873,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       .flatMap((node) => node.declarationList.declarations)
       .map((node) => node.name.getText(sf)));
     expect(topConstNames.sort()).toEqual([
-      'B1_EVIDENCE_GRAMMAR_VERSION', 'B1_EVIDENCE_GRAMMAR_HASH', 'B1_EVIDENCE_GRAMMAR_V1',
+      'B1_EVIDENCE_GRAMMAR_VERSION', 'B1_EVIDENCE_GRAMMAR_HASH', 'B1_CATEGORY_META_HASH', 'B1_EVIDENCE_GRAMMAR_V1',
       'B1_DIRECTNESS_LIMITS',
       'B1_EVIDENCE_VERSION', 'B1_MAX_EVIDENCE_PER_CANDIDATE', 'B1_MAX_QUOTE_CODE_POINTS',
       'B1_MAX_QUOTE_UTF8_BYTES', 'B1_MAX_EVIDENCE_JSON_BYTES', 'B1_MAX_CANDIDATES_PER_BATCH',
@@ -4881,7 +4881,7 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       'B1_EVIDENCE_QUOTE_KINDS', 'B1_AUTH_CONTEXT_WINDOW_CHARS', 'B1_AUTH_CONTEXT_TRUNCATED_MARKER',
       'B1_EVIDENCE_RULE_PREFIX', 'B1_STAGE2_OUTPUTS', 'B1_STAGE2_ELIGIBLE_REASONS',
       'raw', 'rules', 'categoryMeta', 'B1_GRAMMAR_LOOKUP', 'B1_BLOCKER_PRIORITY', 'B1_LEGACY_RULE_BY_BLOCKER',
-      'B1_VALUE_BLOCKED_CATEGORIES', 'B1_VALUE_BLOCKED_PHRASE_CATEGORIES',
+      'B1_VALUE_BLOCKED_CATEGORIES', 'B1_VALUE_BLOCKED_PHRASE_CATEGORIES', 'B1_GLUED_BLOCKED_CATEGORIES',
     ].sort());
     const limitsSf = sfOf('evidence-types.ts');
     const limitsNode = limitsSf.statements.find((node): node is ts.VariableStatement => ts.isVariableStatement(node)

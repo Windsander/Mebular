@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';
 import * as normalizationModule from '../../src/sidecar/normalization.js';
-import { B1_EVIDENCE_GRAMMAR_V1, b1GrammarMeta } from '../../src/sidecar/evidence-grammar.js';
+import { B1_CATEGORY_META_HASH, B1_EVIDENCE_GRAMMAR_V1, b1GrammarMeta } from '../../src/sidecar/evidence-grammar.js';
 import {
   classifyB1Directness,
   classifyB1Evidence,
@@ -139,6 +139,14 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     expect(GRAMMAR_SOURCE).toMatch(/allowedRoles\.includes\(meta\.role\)/u);
     expect(GRAMMAR_SOURCE).toMatch(/allowedLangs\.includes\(meta\.lang\)/u);
     expect(GRAMMAR_SOURCE).toContain('Object.freeze(meta)');
+    const metaObj = new Function(`"use strict"; return ({${metaBlock}});`)() as Record<string, { role: string; lang: string }>;
+    expect(Object.keys(metaObj).sort()).toEqual(Object.keys(rawObj).sort());
+    const pinnedMetaHash = 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0';
+    const metaHash = createHash('sha256').update(canonical(metaObj), 'utf8').digest('hex');
+    expect(metaHash).toBe(pinnedMetaHash);
+    expect(B1_CATEGORY_META_HASH).toBe(pinnedMetaHash);
+    expect(GRAMMAR_SOURCE).toContain("const B1_CATEGORY_META_HASH = '" + pinnedMetaHash + "'");
+    expect(GRAMMAR_SOURCE).toContain('category metadata hash mismatch');
     expect(() => compileEvidenceModules({
       file: 'evidence-grammar.ts',
       source: GRAMMAR_SOURCE.replace("lang: 'en'", "lang: 'xx'"),
@@ -147,6 +155,18 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
       file: 'evidence-grammar.ts',
       source: GRAMMAR_SOURCE.replace("role: 'PRON1'", "role: 'BAD'"),
     })).toThrow(/invalid category metadata/u);
+    expect(() => compileEvidenceModules({
+      file: 'evidence-grammar.ts',
+      source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPerson: { role: 'PRON1', lang: 'zh' }"),
+    })).toThrow(/category metadata hash mismatch/u);
+    expect(() => compileEvidenceModules({
+      file: 'evidence-grammar.ts',
+      source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPerson: { role: 'PRON_OTHER', lang: 'en' }"),
+    })).toThrow(/category metadata hash mismatch/u);
+    expect(() => compileEvidenceModules({
+      file: 'evidence-grammar.ts',
+      source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPersonX: { role: 'PRON1', lang: 'en' }"),
+    })).toThrow(/category metadata/u);
 
     const ruleIds = rules.map((rule) => String(rule.id));
     expect(ruleIds).toEqual([

@@ -828,3 +828,284 @@ describe('evidence/properties: CRLF fences, bounded context and summary/cap pres
     }
   });
 });
+
+describe('evidence/properties: round-3 slash paths, symbol span purity, glued closed atoms and derived blockers', () => {
+  const PATH_VALUES = ['Foo/Bar', 'America/New_York', 'Asia/Shanghai', 'gpt-4o/li-wei', 'C++/CLI'];
+  const SLASH_NEGATIVES = [
+    'VS Code / the team picked Vim', 'VS Code/the team picked Vim', 'VS Code/John chose Vim',
+    'Foo / Bar', 'Foo/ Bar', 'Foo /Bar', 'Foo//Bar', '/Foo', 'Foo/', 'Foo/Bar Baz',
+  ];
+  const MIXED_SYMBOLS = ['→', '±', '€', '★', '∑', '©', '™', '∞', '×', '😀', '🧑‍💻', '🇫🇷', '👍🏽'];
+  const PURE_SYMBOLS = ['→', '±', '€', '★', '∑', '©', '™', '∞', '×', '😀', '🧑‍💻', '🇫🇷', '👍🏽'];
+  const GLUE_HINTS = [
+    'and', 'because', 'since', 'after', 'before', 'until', 'as', 'whereas', 'however',
+    'whenever', 'wherever', 'therefore', 'thus', 'otherwise', 'while', 'although', 'though',
+    'but', 'or', 'not', 'never', 'might', 'could', 'please', 'using', 'recommends', 'reported',
+    'heard', 'notices', 'finds', 'does',
+  ];
+
+  function assertValueBlocked(value: string, quote = `I use ${value}`): void {
+    for (const [label, template, profile] of [
+      ['S1', 'I use VALUE', 'assertion'],
+      ['S2', 'My editor is VALUE', 'assertion'],
+      ['S3', 'The editor I use is VALUE', 'assertion'],
+      ['S6_SELF', 'I think I use VALUE', 'assertion'],
+      ['S1_ZH', '我使用 VALUE', 'assertion'],
+      ['S3_ZH', 'VALUE 是我选的', 'assertion'],
+      ['S4_EN', 'Please use VALUE', 'skill'],
+      ['S4_ZH', '请记住以后使用 VALUE 编辑', 'skill'],
+    ] as Array<[string, string, 'assertion' | 'skill']>) {
+      const text = template.split('VALUE').join(value);
+      const decision = classifyB1Evidence(text, value, { profile });
+      expect({ label, value, text, outcome: decision.outcome })
+        .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(text, value).trusted).toBe(false);
+    }
+    const pref = evaluateRole('preference', quote, quote, value);
+    const fact = evaluateRole('fact', quote, quote, value);
+    expect({ value, pref, fact }).toMatchObject({ pref: { ok: false }, fact: { ok: false } });
+    expect(pref).not.toHaveProperty('confirmation');
+    expect(fact).not.toHaveProperty('confirmation');
+    expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, quote)).toBe(false);
+    expect(candidateValueMatchesQuote('fact', { subject: 'user', object: value }, quote)).toBe(false);
+  }
+
+  it('allows compact no-whitespace slash path values while blocking prose/space slash separators', () => {
+    for (const value of PATH_VALUES) {
+      for (const text of [`I use ${value}`, `My editor is ${value}`, `The editor I use is ${value}`, `I think I use ${value}`, `我使用 ${value}`]) {
+        expect({ value, text, outcome: classifyB1Evidence(text, value).outcome }).toMatchObject({ outcome: 'direct' });
+      }
+      expect(evaluateRole('preference', `I use ${value}`, `I use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `My editor is ${value}`, `My editor is ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('preference', `My editor is ${value}`, `My editor is ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `I use ${value}`, `I use ${value}`, value))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `I use ${value}`)).toBe(true);
+      expect(evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value).ok).toBe(false);
+      expect(isUserDirectiveQuote(`Please use ${value}`, value)).toBe(false);
+    }
+    for (const value of SLASH_NEGATIVES) {
+      assertValueBlocked(value);
+    }
+    for (const seed of SEEDS) {
+      const random = mulberry32(seed);
+      for (let iteration = 0; iteration < 8; iteration += 1) {
+        const left = `pkg-${Math.floor(random() * 1000)}_${Math.floor(random() * 100)}`;
+        const right = `org_${Math.floor(random() * 1000)}/${Math.floor(random() * 100)}`;
+        const path = `${left}/${right}`;
+        expect({ seed, iteration, path, outcome: classifyB1Evidence(`I use ${path}`, path).outcome })
+          .toMatchObject({ outcome: 'direct' });
+        const prose = `VS Code/${path} chosen by ${NAMES[iteration % NAMES.length]}`;
+        expect({ seed, iteration, prose, outcome: classifyB1Evidence(`I use ${prose}`, prose).outcome })
+          .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+      }
+    }
+  });
+
+  it('blocks any non-ASCII symbol/emoji mixed with content atoms while preserving pure symbol values', () => {
+    for (const symbol of MIXED_SYMBOLS) {
+      const mixed = `VS Code ${symbol} John chose Vim`;
+      assertValueBlocked(mixed);
+      for (const boundary of [`${symbol} VS Code John chose Vim`, `VS Code John chose Vim ${symbol}`, `VS Code${symbol}John`]) {
+        const decision = classifyB1Evidence(`I use ${boundary}`, boundary);
+        expect({ symbol, boundary, outcome: decision.outcome })
+          .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+        expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+        expect(classifyB1Directness(`My editor is ${boundary}`, boundary).trusted).toBe(false);
+      }
+      const shortQuote = 'I use VS Code';
+      const chunkText = `I use ${mixed}`;
+      const full = classifyB1Evidence(chunkText, mixed);
+      const short = classifyB1Evidence(shortQuote, mixed, {
+        chunk: { text: chunkText }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: chunkText.length },
+      });
+      expect({ symbol, full: full.outcome, short: short.outcome }).toMatchObject({
+        full: expect.not.stringMatching(/^direct$/u), short: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(evaluateRole('skill', `Please use ${mixed}`, `Please use ${mixed}`, mixed).ok).toBe(false);
+    }
+    for (const symbol of PURE_SYMBOLS) {
+      for (const text of [`I use ${symbol}`, `My editor is ${symbol}`, `I think I use ${symbol}`, `The editor I use is ${symbol}`]) {
+        expect({ symbol, text, outcome: classifyB1Evidence(text, symbol).outcome }).toMatchObject({ outcome: 'direct' });
+      }
+      expect(evaluateRole('preference', `I use ${symbol}`, `I use ${symbol}`, symbol))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('fact', `My editor is ${symbol}`, `My editor is ${symbol}`, symbol))
+        .toMatchObject({ ok: true, confirmation: 'explicit', evidenceStatus: 'verified' });
+      expect(evaluateRole('skill', `Please use ${symbol}`, `Please use ${symbol}`, symbol))
+        .toMatchObject({ ok: true, confirmation: 'policy', evidenceStatus: 'verified' });
+    }
+    for (const symbol of ['→', '±', '€', '★', '∑', '©', '™', '∞', '×', '😀', '🧑‍💻', '🇫🇷', '👍🏽']) {
+      const value = `${symbol} VS Code John`;
+      const decision = classifyB1Evidence(`I use ${value}`, value);
+      expect(decision.outcome).not.toBe('direct');
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+    }
+    for (const value of ['😀-9631', '🇫🇷-9389', '🧑‍💻-913']) {
+      expect(classifyB1Evidence(`I use ${value}`, value).outcome).toBe('direct');
+    }
+  });
+
+  it('blocks glued/segmented closed hints inside one Latin atom with structural blocker mapping', () => {
+    for (const hint of GLUE_HINTS) {
+      const variants = new Set<string>([
+        `${hint}John`, `John${hint}`, `${hint}_John`, `John_${hint}`, `${hint}-John`, `John-${hint}`,
+      ]);
+      if (hint.length >= 3) variants.add(`${hint}zara`);
+      for (const value of variants) {
+        const tail = `VS Code ${value} chose Vim`;
+        const decision = classifyB1Evidence(`I use ${tail}`, tail);
+        expect({ hint, value, outcome: decision.outcome })
+          .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u) });
+        expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+        expect(classifyB1Directness(`I use ${tail}`, tail).trusted).toBe(false);
+        expect(candidateValueMatchesQuote('preference', { entity: 'user', value: tail }, `I use ${tail}`)).toBe(false);
+        const normal = classifyB1Evidence(`I use VS Code ${value} chose Vim`, 'VS Code');
+        expect({ hint, value, normal: normal.outcome }).toMatchObject({
+          normal: expect.not.stringMatching(/^direct$/u),
+        });
+        expect(normal.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      }
+    }
+    for (const glued of [
+      'and\u0301John', 'a\u0301ndJohn', 'and\u200dJohn', 'and\u200bJohn',
+      "and'John", 'and\u2019John', 'recommend\u0301sJohn', 'notices\u200bJohn', 'be\u0301causeJohn',
+    ]) {
+      const tail = `VS Code ${glued} chose Vim`;
+      const decision = classifyB1Evidence(`I use ${tail}`, tail);
+      expect({ glued, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(`I use ${tail}`, tail).trusted).toBe(false);
+    }
+    const explicit = [
+      ['andJohn', 'THIRD_PARTY_MATRIX_EMBEDDED'], ['Johnand', 'THIRD_PARTY_MATRIX_EMBEDDED'],
+      ['and_John', 'THIRD_PARTY_MATRIX_EMBEDDED'], ['and-John', 'THIRD_PARTY_MATRIX_EMBEDDED'],
+      ['becauseJohn', 'REASON_EFFECT'], ['Johnbecause', 'REASON_EFFECT'],
+      ['be_cause', 'REASON_EFFECT'], ['be-cause', 'REASON_EFFECT'],
+      ['recommendsJohn', 'REPORTED_SPEECH'], ['Johnrecommends', 'REPORTED_SPEECH'],
+      ['recommendedJohn', 'REPORTED_SPEECH'], ['heardJohn', 'HEARSAY_EVIDENTIAL'],
+      ['Johnnotices', 'HEARSAY_EVIDENTIAL'], ['Johnfinds', 'HEARSAY_EVIDENTIAL'],
+      ['notJohn', 'NEGATION'], ['Johnnot', 'NEGATION'],
+    ] as Array<[string, string]>;
+    for (const [glued, expectedCode] of explicit) {
+      const tail = `VS Code ${glued} chose Vim`;
+      const decision = classifyB1Evidence(`I use ${tail}`, tail);
+      expect({ glued, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(decision.blockers.some((blocker) => blocker.code === expectedCode)).toBe(true);
+      expect(classifyB1Directness(`I use ${tail}`, tail).trusted).toBe(false);
+      const pref = evaluateRole('preference', `I use ${tail}`, `I use ${tail}`, tail);
+      const fact = evaluateRole('fact', `I use ${tail}`, `I use ${tail}`, tail);
+      expect({ glued, pref, fact }).toMatchObject({ pref: { ok: false }, fact: { ok: false } });
+    }
+    for (const [glued, expectedCode] of [
+      ['andJohn', 'VALUE_IN_BLOCKED_CLAUSE'], ['becauseJohn', 'REASON_EFFECT'],
+      ['recommendsJohn', 'REPORTED_SPEECH'], ['heardJohn', 'HEARSAY_EVIDENTIAL'],
+      ['usingJohn', 'VALUE_IN_BLOCKED_CLAUSE'], ['notJohn', 'NEGATION'],
+    ] as Array<[string, string]>) {
+      const decision = classifyB1Evidence(`I use VS Code ${glued} chose Vim`, 'VS Code');
+      expect(decision.outcome).not.toBe('direct');
+      expect(decision.blockers.some((blocker) => blocker.code === expectedCode || blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(`I use VS Code ${glued} chose Vim`, 'VS Code').trusted).toBe(false);
+      expect(evaluateRole('preference', `I use VS Code ${glued} chose Vim`, `I use VS Code ${glued} chose Vim`, 'VS Code').ok).toBe(false);
+    }
+    for (const value of [
+      'C++', 'C#', 'gpt-4o', 'li-wei-42', 'Café-2037', 'Visual Studio Code', 'Microsoft To Do',
+      'The New York Times', 'John张三', 'Ｖｉｍ', 'ＡＢＣ-１２', 'VS Code', 'Foo/Bar', 'iPhone', 'canvas',
+    ]) {
+      expect({ value, outcome: classifyB1Evidence(`I use ${value}`, value).outcome }).toMatchObject({ outcome: 'direct' });
+    }
+    expect(classifyB1Evidence('I use YouTube', 'YouTube').outcome).not.toBe('direct');
+  });
+
+  it('blocks derived does/using/report/perception forms as value tails and sentence tails', () => {
+    const derived = [
+      ['does', 'REPORTED_SPEECH'], ['using', 'VALUE_IN_BLOCKED_CLAUSE'],
+      ['heard', 'HEARSAY_EVIDENTIAL'], ['notices', 'HEARSAY_EVIDENTIAL'],
+      ['finds', 'HEARSAY_EVIDENTIAL'], ['reports', 'REPORTED_SPEECH'],
+      ['reported', 'REPORTED_SPEECH'], ['recommends', 'REPORTED_SPEECH'],
+      ['recommended', 'REPORTED_SPEECH'],
+    ] as Array<[string, string]>;
+    for (const [token, expectedCode] of derived) {
+      const value = token === 'using' || token === 'does'
+        ? `VS Code ${token} Vim`
+        : `VS Code John ${token} Vim`;
+      const fullDecision = classifyB1Evidence(`I use ${value}`, value);
+      expect({ token, full: fullDecision.outcome }).toMatchObject({
+        full: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(fullDecision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `I use ${value}`)).toBe(false);
+      const normal = classifyB1Evidence(`I use ${value}`, 'VS Code');
+      expect({ token, normal: normal.outcome }).toMatchObject({
+        normal: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(normal.blockers.some((blocker) => blocker.code === expectedCode
+        || blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(`I use ${value}`, 'VS Code').trusted).toBe(false);
+      const pref = evaluateRole('preference', `I use ${value}`, `I use ${value}`, value);
+      const fact = evaluateRole('fact', `I use ${value}`, `I use ${value}`, value);
+      const skill = evaluateRole('skill', `Please use ${value}`, `Please use ${value}`, value);
+      expect({ token, pref, fact, skill }).toMatchObject({
+        pref: { ok: false }, fact: { ok: false }, skill: { ok: false },
+      });
+      expect(pref).not.toHaveProperty('confirmation');
+      expect(fact).not.toHaveProperty('confirmation');
+      expect(skill).not.toHaveProperty('confirmation');
+    }
+    const moreForms = [
+      'says', 'tells', 'mentioned', 'claims', 'claimed', 'stated', 'suggested',
+      'thinks', 'believes', 'feels', 'hears', 'reads', 'learned', 'sees',
+      'noticed', 'finds', 'telling', 'reporting', 'finding', 'noticing', 'saying', 'doing',
+    ];
+    for (const form of moreForms) {
+      const value = form === 'doing' ? `VS Code ${form} Vim` : `VS Code John ${form} Vim`;
+      const decision = classifyB1Evidence(`I use ${value}`, value);
+      expect({ form, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
+      expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
+      expect(candidateValueMatchesQuote('preference', { entity: 'user', value }, `I use ${value}`)).toBe(false);
+      const normal = classifyB1Evidence(`I use ${value}`, 'VS Code');
+      expect({ form, normal: normal.outcome }).toMatchObject({
+        normal: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(normal.blockers.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('records fail-closed compatibility tradeoffs, external-source drift and open-class boundary notes', () => {
+    for (const text of [
+      'Docs said I use VS Code', 'As reported in docs, I use VS Code',
+      'It is said I use VS Code', 'People say I use VS Code', 'John finds VS Code',
+    ]) {
+      const decision = classifyB1Evidence(text, 'VS Code');
+      expect({ text, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(classifyB1Directness(text, 'VS Code').trusted).toBe(false);
+    }
+    for (const value of ['Node.js', 'ASP.NET', 'AT&T', 'After Effects', 'Seed', '和平精英', '名称']) {
+      const decision = classifyB1Evidence(`I use ${value}`, value);
+      expect({ value, outcome: decision.outcome }).toMatchObject({
+        outcome: expect.not.stringMatching(/^direct$/u),
+      });
+      expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
+    }
+    // Open-class tails without punctuation/closed-class cues (with John choosing /
+    // John saying / 张三要/想 / team picked) are documented P2 residual design
+    // boundary; no open word table is introduced and Stage-2 cannot grant explicit.
+    expect(stage2OutputCanGrantExplicit('observation_only')).toBe(false);
+    expect(evaluateRole('preference', 'I use VS Code', 'I use VS Code', 'VS Code', 'summary')).toMatchObject({ ok: false });
+  });
+});

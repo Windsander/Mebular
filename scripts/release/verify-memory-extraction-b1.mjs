@@ -26,8 +26,8 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
-const EXPECTED_SIDECAR_JS_FILES = 79;
-const EXPECTED_SIDECAR_ALL_FILES = 316;
+const EXPECTED_SIDECAR_JS_FILES = 86;
+const EXPECTED_SIDECAR_ALL_FILES = 344;
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
@@ -54,6 +54,13 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/hmac-canonical.ts',
   'packages/memory-runtime/src/sidecar/b1-release-gate.ts',
   'packages/memory-runtime/src/sidecar/trust-score.ts',
+  'packages/memory-runtime/src/sidecar/evidence-types.ts',
+  'packages/memory-runtime/src/sidecar/evidence-grammar.ts',
+  'packages/memory-runtime/src/sidecar/evidence-tokenizer.ts',
+  'packages/memory-runtime/src/sidecar/evidence-structure.ts',
+  'packages/memory-runtime/src/sidecar/evidence-blockers.ts',
+  'packages/memory-runtime/src/sidecar/evidence-rules.ts',
+  'packages/memory-runtime/src/sidecar/evidence-decision.ts',
   'packages/memory-runtime/src/sidecar/evidence.ts',
   'packages/memory-runtime/src/sidecar/role-policy.ts',
   'packages/memory-runtime/src/sidecar/supersede-policy.ts',

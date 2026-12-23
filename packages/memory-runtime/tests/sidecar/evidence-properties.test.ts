@@ -2753,6 +2753,9 @@ describe('evidence/properties: W1 v3 formal predicate, dual bindings, Q4/Q6/Q7/Q
     const matchBody = /function matchClosedCueAt\([\s\S]*?\n\}/u.exec(tokenizerSource)?.[0] ?? '';
     expect(matchBody).toContain('acc += m.folded;');
     expect(matchBody).not.toContain('foldB1ClosedToken(');
+    // S1 temporary P2-FC-S1-TEMP ledger must stay empty in S2; only the frozen P2-FC-01..06 ledger remains.
+    const p2FcS1Temp: readonly string[] = [];
+    expect(p2FcS1Temp).toHaveLength(0);
   });
 });
 

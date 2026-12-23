@@ -661,7 +661,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     const tupCases = [
       ['wrong_subject', { entity: 'team', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code'],
       ['predicate_not_allowed', { entity: 'user', preferenceType: 'unknown_slot', value: 'VS Code' }, 'I use VS Code'],
-      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],
+      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],
       ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'VS Code' }, 'I use VS Code in dark theme'],
       ['evidence_value_mismatch', { entity: 'user', preferenceType: 'editor', value: 'Emacs' }, 'I use VS Code'],
       ['ascii_boundary', { entity: 'user', preferenceType: 'timezone', value: 'best' }, 'best editor is vim'],
@@ -674,6 +674,17 @@ describe('B1 PR-2 end-to-end integration', () => {
         receivedAt: 1000, runtimeUnicodeSupported: true,
       });
       assertCase(`tuple:${expected}`, !r.ok && (r.reason === expected || (expected === 'ascii_boundary' && (r.reason === 'predicate_quote_mismatch' || r.reason === 'pasted_external_content_untrusted'))));
+    }
+    // v3.4 sole authorized tuple coverage addition: predicate_quote_mismatch with value-guard-passing value and direct quote
+    // (kept as standalone expect outside assertCase/results so the 48-vector results count assertion is untouched):
+    {
+      const mismatchChunk = mkChunk('I use VS Code');
+      const mismatchNeg = evaluateB1Candidate({
+        kind: 'preference', content: { entity: 'user', preferenceType: 'theme', value: 'VS Code' }, rawEvidence: ev(mismatchChunk, 'I use VS Code'), chunks: [mismatchChunk],
+        agentId: AGENT, threadId, extractor: 'host', modelExtractor: 'host',
+        receivedAt: 1000, runtimeUnicodeSupported: true,
+      });
+      expect(!mismatchNeg.ok && mismatchNeg.reason === 'predicate_quote_mismatch').toBe(true);
     }
     const legacyP2TupleEntry = {
       vector: 'I use VS Code in dark theme',

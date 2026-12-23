@@ -749,7 +749,7 @@ function b1ValueMetasAllowed(metas: readonly B1TokenMeta[], vs: number, ve: numb
   for (let gi = 0; gi < groups.length; gi++) {
     if (exempt[gi]) continue;
     const [s, e] = groups[gi]!;
-    if (gi > 0 && !exempt[0]) {
+    if (gi > 0) {
       const groupRaw = sub.slice(s, e).map((m) => m.token.raw.normalize('NFKC')).join('');
       if (!/^\p{Lu}/u.test(groupRaw) && !/\p{Nd}/u.test(groupRaw)) return false;
     }
@@ -921,4 +921,3 @@ export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boo
   }
   return { tokens, capped: false };
 }
-

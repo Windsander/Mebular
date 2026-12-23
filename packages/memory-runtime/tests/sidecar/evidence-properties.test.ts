@@ -520,7 +520,7 @@ describe('evidence/properties: W1 S1 predicate, value shapes and decision basics
       'Foo / Bar', 'Foo/ Bar', 'Foo /Bar', 'Foo//Bar', '/Foo', 'Foo/', 'Foo/Bar Baz',
       '→123', '😀123', '±123', '😀--9631', '1️⃣-123', '+Foo',
       'Simon and Garfunkel', 'Dark Theme', 'VS Code editor', 'VS Code with John', 'VS Code andzara chose Vim',
-      'AndJohn', 'The', 'a',
+      'AndJohn', 'The', 'a', 'a text tool', 'VS Code in dark theme',
     ];
     let shapeNegOk = 0;
     for (const value of shapeNegatives) {
@@ -529,7 +529,7 @@ describe('evidence/properties: W1 S1 predicate, value shapes and decision basics
       expect(classifyB1Directness(`I use ${value}`, value).trusted).toBe(false);
       shapeNegOk += 1;
     }
-    expect(shapeNegOk).toBe(21);
+    expect(shapeNegOk).toBe(23);
 
     const skillPositives = ['Vim', 'Python', 'Café-2037', 'ＡＢＣ-１２', 'li-wei-42', 'C++', 'C#', '😀', '🧑‍💻', '→', '±', '€', '★'];
     let skillPosOk = 0;

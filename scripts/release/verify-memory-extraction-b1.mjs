@@ -26,8 +26,8 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
-const EXPECTED_SIDECAR_JS_FILES = 79;
-const EXPECTED_SIDECAR_ALL_FILES = 316;
+const EXPECTED_SIDECAR_JS_FILES = 86;
+const EXPECTED_SIDECAR_ALL_FILES = 344;
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
@@ -54,6 +54,13 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/hmac-canonical.ts',
   'packages/memory-runtime/src/sidecar/b1-release-gate.ts',
   'packages/memory-runtime/src/sidecar/trust-score.ts',
+  'packages/memory-runtime/src/sidecar/evidence-types.ts',
+  'packages/memory-runtime/src/sidecar/evidence-grammar.ts',
+  'packages/memory-runtime/src/sidecar/evidence-tokenizer.ts',
+  'packages/memory-runtime/src/sidecar/evidence-structure.ts',
+  'packages/memory-runtime/src/sidecar/evidence-blockers.ts',
+  'packages/memory-runtime/src/sidecar/evidence-rules.ts',
+  'packages/memory-runtime/src/sidecar/evidence-decision.ts',
   'packages/memory-runtime/src/sidecar/evidence.ts',
   'packages/memory-runtime/src/sidecar/role-policy.ts',
   'packages/memory-runtime/src/sidecar/supersede-policy.ts',
@@ -392,6 +399,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
 
   // PR-2 evidence/role/supersede/trustScore/attestation conformance checks.
   const sidecarEvidence = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence.js')).href);
+  const sidecarGrammar = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-grammar.js')).href);
+  const sidecarTokenizer = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-tokenizer.js')).href);
   const sidecarRole = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'role-policy.js')).href);
   const sidecarTrust = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'trust-score.js')).href);
   const sidecarSupersede = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'supersede-policy.js')).href);
@@ -463,6 +472,136 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     trustVectors: trustVectors.length,
     autoSupersedeDisabled: true,
     explicitGovernancePreserved: true,
+  });
+
+  // PR-3 S1 evidence engine basics: v4 grammar pin, tri-state decision, value guard core and role-policy.
+  const makingChunk = (text, messageId, role = 'user') => {
+    const contentHash = sidecarHmac.canonicalSha256HexUtf8(text);
+    const sourceChunkId = sidecarEvidence.computeB1SourceChunkId({
+      agentId: 'opencode', threadId: 'th_v', messageId, role, chunkIndex: 0, contentHash,
+    });
+    return {
+      sourceChunkId, messageId, role, chunkIndex: 0, contentHash, text,
+      at: 200, atValid: true, threadId: 'th_v', agentId: 'opencode',
+      transcriptVisibleChars: text.length, transcriptTruncated: false,
+    };
+  };
+  const evaluateEvidence = (kind, chunk, quote, content, quoteKind = 'quote') => sidecarRole.evaluateB1Candidate({
+    kind,
+    content,
+    rawEvidence: [{
+      sourceChunkId: chunk.sourceChunkId, messageId: chunk.messageId, role: chunk.role, quote, quoteKind,
+    }],
+    chunks: [chunk],
+    agentId: 'opencode',
+    threadId: 'th_v',
+    extractor: 'host',
+    modelExtractor: null,
+    receivedAt: 1000,
+    runtimeUnicodeSupported: true,
+  });
+  const grammarMeta = sidecarGrammar.b1GrammarMeta();
+  const grammarView = sidecarGrammar.B1_EVIDENCE_GRAMMAR_V1;
+  assert(grammarMeta.version === 'b1-evidence-grammar-v4'
+    && grammarMeta.hash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
+    && grammarMeta.entries === 220 && grammarMeta.bytes === 3122 && grammarMeta.rules === 5,
+  'PR-3 pinned grammar budget/hash');
+  assert(sidecarGrammar.B1_CATEGORY_META_HASH === 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0',
+    'PR-3 pinned category metadata role/lang mapping hash');
+  assert(Object.isFrozen(grammarView) && Object.isFrozen(grammarMeta)
+    && !Object.values(grammarView).some((value) => value instanceof Set)
+    && Object.isFrozen(grammarView.entries) && Object.isFrozen(grammarView.rules),
+  'PR-3 grammar immutable view without writable Sets');
+  const pr3Direct = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code');
+  const pr3SelfPossessive = sidecarEvidence.classifyB1Evidence('My editor is VS Code', 'VS Code');
+  const pr3Skill = sidecarEvidence.classifyB1Evidence('Please use Vim', 'Vim', { profile: 'skill' });
+  const pr3NotDirect = sidecarEvidence.classifyB1Evidence("John's decision. My editor is VS Code.", 'My editor is VS Code');
+  const pr3Undecided = sidecarEvidence.classifyB1Evidence('VS Code is fast', 'VS Code');
+  assert(pr3Direct.outcome === 'direct' && pr3Direct.ruleId === 'b1-auth-v1:S1_FIRST_PERSON_ASSERTION'
+    && pr3Direct.supports.some((support) => support.code === 'S1_FIRST_PERSON_ASSERTION')
+    && pr3Direct.blockers.length === 0, 'PR-3 S1 direct decision');
+  assert(pr3SelfPossessive.outcome === 'direct' && pr3SelfPossessive.ruleId === 'b1-auth-v1:S2_SELF_POSSESSIVE', 'PR-3 S2 direct decision');
+  assert(pr3Skill.outcome === 'direct' && pr3Skill.ruleId === 'b1-auth-v1:S4_DIRECTIVE', 'PR-3 S4 directive decision');
+  assert(pr3NotDirect.outcome === 'not_direct' && pr3NotDirect.blockers.length > 0, 'PR-3 hard blocker decision');
+  assert(pr3Undecided.outcome === 'undecided' && pr3Undecided.reason === 'NO_POSITIVE_SUPPORT'
+    && pr3Undecided.blockers.length === 0, 'PR-3 undecided decision');
+  assert(pr3Direct.grammarVersion === 'b1-evidence-grammar-v4' && pr3Direct.grammarHash === grammarMeta.hash, 'PR-3 grammar version/hash');
+  assert(sidecarEvidence.classifyB1Directness('I use VS Code', 'VS Code').trusted === true, 'PR-3 legacy direct compat');
+  assert(sidecarEvidence.classifyB1Directness('VS Code is fast', 'VS Code').ruleId === 'missing_direct_support', 'PR-3 legacy undecided fail-closed');
+  assert(sidecarEvidence.routeUndecided(pr3Undecided) === 'stage2_eligible'
+    && sidecarEvidence.routeUndecided(pr3Direct) === 'none'
+    && sidecarEvidence.routeUndecided(pr3NotDirect) === 'none', 'PR-3 Stage-2 route guard direct/not_direct never routed');
+  assert(sidecarEvidence.parseB1Stage2Output({ output: 'observation_only' }) === 'observation_only'
+    && sidecarEvidence.parseB1Stage2Output({ output: 'reject', confidence: 0.99 }) === 'abstain'
+    && sidecarEvidence.parseB1Stage2Output({ output: 'observation_only', extra: true }) === 'abstain'
+    && sidecarEvidence.stage2OutputCanGrantExplicit('observation_only') === false, 'PR-3 Stage-2 schema/authority guard');
+  const pr3ValueCore = sidecarTokenizer.isB1P2DbOpaqueAtomV3('canvas') === true
+    && sidecarTokenizer.isB1P2DbOpaqueAtomV3('GoLand') === true
+    && sidecarTokenizer.isB1P2DbOpaqueAtomV3('VStheCode') === false
+    && sidecarTokenizer.b1ValueTextHasBlockedStructure('canvas') === false
+    && sidecarTokenizer.b1ValueTextHasBlockedStructure('VStheCode') === true
+    && sidecarEvidence.classifyB1Evidence('I use canvas', 'canvas').outcome === 'direct'
+    && sidecarEvidence.classifyB1Evidence('I use VStheCode', 'VStheCode').outcome === 'not_direct';
+  assert(pr3ValueCore, 'PR-3 single-group predicate/value guard core');
+  const pr3DirectEval = evaluateEvidence('preference', makingChunk('I use VS Code', 'm_pr3_direct'), 'I use VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  });
+  assert(pr3DirectEval.ok && pr3DirectEval.confirmation === 'explicit' && pr3DirectEval.evidenceStatus === 'verified',
+    'PR-3 role-policy direct preference authorized');
+  const pr3PastedEval = evaluateEvidence('preference', makingChunk('John said I use VS Code', 'm_pr3_pasted'), 'I use VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  });
+  assert(!pr3PastedEval.ok && pr3PastedEval.reason === 'pasted_external_content_untrusted',
+    'PR-3 role-policy pasted preference rejected');
+  const pr3SkillEval = evaluateEvidence('skill', makingChunk('Please use Vim', 'm_pr3_skill'), 'Please use Vim', {
+    name: 'vim', description: 'use vim', category: 'editor',
+  });
+  assert(pr3SkillEval.ok && pr3SkillEval.confirmation === 'policy' && pr3SkillEval.evidenceStatus === 'verified',
+    'PR-3 role-policy skill candidate authorized');
+  const pr3StructuralValue = 'VS Code and John recommends Vim';
+  const pr3StructuralEval = evaluateEvidence('preference', makingChunk(`I use ${pr3StructuralValue}`, 'm_pr3_struct'),
+    `I use ${pr3StructuralValue}`, { entity: 'user', preferenceType: 'editor', value: pr3StructuralValue });
+  assert(!pr3StructuralEval.ok && !('confirmation' in pr3StructuralEval),
+    'PR-3 role-policy rejects structural value tails');
+  const pr3FenceEval = evaluateEvidence('preference', makingChunk('John said I use VS Code. ```\nMy editor is VS Code', 'm_pr3_fence'),
+    'My editor is VS Code', { entity: 'user', preferenceType: 'editor', value: 'VS Code' });
+  assert(!pr3FenceEval.ok && pr3FenceEval.reason === 'pasted_external_content_untrusted',
+    'PR-3 inline fence does not strip prefix attribution');
+  const pr3SummaryEval = evaluateEvidence('preference', makingChunk('I use VS Code', 'm_pr3_summary'), 'I use VS Code', {
+    entity: 'user', preferenceType: 'editor', value: 'VS Code',
+  }, 'summary');
+  assert(!pr3SummaryEval.ok && !('confirmation' in pr3SummaryEval), 'PR-3 summary-only evidence rejected');
+  const pr3HugeContext = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code', {
+    chunk: { text: '```\n' + 'x'.repeat(100000) },
+    quoteKind: 'quote',
+    meta: { spanStart: 0, spanEnd: 14 },
+  });
+  assert(pr3HugeContext.outcome === 'undecided' && pr3HugeContext.reason === 'SCOPE_OR_TOKEN_CAP'
+    && pr3HugeContext.scope.capped && pr3HugeContext.scope.truncated && pr3HugeContext.blockers.length === 0,
+  'PR-3 oversized context capped before scan');
+  checks.push({
+    name: 'pr3-evidence-engine',
+    grammarVersion: grammarMeta.version,
+    grammarHash: grammarMeta.hash,
+    grammarEntries: grammarMeta.entries,
+    grammarBytes: grammarMeta.bytes,
+    grammarRules: grammarMeta.rules,
+    grammarImmutable: true,
+    grammarMetaHash: sidecarGrammar.B1_CATEGORY_META_HASH,
+    grammarMetaPinned: true,
+    triState: ['direct', 'not_direct', 'undecided'],
+    directRules: ['S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE', 'S4_DIRECTIVE', 'S6_SELF_HEDGE'],
+    legacyCompat: true,
+    stage2Guard: true,
+    undecidedFailClosed: true,
+    valueGuardCore: pr3ValueCore,
+    rolePolicyDirectAuthorized: pr3DirectEval.ok,
+    rolePolicyPastedRejected: !pr3PastedEval.ok,
+    rolePolicySkillBinding: pr3SkillEval.ok,
+    rolePolicyStructuralValueRejected: !pr3StructuralEval.ok,
+    fenceIsolation: !pr3FenceEval.ok,
+    summaryOnlyRejected: !pr3SummaryEval.ok,
+    contextInputCap: pr3HugeContext.outcome === 'undecided',
   });
 
   const attestationBody = sidecarAttestation.buildWriteAttestationBody({

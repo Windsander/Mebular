@@ -338,16 +338,19 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     const userEvidence = evidence.filter((entry) => entry.quotedRole === 'user');
     const assertedValue = input.kind === 'fact' ? input.content.object : input.content.value;
     const assertedValueText = typeof assertedValue === 'string' ? assertedValue : undefined;
-    const isDirect = (entry: (typeof evidence)[number]): boolean => isDirectUserStatementContext(
-      resolveQuoteContext({
-        quote: entry.quote,
-        quoteKind: entry.quoteKind,
-        chunk: entry.chunk,
-        meta: entry.meta,
-      }),
-      assertedValueText,
-      { requireDirectSupport: true },
-    );
+    const isDirect = (entry: (typeof evidence)[number]): boolean => {
+      const valueMatches = candidateValueMatchesQuote(input.kind, input.content, entry.quote);
+      return isDirectUserStatementContext(
+        resolveQuoteContext({
+          quote: entry.quote,
+          quoteKind: entry.quoteKind,
+          chunk: entry.chunk,
+          meta: entry.meta,
+        }),
+        valueMatches ? assertedValueText : undefined,
+        { requireDirectSupport: true },
+      );
+    };
     // Conservative: any pasted/quoted/third-party user evidence in a privileged
     // candidate rejects the whole candidate (order-independent), preventing an
     // external secondary quote from contributing tuple/counts/trust/storage.

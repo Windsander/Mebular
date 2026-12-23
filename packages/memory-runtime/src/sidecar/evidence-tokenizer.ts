@@ -612,6 +612,24 @@ function b1GroupUpperCaseShapeOk(
   return true;
 }
 
+function b1GroupMixedCjkPrefixUpperOk(
+  g: readonly B1TokenMeta[], noisy: boolean, hasCombiningMark: boolean, surface: string, sForSeg: string,
+): boolean {
+  if (noisy || hasCombiningMark || surface !== sForSeg) return false;
+  const n = g.length;
+  let k = 0;
+  while (k < n && g[k]!.atom && g[k]!.token.kind === 'cjk') k++;
+  if (k === 0 || k >= n) return false;
+  for (let j = k; j < n; j++) {
+    const m = g[j]!;
+    if (!m.atom || m.token.kind !== 'word') return false;
+  }
+  const tailSurface = g.slice(k).map((m) => m.token.raw.normalize('NFKC')).join('');
+  if (!/^\p{Script=Latin}[\p{Script=Latin}\p{Nd}]*$/u.test(tailSurface)) return false;
+  if (!/\p{Lu}/u.test(tailSurface)) return false;
+  return b1GroupValueOk(g.slice(k));
+}
+
 function b1GroupValueOk(g: readonly B1TokenMeta[]): boolean {
   const n = g.length;
   if (n === 0 || !g.some((m) => m.atom)) return false;
@@ -652,6 +670,7 @@ function b1GroupValueOk(g: readonly B1TokenMeta[]): boolean {
   const hasUpper = /\p{Lu}/u.test(p.lettersRaw);
   if (!hasUpper) return true;
   if (/^\p{Ll}/u.test(p.lettersRaw)) return b1GroupLowerHeadCamelOk(segLists, p.noisy, p.hasCombiningMark);
+  if (/^\p{Script=Han}/u.test(p.lettersRaw)) return b1GroupMixedCjkPrefixUpperOk(g, p.noisy, p.hasCombiningMark, p.surface, p.sForSeg);
   return b1GroupUpperCaseShapeOk(segLists, p.surface, p.lettersRaw, p.L, p.sForSeg.length !== p.surface.length);
 }
 

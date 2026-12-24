@@ -134,6 +134,28 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.pr2?.gateDormantByDefault).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);
+    expect(manifest.checks.some((check) => check.name === 'pr3-evidence-engine'
+      && check.grammarVersion === 'b1-evidence-grammar-v4'
+      && check.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
+      && check.grammarEntries === 220 && check.grammarBytes === 3122 && check.grammarRules === 5
+      && check.grammarImmutable === true
+      && check.grammarMetaHash === 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0'
+      && check.grammarMetaPinned === true
+      && check.triState?.length === 3
+      && check.directRules?.length === 5
+      && check.legacyCompat === true && check.stage2Guard === true && check.undecidedFailClosed === true
+      && check.valueGuardCore === true
+      && check.rolePolicyDirectAuthorized === true && check.rolePolicyPastedRejected === true
+      && check.rolePolicySkillBinding === true && check.rolePolicyStructuralValueRejected === true
+      && check.fenceIsolation === true && check.summaryOnlyRejected === true
+      && check.contextInputCap === true
+      && check.q4MultiBlockerPriorityAndSingleReason === true
+      && check.q6LegacyAssertionProfile === true
+      && check.q7CapPrecedenceExact === true
+      && check.q11NormalizationFileAndVersionPin === true
+      && check.q11RuntimeUnicodeExplicitOverride === true
+      && check.w1V3SingleGroupPredicateOnly === true
+      && check.w1Rev8ScopeBoundaryIntact === true)).toBe(true);
 
     expect(manifest.negativeControl).toMatchObject({
       expectedExit: 'nonzero',

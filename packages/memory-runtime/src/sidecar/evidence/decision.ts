@@ -1,5 +1,5 @@
 // §7 Decision: single orchestration (Phase A -> Phase B), caps and route adapters.
-import { normalizeB1 } from './normalization.js';
+import { normalizeB1 } from '../normalization.js';
 import {
   B1_EVIDENCE_RULE_PREFIX,
   B1_STAGE2_ELIGIBLE_REASONS,
@@ -18,12 +18,12 @@ import {
   type B1EvidenceSupport,
   type B1Stage2Output,
   type B1Stage2Route,
-} from './evidence-types.js';
-import { B1_EVIDENCE_GRAMMAR_HASH, B1_EVIDENCE_GRAMMAR_VERSION, b1GrammarList } from './evidence-grammar.js';
+} from './types.js';
+import { B1_EVIDENCE_GRAMMAR_HASH, B1_EVIDENCE_GRAMMAR_VERSION, b1GrammarList } from './grammar.js';
 import {
   normalizeB1PossessiveSpacing,
   scanB1Delimiters,
-} from './evidence-tokenizer.js';
+} from './tokenizer.js';
 import {
   B1_AUTH_CONTEXT_TRUNCATED_MARKER,
   b1DirectiveBareValueValid,
@@ -34,9 +34,9 @@ import {
   resolveQuoteContext,
   parseB1Structure,
   type B1SentenceView,
-} from './evidence-structure.js';
-import { collectB1Blockers } from './evidence-blockers.js';
-import { matchB1PositiveRules, matchB1S4Directive } from './evidence-rules.js';
+} from './structure.js';
+import { collectB1Blockers } from './blockers.js';
+import { matchB1PositiveRules, matchB1S4Directive } from './rules.js';
 
 const B1_BLOCKER_PRIORITY: readonly B1EvidenceBlockerCode[] = [
   'SCOPE_TRUNCATED', 'SCOPE_OR_STRUCTURE_AMBIGUOUS',

@@ -41,13 +41,13 @@ const FIXTURES = Object.freeze([
 // module or accepting a pre-verified integration shortcut.
 const W1_GIT_BASE = '6c876a74cdcf62f6a3f6f4a4e5267d5c89931b40';
 const W1_AUTHORIZED_FILES_17 = Object.freeze([
-  'packages/memory-runtime/src/sidecar/evidence-types.ts',
-  'packages/memory-runtime/src/sidecar/evidence-grammar.ts',
-  'packages/memory-runtime/src/sidecar/evidence-tokenizer.ts',
-  'packages/memory-runtime/src/sidecar/evidence-structure.ts',
-  'packages/memory-runtime/src/sidecar/evidence-blockers.ts',
-  'packages/memory-runtime/src/sidecar/evidence-rules.ts',
-  'packages/memory-runtime/src/sidecar/evidence-decision.ts',
+  'packages/memory-runtime/src/sidecar/evidence/types.ts',
+  'packages/memory-runtime/src/sidecar/evidence/grammar.ts',
+  'packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+  'packages/memory-runtime/src/sidecar/evidence/structure.ts',
+  'packages/memory-runtime/src/sidecar/evidence/blockers.ts',
+  'packages/memory-runtime/src/sidecar/evidence/rules.ts',
+  'packages/memory-runtime/src/sidecar/evidence/decision.ts',
   'packages/memory-runtime/src/sidecar/evidence.ts',
   'packages/memory-runtime/src/sidecar/role-policy.ts',
   'packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts',
@@ -61,16 +61,18 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
-const W1_INTEGRATION_PATCHED_SHA256 = '0ad3673f308bcf2e3d2ab1099ef467930bce8af444362e85abb6dc052afe2b75';
+const W1_INTEGRATION_PATCHED_SHA256 = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
 const W1_AB_TEST_REL = 'tests/mcp/memory-capability-ab.test.mjs';
 const W1_AB_TEST_SHA256 = '44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a';
 const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.ts';
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
-const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence-decision.ts';
-const W1_EVIDENCE_DECISION_SHA256 = 'eff1f22797eebe2c2bcccc46a6a1dd4d749540620d9ec7d747ad340b5b64bffa';
+const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
+const W1_EVIDENCE_DECISION_SHA256 = '91574773efae53d6141d4db7bc5a5461ace5c6b6b2bc8605cd96f0ae9c0999af';
 const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '0274504261168897800b55b74f5687f73965f1eb4593108d9370b71aae966029';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
+const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";
+const W1_NEW_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(10).slice(-9)}`;";
 const W1_LOOP_END_ANCHOR = "      assertCase(`tuple:${expected}`, !r.ok && (r.reason === expected || (expected === 'ascii_boundary' && (r.reason === 'predicate_quote_mismatch' || r.reason === 'pasted_external_content_untrusted'))));\n    }\n";
 const W1_NEXT_ANCHOR = '    const legacyP2TupleEntry = {';
 
@@ -92,13 +94,13 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/hmac-canonical.ts',
   'packages/memory-runtime/src/sidecar/b1-release-gate.ts',
   'packages/memory-runtime/src/sidecar/trust-score.ts',
-  'packages/memory-runtime/src/sidecar/evidence-types.ts',
-  'packages/memory-runtime/src/sidecar/evidence-grammar.ts',
-  'packages/memory-runtime/src/sidecar/evidence-tokenizer.ts',
-  'packages/memory-runtime/src/sidecar/evidence-structure.ts',
-  'packages/memory-runtime/src/sidecar/evidence-blockers.ts',
-  'packages/memory-runtime/src/sidecar/evidence-rules.ts',
-  'packages/memory-runtime/src/sidecar/evidence-decision.ts',
+  'packages/memory-runtime/src/sidecar/evidence/types.ts',
+  'packages/memory-runtime/src/sidecar/evidence/grammar.ts',
+  'packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+  'packages/memory-runtime/src/sidecar/evidence/structure.ts',
+  'packages/memory-runtime/src/sidecar/evidence/blockers.ts',
+  'packages/memory-runtime/src/sidecar/evidence/rules.ts',
+  'packages/memory-runtime/src/sidecar/evidence/decision.ts',
   'packages/memory-runtime/src/sidecar/evidence.ts',
   'packages/memory-runtime/src/sidecar/role-policy.ts',
   'packages/memory-runtime/src/sidecar/supersede-policy.ts',
@@ -198,10 +200,16 @@ function w1RevertTupleIntegrationPatch(patchedText) {
   const loopEnd = patchedText.indexOf(W1_LOOP_END_ANCHOR) + W1_LOOP_END_ANCHOR.length;
   const nextStart = patchedText.indexOf(W1_NEXT_ANCHOR);
   assert(pIdx >= 0 && loopEnd > 0 && nextStart > loopEnd, 'W1 tuple patch anchors for byte-revert');
-  return patchedText.slice(0, pIdx)
+  assert(patchedText.split(W1_NEW_NEXT_ID_LINE).length - 1 === 1, 'W1 nextId patch anchor for byte-revert');
+  const tupleReverted = patchedText.slice(0, pIdx)
     + W1_OLD_TUPLE_LINE
     + patchedText.slice(pIdx + W1_NEW_TUPLE_LINE.length, loopEnd)
     + patchedText.slice(nextStart);
+  const nextIdIdx = tupleReverted.indexOf(W1_NEW_NEXT_ID_LINE);
+  assert(nextIdIdx >= 0, 'W1 nextId patch line present for byte-revert');
+  return tupleReverted.slice(0, nextIdIdx)
+    + W1_OLD_NEXT_ID_LINE
+    + tupleReverted.slice(nextIdIdx + W1_NEW_NEXT_ID_LINE.length);
 }
 
 function w1TupleIntegrationPatchConstraint(baseText, patchedText) {
@@ -213,6 +221,9 @@ function w1TupleIntegrationPatchConstraint(baseText, patchedText) {
   const baseOldOnce = record('baseHasExactOldLineOnce', typeof baseText === 'string' && baseText.split(W1_OLD_TUPLE_LINE).length - 1 === 1);
   const patchedNewOnce = record('patchedHasExactNewLineOnce', typeof patchedText === 'string' && patchedText.split(W1_NEW_TUPLE_LINE).length - 1 === 1);
   const patchedOldGone = record('patchedHasNoOldTupleLine', typeof patchedText === 'string' && !patchedText.includes(W1_OLD_TUPLE_LINE));
+  const baseOldNextIdOnce = record('baseHasExactOldNextIdLineOnce', typeof baseText === 'string' && baseText.split(W1_OLD_NEXT_ID_LINE).length - 1 === 1);
+  const patchedNewNextIdOnce = record('patchedHasExactNewNextIdLineOnce', typeof patchedText === 'string' && patchedText.split(W1_NEW_NEXT_ID_LINE).length - 1 === 1);
+  const patchedOldNextIdGone = record('patchedHasNoOldNextIdLine', typeof patchedText === 'string' && !patchedText.includes(W1_OLD_NEXT_ID_LINE));
   const anchorsOk = record('tupleLoopAnchorsPresentOnce', typeof patchedText === 'string'
     && patchedText.split(W1_LOOP_END_ANCHOR).length - 1 === 1
     && patchedText.split(W1_NEXT_ANCHOR).length - 1 === 1
@@ -220,19 +231,25 @@ function w1TupleIntegrationPatchConstraint(baseText, patchedText) {
     && baseText.split(W1_NEXT_ANCHOR).length - 1 === 1);
   let revertedEqual = false;
   let addedSlice = '';
-  if (patchedNewOnce && anchorsOk) {
+  if (patchedNewOnce && patchedNewNextIdOnce && anchorsOk) {
     const pIdx = patchedText.indexOf(W1_NEW_TUPLE_LINE);
     const loopEnd = patchedText.indexOf(W1_LOOP_END_ANCHOR) + W1_LOOP_END_ANCHOR.length;
     const nextStart = patchedText.indexOf(W1_NEXT_ANCHOR);
-    if (loopEnd <= nextStart && pIdx < loopEnd) {
+    const nextIdIdx = patchedText.indexOf(W1_NEW_NEXT_ID_LINE);
+    if (loopEnd <= nextStart && pIdx < loopEnd && nextIdIdx >= 0) {
       addedSlice = patchedText.slice(loopEnd, nextStart);
-      revertedEqual = (patchedText.slice(0, pIdx)
+      const tupleReverted = patchedText.slice(0, pIdx)
         + W1_OLD_TUPLE_LINE
         + patchedText.slice(pIdx + W1_NEW_TUPLE_LINE.length, loopEnd)
-        + patchedText.slice(nextStart)) === baseText;
+        + patchedText.slice(nextStart);
+      const revertedNextIdIdx = tupleReverted.indexOf(W1_NEW_NEXT_ID_LINE);
+      revertedEqual = revertedNextIdIdx >= 0
+        && (tupleReverted.slice(0, revertedNextIdIdx)
+          + W1_OLD_NEXT_ID_LINE
+          + tupleReverted.slice(revertedNextIdIdx + W1_NEW_NEXT_ID_LINE.length)) === baseText;
     }
   }
-  record('byteRevertEqualityOnlyLineEditPlusOneInsert', revertedEqual);
+  record('byteRevertEqualityOnlyLineEditsPlusOneInsert', revertedEqual);
   const addedLineCount = addedSlice.length ? addedSlice.replace(/\n$/u, '').split('\n').length : 0;
   const addedBounded = record('addedBlockNonEmptyBoundedLines', addedSlice.length > 0 && addedLineCount >= 3 && addedLineCount <= 24);
   const noAssertCase = record('addedBlockNeverTouchesResultsCounter', !addedSlice.includes('assertCase(') && !addedSlice.includes('results.push('));
@@ -257,7 +274,9 @@ function w1TupleIntegrationPatchConstraint(baseText, patchedText) {
     if (!match) return false;
     return match[1].split('\n').filter((line) => line.trim().startsWith("['")).length === 6;
   })());
-  const ok = baseOldOnce && patchedNewOnce && patchedOldGone && anchorsOk && revertedEqual && addedBounded
+  const ok = baseOldOnce && patchedNewOnce && patchedOldGone
+    && baseOldNextIdOnce && patchedNewNextIdOnce && patchedOldNextIdGone
+    && anchorsOk && revertedEqual && addedBounded
     && noAssertCase && oneEvalOneExpect && noSkipOrIt && count48Untouched && tupCasesSix;
   return { ok, checks, addedLineCount };
 }
@@ -644,8 +663,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
 
   // PR-2 evidence/role/supersede/trustScore/attestation conformance checks.
   const sidecarEvidence = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence.js')).href);
-  const sidecarGrammar = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-grammar.js')).href);
-  const sidecarTokenizer = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence-tokenizer.js')).href);
+  const sidecarGrammar = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence', 'grammar.js')).href);
+  const sidecarTokenizer = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence', 'tokenizer.js')).href);
   const sidecarRole = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'role-policy.js')).href);
   const sidecarTrust = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'trust-score.js')).href);
   const sidecarSupersede = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'supersede-policy.js')).href);
@@ -828,7 +847,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   // W1 S3: Q4/Q6/Q7/Q11 + single-group predicate + rev8 17-file scope/predicate gates.
   const decisionSource = readFileSync(join(ROOT, W1_EVIDENCE_DECISION_REL), 'utf8');
   const decisionSha = sha256File(join(ROOT, W1_EVIDENCE_DECISION_REL));
-  assert(decisionSha === W1_EVIDENCE_DECISION_SHA256, 'W1 evidence-decision.ts sha256 pin');
+  assert(decisionSha === W1_EVIDENCE_DECISION_SHA256, 'W1 evidence/decision.ts sha256 pin');
   const priorityMatch = /const B1_BLOCKER_PRIORITY[^=]*=\s*\[([\s\S]*?)\];/u.exec(decisionSource);
   const blockerPriority = priorityMatch
     ? [...priorityMatch[1].matchAll(/'([A-Z0-9_]+)'/gu)].map((match) => match[1])

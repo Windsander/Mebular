@@ -54,7 +54,7 @@ const sha = (text) => createHash('sha256').update(String(text), 'utf8').digest('
 
 function nextId(prefix) {
   seq += 1;
-  return `${prefix}_${seq}_${Date.now().toString(36)}`;
+  return `${prefix}_${seq}_${Date.now().toString(10).slice(-9)}`;
 }
 
 function b1Chunk({

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';
 import * as normalizationModule from '../../src/sidecar/normalization.js';
-import { B1_CATEGORY_META_HASH, B1_EVIDENCE_GRAMMAR_V1, b1GrammarMeta } from '../../src/sidecar/evidence-grammar.js';
+import { B1_CATEGORY_META_HASH, B1_EVIDENCE_GRAMMAR_V1, b1GrammarMeta } from '../../src/sidecar/evidence/grammar.js';
 import {
   classifyB1Directness,
   classifyB1Evidence,
@@ -19,14 +19,14 @@ import {
 } from '../../src/sidecar/evidence.js';
 
 const MODULE_FILES = [
-  'evidence.ts', 'evidence-types.ts', 'evidence-grammar.ts', 'evidence-tokenizer.ts',
-  'evidence-structure.ts', 'evidence-blockers.ts', 'evidence-rules.ts', 'evidence-decision.ts',
+  'evidence.ts', 'evidence/types.ts', 'evidence/grammar.ts', 'evidence/tokenizer.ts',
+  'evidence/structure.ts', 'evidence/blockers.ts', 'evidence/rules.ts', 'evidence/decision.ts',
 ] as const;
 const SOURCES: Record<string, string> = Object.fromEntries(MODULE_FILES.map((file) => [
   file,
   readFileSync(`packages/memory-runtime/src/sidecar/${file}`, 'utf8'),
 ]));
-const GRAMMAR_SOURCE = SOURCES['evidence-grammar.ts']!;
+const GRAMMAR_SOURCE = SOURCES['evidence/grammar.ts']!;
 const ALL_SOURCE = MODULE_FILES.map((file) => SOURCES[file]!).join('\n');
 
 function canonical(value: unknown): string {
@@ -52,10 +52,12 @@ function compileEvidenceModules(override?: { file: string; source: string }): ty
     }).outputText;
     const moduleObject: { exports: Record<string, unknown> } = { exports: {} };
     cache.set(rel, moduleObject);
+    const nested = rel.startsWith('evidence/');
     const customRequire = (id: string): unknown => {
       if (id === 'node:crypto') return nodeCrypto;
-      if (id === './normalization.js') return normalizationModule;
-      if (id.startsWith('./evidence-') && id.endsWith('.js')) return load(`${id.slice(2, -3)}.ts`);
+      if (id === (nested ? '../normalization.js' : './normalization.js')) return normalizationModule;
+      if (!nested && id.startsWith('./evidence/') && id.endsWith('.js')) return load(`${id.slice(2, -3)}.ts`);
+      if (nested && id.startsWith('./') && id.endsWith('.js')) return load(`${rel.slice(0, 'evidence/'.length)}${id.slice(2, -3)}.ts`);
       throw new Error(`unexpected require: ${id}`);
     };
     new Function('require', 'module', 'exports', js)(customRequire, moduleObject, moduleObject.exports);
@@ -124,7 +126,7 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
       'zhQuestion', 'zhReason',
     ].sort());
     expect(Object.keys(rawObj).some((key) => /(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)/iu.test(key))).toBe(false);
-    const gluedBlock = /const B1_GLUED_BLOCKED_CATEGORIES[^=]*=\s*Object\.freeze\(\[([\s\S]*?)\] as const\)/u.exec(SOURCES['evidence-tokenizer.ts']!)?.[1] ?? '';
+    const gluedBlock = /const B1_GLUED_BLOCKED_CATEGORIES[^=]*=\s*Object\.freeze\(\[([\s\S]*?)\] as const\)/u.exec(SOURCES['evidence/tokenizer.ts']!)?.[1] ?? '';
     const gluedCategories = [...gluedBlock.matchAll(/'([^']+)'/gu)].map((match) => match[1]!);
     expect(gluedCategories.length).toBe(new Set(gluedCategories).size);
     expect([...gluedCategories].sort()).toEqual(Object.keys(rawObj).sort());
@@ -152,23 +154,23 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     expect(GRAMMAR_SOURCE).toContain("const B1_CATEGORY_META_HASH = '" + pinnedMetaHash + "'");
     expect(GRAMMAR_SOURCE).toContain('category metadata hash mismatch');
     expect(() => compileEvidenceModules({
-      file: 'evidence-grammar.ts',
+      file: 'evidence/grammar.ts',
       source: GRAMMAR_SOURCE.replace("lang: 'en'", "lang: 'xx'"),
     })).toThrow(/invalid category metadata/u);
     expect(() => compileEvidenceModules({
-      file: 'evidence-grammar.ts',
+      file: 'evidence/grammar.ts',
       source: GRAMMAR_SOURCE.replace("role: 'PRON1'", "role: 'BAD'"),
     })).toThrow(/invalid category metadata/u);
     expect(() => compileEvidenceModules({
-      file: 'evidence-grammar.ts',
+      file: 'evidence/grammar.ts',
       source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPerson: { role: 'PRON1', lang: 'zh' }"),
     })).toThrow(/category metadata hash mismatch/u);
     expect(() => compileEvidenceModules({
-      file: 'evidence-grammar.ts',
+      file: 'evidence/grammar.ts',
       source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPerson: { role: 'PRON_OTHER', lang: 'en' }"),
     })).toThrow(/category metadata hash mismatch/u);
     expect(() => compileEvidenceModules({
-      file: 'evidence-grammar.ts',
+      file: 'evidence/grammar.ts',
       source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPersonX: { role: 'PRON1', lang: 'en' }"),
     })).toThrow(/category metadata/u);
 
@@ -179,7 +181,7 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     ]);
     expect(ruleIds.some((id) => id.includes('S5'))).toBe(false);
     expect(ALL_SOURCE).not.toContain('S5_BENEFICIARY');
-    expect(SOURCES['evidence-rules.ts']).not.toMatch(/S5|BENEFICIARY|for_me/u);
+    expect(SOURCES['evidence/rules.ts']).not.toMatch(/S5|BENEFICIARY|for_me/u);
     expect(ALL_SOURCE).not.toMatch(/for_me/u);
   });
 });
@@ -187,14 +189,14 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
 describe('evidence/static-gate: architecture, purity and de-permit proof', () => {
   it('keeps one-way module dependencies, no mutable module state, no dynamic regex/IO/random and function caps', () => {
     const allowedImports: Record<string, readonly string[]> = {
-      'evidence-types.ts': ['./normalization.js'],
-      'evidence-grammar.ts': ['node:crypto'],
-      'evidence-tokenizer.ts': ['./normalization.js', './evidence-types.js', './evidence-grammar.js'],
-      'evidence-structure.ts': ['./normalization.js', './evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js'],
-      'evidence-blockers.ts': ['./evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js', './evidence-structure.js'],
-      'evidence-rules.ts': ['./normalization.js', './evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js', './evidence-structure.js'],
-      'evidence-decision.ts': ['./normalization.js', './evidence-types.js', './evidence-grammar.js', './evidence-tokenizer.js', './evidence-structure.js', './evidence-blockers.js', './evidence-rules.js'],
-      'evidence.ts': ['node:crypto', './normalization.js', './evidence-types.js', './evidence-structure.js', './evidence-tokenizer.js', './evidence-decision.js'],
+      'evidence/types.ts': ['../normalization.js'],
+      'evidence/grammar.ts': ['node:crypto'],
+      'evidence/tokenizer.ts': ['../normalization.js', './types.js', './grammar.js'],
+      'evidence/structure.ts': ['../normalization.js', './types.js', './grammar.js', './tokenizer.js'],
+      'evidence/blockers.ts': ['./types.js', './grammar.js', './tokenizer.js', './structure.js'],
+      'evidence/rules.ts': ['../normalization.js', './types.js', './grammar.js', './tokenizer.js', './structure.js'],
+      'evidence/decision.ts': ['../normalization.js', './types.js', './grammar.js', './tokenizer.js', './structure.js', './blockers.js', './rules.js'],
+      'evidence.ts': ['node:crypto', './normalization.js', './evidence/types.js', './evidence/structure.js', './evidence/tokenizer.js', './evidence/decision.js'],
     };
     for (const file of MODULE_FILES) {
       const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -208,9 +210,9 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
         .toMatchObject({ unexpected: [] });
       expect(SOURCES[file]).not.toMatch(/^(?:export\s+)?(?:let|var)\s/mu);
     }
-    expect(SOURCES['evidence-blockers.ts']).not.toContain('evidence-rules.js');
-    expect(SOURCES['evidence-blockers.ts']).not.toContain('evidence-decision.js');
-    expect(SOURCES['evidence-rules.ts']).not.toContain('evidence-blockers.js');
+    expect(SOURCES['evidence/blockers.ts']).not.toContain('./rules.js');
+    expect(SOURCES['evidence/blockers.ts']).not.toContain('./decision.js');
+    expect(SOURCES['evidence/rules.ts']).not.toContain('./blockers.js');
 
     expect(ALL_SOURCE).not.toContain('new RegExp(');
     expect(ALL_SOURCE).not.toMatch(/\.join\(['"`]\|/u);
@@ -249,7 +251,7 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
     expect(badRegexes).toEqual([]);
     expect(ALL_SOURCE).toContain('collectB1Blockers(safeText, value, trimmed, profile)');
     expect(ALL_SOURCE).toContain('const positive = matchB1PositiveRules(safeText, value, profile);');
-    const decisionSource = SOURCES['evidence-decision.ts']!;
+    const decisionSource = SOURCES['evidence/decision.ts']!;
     expect(decisionSource.indexOf('collectB1Blockers')).toBeLessThan(decisionSource.indexOf('matchB1PositiveRules'));
     expect(decisionSource.indexOf('if (blockers.length > 0)')).toBeLessThan(decisionSource.indexOf('matchB1PositiveRules(safeText'));
     expect(decisionSource).toContain("if (decision.outcome !== 'undecided' || decision.blockers.length > 0) return 'none';");
@@ -290,7 +292,7 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
     const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
     const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
     const violations: string[] = [];
-    for (const file of ['evidence-structure.ts', 'evidence-tokenizer.ts']) {
+    for (const file of ['evidence/structure.ts', 'evidence/tokenizer.ts']) {
       const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
       for (const node of sf.statements) {
         if (!ts.isFunctionDeclaration(node) || !node.name) continue;
@@ -313,10 +315,10 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
 
   it('de-permit mutation: disabling Phase B turns every core/non-core/filler expression non-direct', () => {
     const phaseBCall = 'const positive = matchB1PositiveRules(safeText, value, profile);';
-    expect(SOURCES['evidence-decision.ts']).toContain(phaseBCall);
+    expect(SOURCES['evidence/decision.ts']).toContain(phaseBCall);
     const mutated = compileEvidenceModules({
-      file: 'evidence-decision.ts',
-      source: SOURCES['evidence-decision.ts']!.replace(phaseBCall, 'const positive = null;'),
+      file: 'evidence/decision.ts',
+      source: SOURCES['evidence/decision.ts']!.replace(phaseBCall, 'const positive = null;'),
     });
     const positives: Array<[string, string, 'assertion' | 'skill']> = [
       ['I use VS Code', 'VS Code', 'assertion'],

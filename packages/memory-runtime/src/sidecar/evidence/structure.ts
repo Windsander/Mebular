@@ -1,7 +1,7 @@
 // B1 evidence bounded window, sentence/clause structure and closed structural helpers.
-import { normalizeB1 } from './normalization.js';
-import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
-import { b1GrammarList, isB1GrammarToken, type B1GrammarCategory } from './evidence-grammar.js';
+import { normalizeB1 } from '../normalization.js';
+import { B1_DIRECTNESS_LIMITS } from './types.js';
+import { b1GrammarList, isB1GrammarToken, type B1GrammarCategory } from './grammar.js';
 import {
   b1SpanFindClosedCue,
   b1SpanHasClosedCue,
@@ -11,7 +11,7 @@ import {
   tokenMatchesB1GluedCategory,
   tokenizeB1Capped,
   type B1Token,
-} from './evidence-tokenizer.js';
+} from './tokenizer.js';
 
 // §3 Window/Scope. resolveQuoteContext computes a bounded raw authorization
 // window around the verified quote span (UTF-16 offsets preserved); it never

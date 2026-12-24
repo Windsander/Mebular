@@ -1,7 +1,7 @@
 // §5 Tokenizer/segmenter: canonical stream, closed-cue scanner and positive value shape.
 // Single pure implementation; original UTF-16 offsets preserved on every token.
-import { normalizeB1 } from './normalization.js';
-import { B1_DIRECTNESS_LIMITS } from './evidence-types.js';
+import { normalizeB1 } from '../normalization.js';
+import { B1_DIRECTNESS_LIMITS } from './types.js';
 import {
   b1GrammarIsLeadingArticle,
   b1GrammarList,
@@ -10,7 +10,7 @@ import {
   b1GrammarMaxCueTokens,
   isB1GrammarToken,
   type B1GrammarCategory,
-} from './evidence-grammar.js';
+} from './grammar.js';
 
 export function normalizeB1PossessiveSpacing(input: string): string {
   return input.replace(/([\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{S}\p{Cf}])\s*['’‘\u02bc\u2032]\s*s\b/gu, "$1's");

@@ -4,7 +4,7 @@
 import {
   B1_NORMALIZATION_UNICODE_VERSION,
   B1_NORMALIZATION_VERSION,
-} from './normalization.js';
+} from '../normalization.js';
 
 export const B1_DIRECTNESS_LIMITS = Object.freeze({
   windowCodeUnits: 2048,

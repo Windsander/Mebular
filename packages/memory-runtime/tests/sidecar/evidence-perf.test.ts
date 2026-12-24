@@ -13,7 +13,7 @@ import {
   computeB1SourceChunkId,
 } from '../../src/sidecar/evidence.js';
 import { evaluateB1Candidate } from '../../src/sidecar/role-policy.js';
-import { b1ValueTextHasBlockedStructure } from '../../src/sidecar/evidence-tokenizer.js';
+import { b1ValueTextHasBlockedStructure } from '../../src/sidecar/evidence/tokenizer.js';
 
 // Load-insensitive CPU time measurement (microseconds -> ms): OS preemption by co-runners does not inflate CPU time.
 function cpuMs(): number {
@@ -220,22 +220,24 @@ const ts = require(path.join(process.cwd(), 'node_modules', 'typescript'));
 const crypto = require('crypto');
 const dir = process.argv[2];
 const cache = new Map();
-function load(rel) {
-  const cached = cache.get(rel);
+function load(rel, fromDir) {
+  const rawRel = path.posix.normalize(path.posix.join(fromDir || '.', rel));
+  const normRel = rawRel.endsWith('.js') ? rawRel.replace(/\\.js$/, '.ts') : rawRel;
+  const cached = cache.get(normRel);
   if (cached) return cached.exports;
-  const src = fs.readFileSync(path.join(dir, rel.endsWith('.js') ? rel.replace(/\\.js$/, '.ts') : rel), 'utf8');
+  const src = fs.readFileSync(path.join(dir, normRel), 'utf8');
   const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
   const mod = { exports: {} };
-  cache.set(rel, mod);
+  cache.set(normRel, mod);
   const req = (id) => {
     if (id === 'node:crypto') return crypto;
-    if (id.endsWith('.js') && (id.startsWith('./evidence-') || id === './normalization.js')) return load(id);
+    if (id.startsWith('.') && id.endsWith('.js')) return load(id, path.posix.dirname(normRel));
     throw new Error('unexpected require: ' + id);
   };
   new Function('require', 'module', 'exports', js)(req, mod, mod.exports);
   return mod.exports;
 }
-const ev = load('./evidence.js');
+const ev = load('./evidence.js', '.');
 const values = ['zephyr-42', 'Ｖｉｍ', '😀', 'A\\u030Angela', 'John张三', '妈妈', 'x'.repeat(80), 'a\\u200bpple', 'VS Code no\\u200blonger John'];
 const texts = [
   'I use VALUE', 'My editor is VALUE', 'The editor I recommend is VALUE',

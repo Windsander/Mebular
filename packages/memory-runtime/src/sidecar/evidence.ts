@@ -1,20 +1,20 @@
 // B1 evidence authority facade (PR-3 module split): stable sourceChunkId,
 // metadata validation, strict `nfkc-utf16-v1` + independent `unicodeVersion:
 // 15.1.0` quote spans, prompt visibility, limits and object/value substring
-// checks. Directness lives in the evidence-* modules; this facade preserves the
+// checks. Directness lives in the evidence/* modules; this facade preserves the
 // existing public export surface and compatibility adapters.
 //
 // Pure module: no core package import; never stores quote plaintext into
 // record provenance.
 //
 // Module layout (one-way data flow):
-//   evidence-types      §1 public types/constants/limits
-//   evidence-grammar    §0 frozen closed-class grammar + hash/budget guard
-//   evidence-tokenizer  §5 bounded linear tokenizer + value overlay
-//   evidence-structure  §3 bounded window + §6 sentence/clause structure
-//   evidence-blockers   §4/§7 Phase A hard blocker collection (legacy de-permitted)
-//   evidence-rules      §7 Phase B closed positive grammar rules (S1/S2/S3/S4/S6)
-//   evidence-decision   §7 single decision entry + route adapters
+//   evidence/types      §1 public types/constants/limits
+//   evidence/grammar    §0 frozen closed-class grammar + hash/budget guard
+//   evidence/tokenizer  §5 bounded linear tokenizer + value overlay
+//   evidence/structure  §3 bounded window + §6 sentence/clause structure
+//   evidence/blockers   §4/§7 Phase A hard blocker collection (legacy de-permitted)
+//   evidence/rules      §7 Phase B closed positive grammar rules (S1/S2/S3/S4/S6)
+//   evidence/decision   §7 single decision entry + route adapters
 //   evidence            §2 chunk validation + §8 public compatibility facade
 
 import { createHash } from 'node:crypto';
@@ -44,10 +44,10 @@ import {
   type B1EvidenceRole,
   type B1ResolvedEvidence,
   type B1SourceChunkInput,
-} from './evidence-types.js';
-import { resolveQuoteContext } from './evidence-structure.js';
-import { b1ValueTextHasBlockedStructure, markB1ValueOverlay, tokenizeB1Capped } from './evidence-tokenizer.js';
-import { isB1DirectSkillContext } from './evidence-decision.js';
+} from './evidence/types.js';
+import { resolveQuoteContext } from './evidence/structure.js';
+import { b1ValueTextHasBlockedStructure, markB1ValueOverlay, tokenizeB1Capped } from './evidence/tokenizer.js';
+import { isB1DirectSkillContext } from './evidence/decision.js';
 
 export {
   B1_EVIDENCE_VERSION,
@@ -61,7 +61,7 @@ export {
   B1_SHA256_HEX_RE,
   B1_ROLES,
   B1_EVIDENCE_QUOTE_KINDS,
-} from './evidence-types.js';
+} from './evidence/types.js';
 export type {
   B1EvidenceRole,
   B1QuoteKind,
@@ -89,9 +89,9 @@ export type {
   B1EvidenceContextInput,
   B1Stage2Output,
   B1Stage2Route,
-} from './evidence-types.js';
-export { B1_STAGE2_OUTPUTS, B1_STAGE2_ELIGIBLE_REASONS } from './evidence-types.js';
-export { resolveQuoteContext } from './evidence-structure.js';
+} from './evidence/types.js';
+export { B1_STAGE2_OUTPUTS, B1_STAGE2_ELIGIBLE_REASONS } from './evidence/types.js';
+export { resolveQuoteContext } from './evidence/structure.js';
 export {
   classifyB1Directness,
   hasPastedExternalContent,
@@ -101,7 +101,7 @@ export {
   parseB1Stage2Output,
   stage2OutputCanGrantExplicit,
   isB1Stage2Output,
-} from './evidence-decision.js';
+} from './evidence/decision.js';
 
 /** `sourceChunkId = "c_" + sha256(agentId\0threadId\0messageId\0role\0chunkIndex\0contentHash).slice(0,40)`. */
 export function computeB1SourceChunkId(input: B1SourceChunkInput): string {

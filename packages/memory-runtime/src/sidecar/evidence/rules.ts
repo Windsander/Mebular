@@ -1,6 +1,6 @@
 // B1 evidence Phase B closed positive rules (S1, S2, S3, S4, S6).
-import { type B1EvidenceSupportCode } from './evidence-types.js';
-import { b1SpanFindClosedCue, b1ValueTextHasBlockedStructure, tokenizeB1Capped, type B1Token } from './evidence-tokenizer.js';
+import { type B1EvidenceSupportCode } from './types.js';
+import { b1SpanFindClosedCue, b1ValueTextHasBlockedStructure, tokenizeB1Capped, type B1Token } from './tokenizer.js';
 import {
   b1ChineseDirectiveSlotText,
   b1DirectiveBareValueValid,
@@ -16,7 +16,7 @@ import {
   parseB1Structure,
   trimB1EdgePunctuation,
   type B1SentenceView,
-} from './evidence-structure.js';
+} from './structure.js';
 
 export interface B1PositiveMatch { ruleId: B1EvidenceSupportCode; supports: B1EvidenceSupportCode; clauseId: string; }
 

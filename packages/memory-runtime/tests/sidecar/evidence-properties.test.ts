@@ -18,8 +18,8 @@ import {
   type B1EvidenceDecision,
 } from '../../src/sidecar/evidence.js';
 import { evaluateB1Candidate } from '../../src/sidecar/role-policy.js';
-import { b1SlotMatchesValue } from '../../src/sidecar/evidence-structure.js';
-import { B1_EVIDENCE_GRAMMAR_V1, b1GrammarList, type B1GrammarCategory } from '../../src/sidecar/evidence-grammar.js';
+import { b1SlotMatchesValue } from '../../src/sidecar/evidence/structure.js';
+import { B1_EVIDENCE_GRAMMAR_V1, b1GrammarList, type B1GrammarCategory } from '../../src/sidecar/evidence/grammar.js';
 import {
   B1_NORMALIZATION_UNICODE_VERSION,
   B1_NORMALIZATION_VERSION,
@@ -36,7 +36,7 @@ import {
   isB1P2DbOpaqueAtomV3,
   markB1ValueOverlay,
   tokenizeB1Capped,
-} from '../../src/sidecar/evidence-tokenizer.js';
+} from '../../src/sidecar/evidence/tokenizer.js';
 
 function cpuMsSince(start: NodeJS.CpuUsage): number {
   const delta = process.cpuUsage(start);
@@ -2566,9 +2566,9 @@ describe('evidence/properties: W1 v3 formal predicate, dual bindings, Q4/Q6/Q7/Q
   });
 
   it('Q4 executes blocker priority on multi-blocker arrays and exact reason on single-cause vectors', () => {
-    const decisionSrc = readFileSync('packages/memory-runtime/src/sidecar/evidence-decision.ts', 'utf8');
+    const decisionSrc = readFileSync('packages/memory-runtime/src/sidecar/evidence/decision.ts', 'utf8');
     expect(createHash('sha256').update(decisionSrc, 'utf8').digest('hex'))
-      .toBe('eff1f22797eebe2c2bcccc46a6a1dd4d749540620d9ec7d747ad340b5b64bffa');
+      .toBe('91574773efae53d6141d4db7bc5a5461ace5c6b6b2bc8605cd96f0ae9c0999af');
     const blockMatch = /const B1_BLOCKER_PRIORITY[^=]*=\s*\[([\s\S]*?)\];/u.exec(decisionSrc);
     expect(blockMatch).toBeTruthy();
     const priority = [...blockMatch![1]!.matchAll(/'([A-Z_]+)'/gu)].map((m) => m[1]!);
@@ -2613,7 +2613,7 @@ describe('evidence/properties: W1 v3 formal predicate, dual bindings, Q4/Q6/Q7/Q
   });
 
   it('Q6 fixes classifyB1Directness to assertion profile and pins call-site literal', () => {
-    const decisionSrc = readFileSync('packages/memory-runtime/src/sidecar/evidence-decision.ts', 'utf8');
+    const decisionSrc = readFileSync('packages/memory-runtime/src/sidecar/evidence/decision.ts', 'utf8');
     const fnMatch = /export function classifyB1Directness\([\s\S]*?\n\}/u.exec(decisionSrc);
     expect(fnMatch).toBeTruthy();
     const body = fnMatch![0];
@@ -4524,7 +4524,7 @@ describe('evidence/v3.5 formal Jest mutation-kill vectors (JEST-SRC-KILL)', () =
   });
 
   it('JEST-SRC-KILL M09, M62: source-level inner-loop refold prohibition and topConst open-wordlist prohibition', () => {
-    const tokSrc = readFileSync('packages/memory-runtime/src/sidecar/evidence-tokenizer.ts', 'utf8');
+    const tokSrc = readFileSync('packages/memory-runtime/src/sidecar/evidence/tokenizer.ts', 'utf8');
     expect(tokSrc.includes('acc += foldB1ClosedToken(m.token.norm);')).toBe(false);
     expect(tokSrc.includes('B1_EXTRA_VENDOR_HINTS')).toBe(false);
   });

@@ -5,12 +5,12 @@ import {
   B1_DIRECTNESS_LIMITS,
   type B1EvidenceBlockerCode,
   type B1EvidenceProfile,
-} from './evidence-types.js';
+} from './types.js';
 import {
   b1GrammarIsClosedWord,
   isB1GrammarToken,
   type B1GrammarCategory,
-} from './evidence-grammar.js';
+} from './grammar.js';
 import {
   b1SpanFindClosedCue,
   b1SpanHasLeadingDetArticleGlue,
@@ -23,7 +23,7 @@ import {
   tokenMatchesB1GluedCategory,
   tokenizeB1Capped,
   type B1Token,
-} from './evidence-tokenizer.js';
+} from './tokenizer.js';
 import {
   b1ChineseDirectiveSlotFromText,
   b1ClauseHasCategoryCue,
@@ -40,7 +40,7 @@ import {
   trimB1EdgePunctuation,
   type B1ClauseView,
   type B1SentenceView,
-} from './evidence-structure.js';
+} from './structure.js';
 
 export interface B1BlockerHit {
   readonly code: B1EvidenceBlockerCode;

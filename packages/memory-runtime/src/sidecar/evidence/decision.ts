@@ -19,7 +19,8 @@ import {
   type B1Stage2Output,
   type B1Stage2Route,
 } from './types.js';
-import { B1_EVIDENCE_GRAMMAR_HASH, B1_EVIDENCE_GRAMMAR_VERSION, b1GrammarList } from './grammar.js';
+import { runInSharedStepBudget, BudgetExceededError } from './lexicon/step-budget.js';
+import { E as LEXICON_ENGINE } from './lexicon/engine-singleton.js';
 import {
   normalizeB1PossessiveSpacing,
   scanB1Delimiters,
@@ -38,70 +39,9 @@ import {
 import { collectB1Blockers } from './blockers.js';
 import { matchB1PositiveRules, matchB1S4Directive } from './rules.js';
 
-const B1_BLOCKER_PRIORITY: readonly B1EvidenceBlockerCode[] = [
-  'SCOPE_TRUNCATED', 'SCOPE_OR_STRUCTURE_AMBIGUOUS',
-  'PASTED_FENCE', 'PASTED_BLOCKQUOTE', 'URL', 'TOOL_PAYLOAD', 'STRUCTURED_PAYLOAD',
-  'EXTERNAL_SOURCE_FRAME', 'COLON_ATTRIBUTION', 'SUMMARY_ONLY',
-  'HEARSAY_EVIDENTIAL', 'REPORTED_SPEECH', 'REASON_EFFECT',
-  'QUOTED_OR_NESTED', 'MIXED', 'UNCLOSED_DELIMITER',
-  'THIRD_PARTY_OWNER', 'THIRD_PARTY_HOLDER', 'POSSESSIVE_CHAIN',
-  'THIRD_PARTY_SUBJECT', 'THIRD_PARTY_MATRIX_EMBEDDED', 'TRAILING_ATTRIBUTION',
-  'PARENTHETICAL_ATTRIBUTION', 'BRACKET_ATTRIBUTION',
-  'PASSIVE_NON_USER_AGENT', 'PASSIVE_AGENTLESS', 'VENDOR_ORIGIN',
-  'PREPOSITIONAL_ATTRIBUTION', 'ANAPHOR_ATTRIBUTION', 'CANDIDATE_HEAD_ATTRIBUTION',
-  'EMBEDDED_FIRST_PERSON_ATTRIBUTION', 'PRIOR_ATTRIBUTION', 'DIFFERENT_VALUE_PREFERENCE',
-  'UNRELATED_SENTENCE', 'NON_DIRECTIVE_RELATED_SENTENCE', 'UNSUPPORTED_SYMBOL_OR_SCRIPT',
-  'NEGATION', 'QUESTION', 'CONDITIONAL', 'MODAL_POSSIBLE', 'PURPOSE', 'GENERIC_YOU',
-  'HISTORICAL_CURRENT_PREF', 'VALUE_IN_BLOCKED_CLAUSE', 'BLOCKER_CAP',
-];
+const B1_BLOCKER_PRIORITY: readonly B1EvidenceBlockerCode[] = Object.freeze([...LEXICON_ENGINE.view.policy.blockerPriority] as B1EvidenceBlockerCode[]);
 
-const B1_LEGACY_RULE_BY_BLOCKER: Readonly<Record<B1EvidenceBlockerCode, B1DirectnessRuleId>> = Object.freeze({
-  SCOPE_TRUNCATED: 'scope_truncated',
-  SCOPE_OR_STRUCTURE_AMBIGUOUS: 'scope_truncated',
-  BLOCKER_CAP: 'scope_truncated',
-  PASTED_FENCE: 'pasted_fence',
-  PASTED_BLOCKQUOTE: 'pasted_blockquote',
-  URL: 'external_url',
-  TOOL_PAYLOAD: 'structured_payload',
-  STRUCTURED_PAYLOAD: 'structured_payload',
-  SUMMARY_ONLY: 'missing_direct_support',
-  EXTERNAL_SOURCE_FRAME: 'external_source',
-  COLON_ATTRIBUTION: 'external_source',
-  HEARSAY_EVIDENTIAL: 'hearsay',
-  REPORTED_SPEECH: 'reported_speech',
-  QUOTED_OR_NESTED: 'external_quote',
-  MIXED: 'external_quote',
-  UNCLOSED_DELIMITER: 'external_quote',
-  THIRD_PARTY_SUBJECT: 'third_party_attribution',
-  THIRD_PARTY_OWNER: 'third_party_owner',
-  THIRD_PARTY_HOLDER: 'third_party_owner',
-  POSSESSIVE_CHAIN: 'third_party_owner',
-  THIRD_PARTY_MATRIX_EMBEDDED: 'third_party_attribution',
-  TRAILING_ATTRIBUTION: 'third_party_attribution',
-  PARENTHETICAL_ATTRIBUTION: 'third_party_attribution',
-  BRACKET_ATTRIBUTION: 'third_party_attribution',
-  PASSIVE_NON_USER_AGENT: 'third_party_attribution',
-  PASSIVE_AGENTLESS: 'third_party_attribution',
-  VALUE_IN_BLOCKED_CLAUSE: 'third_party_attribution',
-  VENDOR_ORIGIN: 'third_party_attribution',
-  PREPOSITIONAL_ATTRIBUTION: 'third_party_attribution',
-  ANAPHOR_ATTRIBUTION: 'third_party_attribution',
-  CANDIDATE_HEAD_ATTRIBUTION: 'third_party_attribution',
-  EMBEDDED_FIRST_PERSON_ATTRIBUTION: 'third_party_attribution',
-  PRIOR_ATTRIBUTION: 'third_party_attribution',
-  DIFFERENT_VALUE_PREFERENCE: 'missing_direct_support',
-  NON_DIRECTIVE_RELATED_SENTENCE: 'missing_direct_support',
-  UNRELATED_SENTENCE: 'third_party_attribution',
-  UNSUPPORTED_SYMBOL_OR_SCRIPT: 'third_party_attribution',
-  NEGATION: 'missing_direct_support',
-  QUESTION: 'missing_direct_support',
-  CONDITIONAL: 'missing_direct_support',
-  MODAL_POSSIBLE: 'missing_direct_support',
-  PURPOSE: 'missing_direct_support',
-  GENERIC_YOU: 'missing_direct_support',
-  HISTORICAL_CURRENT_PREF: 'missing_direct_support',
-  REASON_EFFECT: 'missing_direct_support',
-});
+const B1_LEGACY_RULE_BY_BLOCKER = Object.freeze({ ...LEXICON_ENGINE.view.policy.legacyRuleByBlocker }) as Readonly<Record<B1EvidenceBlockerCode, B1DirectnessRuleId>>;
 
 function selectPrimaryBlocker(blockers: readonly B1EvidenceBlocker[]): B1EvidenceBlocker | null {
   if (blockers.length === 0) return null;
@@ -147,57 +87,8 @@ function computeB1Scope(
   });
 }
 
-function sentenceHasB1LooseSelfPossessiveShape(sentence: B1SentenceView): boolean {
-  if (!sentence.valuePresent) return false;
-  const tokens = b1SentencePlainTokens(sentence);
-  if (tokens.length === 0) return false;
-  const first = tokens[0]!;
-  if (first.kind === 'word' && (first.norm === 'my' || first.norm === 'our')) {
-    const valueIndex = tokens.findIndex((token) => token.isValue);
-    let schemaIndex = -1;
-    let copulaIndex = -1;
-    for (let index = 1; index < tokens.length; index += 1) {
-      const token = tokens[index]!;
-      if (schemaIndex < 0 && token.kind === 'word' && b1TokenInCategory(token, 'schemaEn')) schemaIndex = index;
-      if (copulaIndex < 0 && token.kind === 'word' && b1TokenInCategory(token, 'enCopula')) copulaIndex = index;
-    }
-    if (schemaIndex > 1 && copulaIndex > schemaIndex && valueIndex > copulaIndex) return true;
-  }
-  const text = sentence.text.trim();
-  if (text.startsWith('我的') && (text.includes('是') || text.includes('为'))) {
-    for (const schema of b1GrammarList('schemaZh')) {
-      if (text.slice(2).includes(schema)) return true;
-    }
-  }
-  return false;
-}
-
-function sentenceHasB1BareEvaluationShape(sentence: B1SentenceView): boolean {
-  if (!sentence.valuePresent) return false;
-  const tokens = b1SentencePlainTokens(sentence);
-  if (tokens.length === 0 || !tokens[0]!.isValue) return false;
-  return tokens.some((token) => token.kind === 'word' && b1TokenInCategory(token, 'enCopula'));
-}
-
-function sentenceHasB1AmbiguousCoordinatedSubject(sentence: B1SentenceView): boolean {
-  const tokens = b1SentencePlainTokens(sentence);
-  if (tokens.length < 4) return false;
-  const first = tokens[0]!;
-  if (!(first.kind === 'word' && (first.norm === 'i' || first.norm === 'we'))) return false;
-  const second = tokens[1]!;
-  if (!(second.kind === 'word' && (second.norm === 'and' || second.norm === 'or'))) return false;
-  const valueIndex = tokens.findIndex((token) => token.isValue);
-  if (valueIndex < 0) return false;
-  return tokens.slice(2, valueIndex).some((token) => token.kind === 'word' && !token.isValue);
-}
-
 function detectB1SoftReason(text: string, assertedValue: string | undefined): B1EvidenceReason {
-  const sentences = parseB1Structure(text, assertedValue);
-  if (sentences.some((sentence) => sentenceHasB1AmbiguousCoordinatedSubject(sentence))) return 'AMBIGUOUS_ANCHOR';
-  if (sentences.some((sentence) => sentenceHasB1LooseSelfPossessiveShape(sentence))) return 'MODIFIER_UNRESOLVED';
-  if (!sentences.some((sentence) => sentence.valuePresent)) return 'NO_POSITIVE_SUPPORT';
-  if (sentences.some((sentence) => sentenceHasB1BareEvaluationShape(sentence))) return 'NO_POSITIVE_SUPPORT';
-  return 'UNRECOGNIZED_STRUCTURE';
+  return LEXICON_ENGINE.decision.detectB1SoftReason(text, assertedValue) as B1EvidenceReason;
 }
 
 function governanceDecision(
@@ -210,13 +101,13 @@ function governanceDecision(
 ): B1EvidenceDecision {
   return Object.freeze({
     outcome,
-    ruleId: `${B1_EVIDENCE_RULE_PREFIX}${ruleCode}`,
+    ruleId: `${LEXICON_ENGINE.view.compatibility.rulePrefix}${ruleCode}`,
     reason,
-    blockers: Object.freeze([...blockers]),
-    supports: Object.freeze([...supports]),
+    blockers: Object.freeze(blockers.map((blocker) => (Object.isFrozen(blocker) ? blocker : Object.freeze({ ...blocker })))),
+    supports: Object.freeze(supports.map((support) => (Object.isFrozen(support) ? support : Object.freeze({ ...support })))),
     scope,
-    grammarVersion: B1_EVIDENCE_GRAMMAR_VERSION,
-    grammarHash: B1_EVIDENCE_GRAMMAR_HASH,
+    grammarVersion: LEXICON_ENGINE.view.decisionGrammarVersion,
+    grammarHash: LEXICON_ENGINE.view.decisionGrammarHash,
   });
 }
 
@@ -262,6 +153,8 @@ export function classifyB1Evidence(
   optionsOrContext?: B1ClassifyEvidenceOptions | B1EvidenceContextInput,
   maybeOptions?: B1ClassifyEvidenceOptions,
 ): B1EvidenceDecision {
+  try {
+    return runInSharedStepBudget(LEXICON_ENGINE.view.maxDecisionSharedSteps, () => {
   const context = isEvidenceContextInput(optionsOrContext) ? optionsOrContext : null;
   const options = maybeOptions ?? (context
     ? { profile: context.profile }
@@ -312,11 +205,18 @@ export function classifyB1Evidence(
   }
   const positive = matchB1PositiveRules(safeText, value, profile);
   if (positive) {
-    const supports: B1EvidenceSupport[] = [{ code: positive.supports, clauseId: positive.clauseId }];
+    const supports: B1EvidenceSupport[] = [Object.freeze({ code: positive.supports, clauseId: positive.clauseId })];
     return governanceDecision('direct', positive.ruleId, 'DIRECT', [], supports, scope);
   }
   const reason = detectB1SoftReason(safeText, value);
   return governanceDecision('undecided', reason, reason, [], [], scope);
+    });
+  } catch (error) {
+    if (error instanceof BudgetExceededError || (error as { code?: string } | null)?.code === 'SCOPE_OR_TOKEN_CAP') {
+      return cappedDecision(typeof text === 'string' ? text.length : 0);
+    }
+    throw error;
+  }
 }
 
 function directnessRuleIdFor(decision: B1EvidenceDecision): B1DirectnessRuleId {

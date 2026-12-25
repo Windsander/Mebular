@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "u1-static-gate-nonweakening-report-v1",
+  "testFilePath": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+  "staticGateTestFileSha256": "79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef",
+  "staticGateTestFileSha256MatchesG0H": true,
+  "scenarios": {
+    "cleanControlBaseline": {
+      "label": "clean-baseline",
+      "jestExitCode": 0,
+      "numTotalTests": 4,
+      "numPassedTests": 1,
+      "numFailedTests": 0,
+      "durationMs": 6262,
+      "failedMessageSample": ""
+    },
+    "cleanControlU1": {
+      "label": "clean-u1",
+      "jestExitCode": 0,
+      "numTotalTests": 4,
+      "numPassedTests": 1,
+      "numFailedTests": 0,
+      "durationMs": 4767,
+      "failedMessageSample": ""
+    },
+    "mutAOnBaseline": {
+      "label": "mutA-baseline",
+      "jestExitCode": 1,
+      "numTotalTests": 4,
+      "numPassedTests": 0,
+      "numFailedTests": 1,
+      "durationMs": 4130,
+      "failedMessageSample": "Error: expect(received).toMatchObject(expected)\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   \"unexpected\": Array [],\n+   \"unexpected\": Array [\n+     \"./model-tuple.js\",\n+   ],\n  }"
+    },
+    "mutAOnU1": {
+      "label": "mutA-u1",
+      "jestExitCode": 1,
+      "numTotalTests": 4,
+      "numPassedTests": 0,
+      "numFailedTests": 1,
+      "durationMs": 3990,
+      "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 8\n\n- Array []\n+ Array [\n+   Object {\n+     \"file\": \"evidence.ts\",\n+     \"unexpected\": Array [\n+       \"./model-tuple.js\",\n+     ],\n+   },\n+ ]"
+    },
+    "mutBOnBaseline": {
+      "label": "mutB-baseline",
+      "jestExitCode": 1,
+      "numTotalTests": 4,
+      "numPassedTests": 0,
+      "numFailedTests": 1,
+      "durationMs": 3301,
+      "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
+    },
+    "mutBOnU1": {
+      "label": "mutB-u1",
+      "jestExitCode": 1,
+      "numTotalTests": 4,
+      "numPassedTests": 0,
+      "numFailedTests": 1,
+      "durationMs": 4114,
+      "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
+    }
+  },
+  "summary": {
+    "cleanControlBaseline": true,
+    "cleanControlU1": true,
+    "mutAOnBaseline": true,
+    "mutAOnU1": true,
+    "mutBOnBaseline": true,
+    "mutBOnU1": true
+  },
+  "pass": true
+}

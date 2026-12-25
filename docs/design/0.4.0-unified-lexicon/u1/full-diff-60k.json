@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "u1-full-differential-verification-v1",
+  "N": 60000,
+  "durationMs": 408243,
+  "mismatchCounts": {
+    "classifyB1Evidence": 0,
+    "classifyB1Directness": 0,
+    "collectB1Blockers": 0,
+    "matchB1PositiveRules": 0,
+    "parseB1Structure": 0,
+    "resolveQuoteContext": 0,
+    "hasPastedExternalContent": 0,
+    "isDirectUserStatementContext": 0,
+    "routeUndecided": 0,
+    "parseB1Stage2Output": 0
+  },
+  "totalMismatchCount": 0,
+  "samples": {},
+  "o1SeedGrammarAnchorObservedOnDirect": {
+    "grammarVersion": "b1-evidence-grammar-v4",
+    "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+    "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION"
+  },
+  "budgetSharingIdentityChecks": [
+    {
+      "s": "I use VS Code",
+      "topBudgetCreatedCount": 1,
+      "distinctBudgetRefsInSubcalls": 1,
+      "singleSharedBudget": true
+    },
+    {
+      "s": "我觉得我喜欢使用 Zed",
+      "topBudgetCreatedCount": 1,
+      "distinctBudgetRefsInSubcalls": 1,
+      "singleSharedBudget": true
+    },
+    {
+      "s": "My editor is dark because I like it",
+      "topBudgetCreatedCount": 1,
+      "distinctBudgetRefsInSubcalls": 1,
+      "singleSharedBudget": true
+    },
+    {
+      "s": "Please use Vim",
+      "topBudgetCreatedCount": 1,
+      "distinctBudgetRefsInSubcalls": 1,
+      "singleSharedBudget": true
+    }
+  ],
+  "allBudgetSharingIdentityPass": true,
+  "budgetExhaustionFailClosed": {
+    "pass": true,
+    "result": {
+      "outcome": "undecided",
+      "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP",
+      "reason": "SCOPE_OR_TOKEN_CAP",
+      "blockers": [],
+      "supports": [],
+      "scope": {
+        "start": 0,
+        "end": 47,
+        "truncated": true,
+        "capped": true,
+        "windowCodeUnits": 2048,
+        "tokenCount": 0,
+        "clauseCount": 0,
+        "sentenceCount": 0,
+        "maxNesting": 0,
+        "blockerCount": 0
+      },
+      "grammarVersion": "b1-evidence-grammar-v4",
+      "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
+    }
+  },
+  "maxStepsObservedInSample2000": 46541,
+  "pass": true
+}

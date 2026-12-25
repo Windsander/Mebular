@@ -1,0 +1,312 @@
+{
+  "schemaVersion": "u1-protected-layout-verification-v1",
+  "pass": true,
+  "totalChecks": 29,
+  "passedChecks": 29,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/role-policy.ts",
+      "pass": true,
+      "detail": {
+        "expected": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+        "base": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+        "now": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+        "bytes": 20076
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/trust-score.ts",
+      "pass": true,
+      "detail": {
+        "expected": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+        "base": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+        "now": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+        "bytes": 5471
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/normalization.ts",
+      "pass": true,
+      "detail": {
+        "expected": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+        "base": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+        "now": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+        "bytes": 10718
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "pass": true,
+      "detail": {
+        "expected": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+        "base": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+        "now": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+        "bytes": 5847
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "pass": true,
+      "detail": {
+        "expected": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+        "base": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+        "now": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+        "bytes": 4940
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "pass": true,
+      "detail": {
+        "expected": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+        "base": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+        "now": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+        "bytes": 2085
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "pass": true,
+      "detail": {
+        "expected": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+        "base": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+        "now": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+        "bytes": 15532
+      }
+    },
+    {
+      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "pass": true,
+      "detail": {
+        "expected": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+        "base": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+        "now": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+        "bytes": 2269
+      }
+    },
+    {
+      "id": "protected-zero-diff:tests/mcp/memory-capability-ab.test.mjs",
+      "pass": true,
+      "detail": {
+        "expected": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+        "base": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+        "now": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+        "bytes": 141211
+      }
+    },
+    {
+      "id": "protected-zero-diff:tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "pass": true,
+      "detail": {
+        "expected": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+        "base": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+        "now": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+        "bytes": 57369
+      }
+    },
+    {
+      "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+      "pass": true,
+      "detail": {
+        "baseSha": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
+        "nowSha": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9"
+      }
+    },
+    {
+      "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+      "pass": true,
+      "detail": {
+        "baseSha": "1441b0f6dcbbb5694fb406f27d9e11943a6114e2d14e8ee38ee82a2a60a94750",
+        "nowSha": "1441b0f6dcbbb5694fb406f27d9e11943a6114e2d14e8ee38ee82a2a60a94750"
+      }
+    },
+    {
+      "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+      "pass": true,
+      "detail": {
+        "baseSha": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe",
+        "nowSha": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe"
+      }
+    },
+    {
+      "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+      "pass": true,
+      "detail": {
+        "baseSha": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0",
+        "nowSha": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0"
+      }
+    },
+    {
+      "id": "g0h-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+      "pass": true,
+      "detail": {
+        "expectedSha": "79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef",
+        "nowSha": "79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef"
+      }
+    },
+    {
+      "id": "g0h-migrated-test-sha:packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+      "pass": true,
+      "detail": {
+        "expectedSha": "e8828e8c60f679f483d9a386cbe06405fb2ee025beaded9caa4b4f493299cee3",
+        "nowSha": "e8828e8c60f679f483d9a386cbe06405fb2ee025beaded9caa4b4f493299cee3"
+      }
+    },
+    {
+      "id": "g0h-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+      "pass": true,
+      "detail": {
+        "expectedSha": "710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772",
+        "nowSha": "710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772"
+      }
+    },
+    {
+      "id": "sidecar-root-zero-new-ts",
+      "pass": true,
+      "detail": {
+        "rootTsCount": 45,
+        "newRootTs": []
+      }
+    },
+    {
+      "id": "lexicon-K13-module-paths-exact",
+      "pass": true,
+      "detail": {
+        "lexiconTs": [
+          "blockers-core.ts",
+          "decision-core.ts",
+          "engine-singleton.ts",
+          "grammar-view-helpers.ts",
+          "gray-core.ts",
+          "hard-limits.ts",
+          "index.ts",
+          "lexicon-view.ts",
+          "rules-core.ts",
+          "seed-packs.ts",
+          "step-budget.ts",
+          "structure-core.ts",
+          "tokenizer-core.ts"
+        ],
+        "expectedLexiconNames": [
+          "blockers-core.ts",
+          "decision-core.ts",
+          "engine-singleton.ts",
+          "grammar-view-helpers.ts",
+          "gray-core.ts",
+          "hard-limits.ts",
+          "index.ts",
+          "lexicon-view.ts",
+          "rules-core.ts",
+          "seed-packs.ts",
+          "step-budget.ts",
+          "structure-core.ts",
+          "tokenizer-core.ts"
+        ]
+      }
+    },
+    {
+      "id": "preview-manifest-86-plus-K-formula",
+      "pass": true,
+      "detail": {
+        "sidecarTsCount": 99,
+        "expected": 99,
+        "derived": 396
+      }
+    },
+    {
+      "id": "preview-module-paths-under-lexicon-dir",
+      "pass": true,
+      "detail": 13
+    },
+    {
+      "id": "no-ts-nocheck-in-evidence-sources",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "hot-path-purity-no-io-env-random-dynamic-regex",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "id": "frozen-doc-sha:W1-evidence-unified-lexicon-contract-v4-final.md",
+      "pass": true,
+      "detail": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8"
+    },
+    {
+      "id": "frozen-doc-sha:W1-evidence-unified-lexicon-contract-v4.manifest.json",
+      "pass": true,
+      "detail": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8"
+    },
+    {
+      "id": "frozen-doc-sha:canonical-artifacts-ledger.json",
+      "pass": true,
+      "detail": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff"
+    },
+    {
+      "id": "frozen-doc-sha:G0-FORMAL-FREEZE-RECORD-20261225.json",
+      "pass": true,
+      "detail": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627"
+    },
+    {
+      "id": "v4-manifest-supersedes-v3.5-reference-preserved",
+      "pass": true,
+      "detail": {
+        "predecessorContractSha256": "2256bd729123fa8f3ee0463c597d12d2fb8ac4b8ee618cf31585820977f49450",
+        "predecessorManifestSha256": "ec348bb75cfb94431481563d071fdc12a30aef0c1525b443d7626e16c632724b",
+        "successorContractSha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+        "freezeCommitSha": null,
+        "freezeCommitNote": "G0 artifacts remain in private mktemp with zero repository commits until U1; U1 branch must commit v4 contract/manifest and record freeze commit SHA in project ledger.",
+        "effectiveOrder": "v4 supersedes v3.5 for all future 0.4.0 Unified Lexicon work",
+        "freezeDate": "2026-12-25",
+        "freezeRecord": "verification/G0-FORMAL-FREEZE-RECORD-20261225.json"
+      }
+    },
+    {
+      "id": "b1-capability-release-gate-remains-false",
+      "pass": true,
+      "detail": {
+        "pluginMatch": true,
+        "sidecarMatch": true
+      }
+    }
+  ],
+  "frozenDocHashes": {
+    "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md": {
+      "expected": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "actual": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "pass": true
+    },
+    "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json": {
+      "expected": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+      "actual": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+      "pass": true
+    },
+    "docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json": {
+      "expected": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+      "actual": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+      "pass": true
+    },
+    "docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json": {
+      "expected": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+      "actual": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+      "pass": true
+    }
+  },
+  "lexiconModules": [
+    "blockers-core.ts",
+    "decision-core.ts",
+    "engine-singleton.ts",
+    "grammar-view-helpers.ts",
+    "gray-core.ts",
+    "hard-limits.ts",
+    "index.ts",
+    "lexicon-view.ts",
+    "rules-core.ts",
+    "seed-packs.ts",
+    "step-budget.ts",
+    "structure-core.ts",
+    "tokenizer-core.ts"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "u1-tokenizer-differential-verification-v1",
+  "N": 300000,
+  "durationMs": 189131,
+  "rawGrammarListDiff": 0,
+  "diffs": {
+    "tokenize": 0,
+    "fold": 0,
+    "surfaceFold": 0,
+    "possessive": 0,
+    "inflected": 0,
+    "gerund": 0,
+    "opaque": 0,
+    "valueBlocked": 0,
+    "closedCue": 0,
+    "leadingDetGlue": 0,
+    "gluedCat": 0,
+    "gluedStruct": 0,
+    "delimiters": 0,
+    "possSpacing": 0,
+    "overlay": 0
+  },
+  "totalDiffCount": 0,
+  "samples": {},
+  "pass": true
+}

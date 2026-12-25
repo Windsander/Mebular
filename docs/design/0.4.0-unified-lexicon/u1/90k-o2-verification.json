@@ -1,0 +1,143 @@
+{
+  "schemaVersion": "u1-o2-90k-verification-v1",
+  "cachePolicy": "clean-run-no-cache",
+  "pass": true,
+  "corpusSize": 90000,
+  "corpusSha256": "07d4e9465a6a009c80f90dedc0789f273fec47ee5517ae7c460658258a7f529a",
+  "durationsMs": {
+    "baseline": 240786,
+    "candidate": 279215
+  },
+  "seedAnchorO1": {
+    "pass": true,
+    "grammarVersion": "b1-evidence-grammar-v4",
+    "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+    "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION"
+  },
+  "baselineCounters": {
+    "corpusSize": 90000,
+    "domCount": 83087,
+    "cleanDomCount": 60992,
+    "predTrueCount": 14475,
+    "roleCheckedPredTrue": 4859,
+    "predRefDiff": 0,
+    "prodPredGuardDiffDom": 0,
+    "prodPredS1DiffDom": 0,
+    "cleanDomPredGuardS1Diff": 0,
+    "nonDomPredTrue": 0,
+    "guardRefGuardDiff": 0,
+    "predTrueNotDirect": 0,
+    "predTrueLegacyFalse": 0,
+    "predTrueCvmqFalse": 0,
+    "predTrueRoleFail": 0,
+    "guardPassWithoutOrigin": 0,
+    "originPredicateVsPassDiff": 0,
+    "guardBlockedCount": 72553,
+    "guardBlockedCheckedClassify": 90535,
+    "guardBlockedLaunderedDirect": 0,
+    "guardBlockedLegacyTrusted": 0
+  },
+  "candidateCounters": {
+    "corpusSize": 90000,
+    "domCount": 83087,
+    "cleanDomCount": 60992,
+    "predTrueCount": 14475,
+    "roleCheckedPredTrue": 4859,
+    "predRefDiff": 0,
+    "prodPredGuardDiffDom": 0,
+    "prodPredS1DiffDom": 0,
+    "cleanDomPredGuardS1Diff": 0,
+    "nonDomPredTrue": 0,
+    "guardRefGuardDiff": 0,
+    "predTrueNotDirect": 0,
+    "predTrueLegacyFalse": 0,
+    "predTrueCvmqFalse": 0,
+    "predTrueRoleFail": 0,
+    "guardPassWithoutOrigin": 0,
+    "originPredicateVsPassDiff": 0,
+    "guardBlockedCount": 72553,
+    "guardBlockedCheckedClassify": 90535,
+    "guardBlockedLaunderedDirect": 0,
+    "guardBlockedLegacyTrusted": 0
+  },
+  "countersEqualBase": true,
+  "criticalZeroPass": true,
+  "frozenChecks": {
+    "corpusSize": {
+      "expected": 90000,
+      "observed": 90000,
+      "pass": true
+    },
+    "predTrueCount": {
+      "expected": 14475,
+      "observed": 14475,
+      "pass": true
+    },
+    "domCount": {
+      "expected": 83087,
+      "observed": 83087,
+      "pass": true
+    },
+    "cleanDomCount": {
+      "expected": 60992,
+      "observed": 60992,
+      "pass": true
+    },
+    "roleCheckedPredTrue": {
+      "expected": 4859,
+      "observed": 4859,
+      "pass": true
+    },
+    "guardBlockedCount": {
+      "expected": 72553,
+      "observed": 72553,
+      "pass": true
+    },
+    "guardBlockedCheckedClassify": {
+      "expected": 90535,
+      "observed": 90535,
+      "pass": true
+    },
+    "preSeedMixedCount": {
+      "expected": 306,
+      "observed": 306,
+      "pass": true
+    },
+    "preSeedMixedPredTrue": {
+      "expected": 198,
+      "observed": 198,
+      "pass": true
+    }
+  },
+  "isB1P2DbOpaqueAtomV3VectorParity": {
+    "vectorsChecked": 90000,
+    "vectorDiffCount": 0
+  },
+  "p3d": {
+    "positivesCount": 157,
+    "positivesPass": 157,
+    "negativesCount": 36,
+    "negativesPredFalse": 36,
+    "cjkRetainedCount": 9,
+    "cjkRetainedPredFalse": 9
+  },
+  "nonSeedCompositionO1O2": {
+    "isSeed": false,
+    "decisionGrammarVersion": "evidence-lexicon-v4",
+    "decisionGrammarHash": "50b0593382ef53ac4e6281c5c219a82f28c5d2da08baf3c946248b1b8498e040",
+    "expectedActiveCompositionHash": "50b0593382ef53ac4e6281c5c219a82f28c5d2da08baf3c946248b1b8498e040",
+    "grammarFieldsMatchO1": true,
+    "isB1P2DbOpaqueAtomV3DiffCountVsSeed90k": 0,
+    "latticeUpwardViolations": 0,
+    "strictTighteningCount": 2,
+    "explicitTightProbePass": true,
+    "tightenPairProof": {
+      "input": "I use VS Code zxqtrigger99",
+      "seedOutcome": "undecided",
+      "tightOutcome": "not_direct",
+      "tightReason": "TOOL_PAYLOAD",
+      "routeUndecidedSeed": "stage2_eligible",
+      "routeUndecidedTight": "none"
+    }
+  }
+}

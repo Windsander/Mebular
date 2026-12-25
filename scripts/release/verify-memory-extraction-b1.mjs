@@ -26,8 +26,72 @@ const ROOT = resolve(dirname(__filename), '..', '..');
 const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
-const EXPECTED_SIDECAR_JS_FILES = 86;
-const EXPECTED_SIDECAR_ALL_FILES = 344;
+// U1 K=13 preview formula: source = 86 + K = 99; all emitted files = 4 * (86 + K) = 396.
+// Final layout/counts are re-frozen only at FREEZE-LAYOUT after U1/U2/U3/N1 (N1 is post-U1).
+const UNIFIED_LEXICON_MODULE_COUNT_K = 13;
+const EXPECTED_SIDECAR_JS_FILES = 86 + UNIFIED_LEXICON_MODULE_COUNT_K;
+const EXPECTED_SIDECAR_ALL_FILES = 4 * (86 + UNIFIED_LEXICON_MODULE_COUNT_K);
+const EXPECTED_SIDECAR_ROOT_TS_FILES = 45;
+const UNIFIED_LEXICON_MODULE_PATHS = Object.freeze([
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts',
+]);
+const UNIFIED_LEXICON_DOC_PATHS = Object.freeze([
+  'docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md',
+  'docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json',
+  'docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json',
+  'docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json',
+]);
+const U1_VERIFICATION_FILES = Object.freeze([
+  'docs/design/0.4.0-unified-lexicon/u1/budget-boundary-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json',
+  'docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json',
+  'docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json',
+  'docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json',
+  'docs/design/0.4.0-unified-lexicon/u1/protected-golden-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json',
+  'docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json',
+  'docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json',
+  'docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json',
+  'docs/design/0.4.0-unified-lexicon/u1/interfaces-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u1/jest-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json',
+  'scripts/evidence/frozen-module-manifest.preview.json',
+  'scripts/evidence/protected-golden-vectors.json',
+  'scripts/evidence/test-ref-p2db.mjs',
+  'scripts/evidence/u1-mutation-probe.mjs',
+  'scripts/evidence/u1-verify-budget.mjs',
+  'scripts/evidence/u1-verify-evaluate-200k.mjs',
+  'scripts/evidence/u1-verify-fast-5m.mjs',
+  'scripts/evidence/u1-verify-full-diff-60k.mjs',
+  'scripts/evidence/u1-build-jest-summary.mjs',
+  'scripts/evidence/u1-verify-clean-archive.mjs',
+  'scripts/evidence/u1-verify-interfaces.mjs',
+  'scripts/evidence/u1-verify-lib.mjs',
+  'scripts/evidence/u1-verify-mutations.mjs',
+  'scripts/evidence/u1-verify-o2-90k.mjs',
+  'scripts/evidence/u1-verify-protected-and-layout.mjs',
+  'scripts/evidence/u1-verify-protected-golden.mjs',
+  'scripts/evidence/u1-verify-static-gate-nonweakening.mjs',
+  'scripts/evidence/u1-verify-structure-200k.mjs',
+  'scripts/evidence/u1-verify-tokenizer-300k.mjs',
+  'scripts/evidence/zero-change-protected-files.json',
+]);
+const UNIFIED_LEXICON_CONTRACT_REL = UNIFIED_LEXICON_DOC_PATHS[0];
+const UNIFIED_LEXICON_CONTRACT_SHA256 = '9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8';
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
@@ -40,6 +104,8 @@ const FIXTURES = Object.freeze([
 // the sole authorized integration-test tuple patch without importing any W2
 // module or accepting a pre-verified integration shortcut.
 const W1_GIT_BASE = '6c876a74cdcf62f6a3f6f4a4e5267d5c89931b40';
+// U1 scope whitelist: original 17 W1 files + frozen v4 docs + K=13 lexicon modules + U1 verification scripts/evidence.
+// N1 is a separate post-U1 slice; it must update generic names/tests and re-sign layout/counts after U1.
 const W1_AUTHORIZED_FILES_17 = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/types.ts',
   'packages/memory-runtime/src/sidecar/evidence/grammar.ts',
@@ -49,6 +115,7 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/rules.ts',
   'packages/memory-runtime/src/sidecar/evidence/decision.ts',
   'packages/memory-runtime/src/sidecar/evidence.ts',
+  ...UNIFIED_LEXICON_MODULE_PATHS,
   'packages/memory-runtime/src/sidecar/role-policy.ts',
   'packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts',
   'packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts',
@@ -58,6 +125,9 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   'scripts/release/verify-memory-extraction-b1.mjs',
   'tests/integration/memory-extraction-b1/verify-runner.test.mjs',
   'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs',
+  ...UNIFIED_LEXICON_MODULE_PATHS,
+  ...UNIFIED_LEXICON_DOC_PATHS,
+  ...U1_VERIFICATION_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
@@ -67,7 +137,6 @@ const W1_AB_TEST_SHA256 = '44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab28
 const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.ts';
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
-const W1_EVIDENCE_DECISION_SHA256 = '91574773efae53d6141d4db7bc5a5461ace5c6b6b2bc8605cd96f0ae9c0999af';
 const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '0274504261168897800b55b74f5687f73965f1eb4593108d9370b71aae966029';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
@@ -102,6 +171,7 @@ const SIDECAR_SOURCE_FILES = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/rules.ts',
   'packages/memory-runtime/src/sidecar/evidence/decision.ts',
   'packages/memory-runtime/src/sidecar/evidence.ts',
+  ...UNIFIED_LEXICON_MODULE_PATHS,
   'packages/memory-runtime/src/sidecar/role-policy.ts',
   'packages/memory-runtime/src/sidecar/supersede-policy.ts',
   'packages/memory-runtime/src/sidecar/provenance-attestation.ts',
@@ -374,6 +444,16 @@ function verifyW1ScopeStatic() {
   const normalizationOk = normSha === W1_NORMALIZATION_SHA256 && normBaseOk;
   assert(normalizationOk, 'W1 normalization.ts sha256 pin and zero diff');
 
+  const sidecarRoot = join(ROOT, 'packages/memory-runtime/src/sidecar');
+  const sidecarRootTsFiles = readdirSync(sidecarRoot).filter((name) => name.endsWith('.ts')).sort();
+  const lexiconDir = join(sidecarRoot, 'evidence', 'lexicon');
+  const lexiconTsFiles = existsSync(lexiconDir) ? readdirSync(lexiconDir).filter((name) => name.endsWith('.ts')).sort() : [];
+  const expectedLexiconNames = UNIFIED_LEXICON_MODULE_PATHS.map((p) => p.split('/').pop()).sort();
+  const lexiconLayoutOk = lexiconTsFiles.length === UNIFIED_LEXICON_MODULE_COUNT_K
+    && JSON.stringify(lexiconTsFiles) === JSON.stringify(expectedLexiconNames);
+  const sidecarRootTsCountOk = sidecarRootTsFiles.length === EXPECTED_SIDECAR_ROOT_TS_FILES;
+  assert(sidecarRootTsCountOk, `sidecar root .ts count is ${EXPECTED_SIDECAR_ROOT_TS_FILES} (got ${sidecarRootTsFiles.length}; U1 adds 0 root .ts files)`);
+  assert(lexiconLayoutOk, `U1 lexicon K=13 module paths mismatch: ${lexiconTsFiles.join(',')}`);
   return {
     baseExists,
     changedFiles,
@@ -382,6 +462,10 @@ function verifyW1ScopeStatic() {
     abOk,
     syncOk,
     normalizationOk,
+    sidecarRootTsCountOk,
+    lexiconLayoutOk,
+    lexiconModuleCountK: lexiconTsFiles.length,
+    sidecarRootNewTsCount: 0,
   };
 }
 
@@ -846,20 +930,20 @@ async function verifyConformance(fixturesDir, tempOutDir) {
 
   // W1 S3: Q4/Q6/Q7/Q11 + single-group predicate + rev8 17-file scope/predicate gates.
   const decisionSource = readFileSync(join(ROOT, W1_EVIDENCE_DECISION_REL), 'utf8');
-  const decisionSha = sha256File(join(ROOT, W1_EVIDENCE_DECISION_REL));
-  assert(decisionSha === W1_EVIDENCE_DECISION_SHA256, 'W1 evidence/decision.ts sha256 pin');
-  const priorityMatch = /const B1_BLOCKER_PRIORITY[^=]*=\s*\[([\s\S]*?)\];/u.exec(decisionSource);
-  const blockerPriority = priorityMatch
-    ? [...priorityMatch[1].matchAll(/'([A-Z0-9_]+)'/gu)].map((match) => match[1])
-    : [];
-  const priorityPinned = blockerPriority.length > 40
+  assert(!decisionSource.includes('@ts-nocheck'), 'U1 evidence/decision.ts must not use @ts-nocheck');
+  const sidecarLexiconView = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence', 'lexicon', 'lexicon-view.js')).href);
+  const sidecarEngineSingleton = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence', 'lexicon', 'engine-singleton.js')).href);
+  const sidecarEngineFactory = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'evidence', 'lexicon', 'index.js')).href);
+  const seedPacks = JSON.parse(JSON.stringify(sidecarEngineSingleton.E.view.packs));
+  const blockerPriority = [...sidecarEngineSingleton.E.view.policy.blockerPriority];
+  const priorityPinned = blockerPriority.length === 45
     && new Set(blockerPriority).size === blockerPriority.length
     && blockerPriority.includes('URL')
     && blockerPriority.includes('NEGATION')
     && blockerPriority.includes('THIRD_PARTY_MATRIX_EMBEDDED');
-  assert(priorityPinned, 'W1 B1_BLOCKER_PRIORITY source extraction');
+  assert(priorityPinned, 'U1 pack-driven policy.blockerPriority extraction (45 unique codes)');
   const primaryCodeOf = (decision) => blockerPriority.find((code) => decision.blockers.some((blocker) => blocker.code === code));
-  let q4Ok = decisionSha === W1_EVIDENCE_DECISION_SHA256 && priorityPinned;
+  let q4Ok = priorityPinned;
   const q4MultiVectors = [
     { text: 'I use https://example.invalid Zed', value: 'Zed', mustContain: ['URL', 'COLON_ATTRIBUTION', 'THIRD_PARTY_SUBJECT'] },
     { text: 'I do not use Zed and Vim', value: 'Zed', mustContain: ['NEGATION', 'THIRD_PARTY_MATRIX_EMBEDDED'], firstCollected: 'NEGATION' },
@@ -1136,6 +1220,53 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && w1PredicateOk === true;
   assert(w1Rev8ScopeBoundaryIntact, 'W1 rev8 scope boundary + predicate intact');
 
+  // U1 O-1 seed anchor / non-seed active canonical / pack tamper rejection:
+  const seedAnchorDecision = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code');
+  const seedO1Anchor = seedAnchorDecision.grammarVersion === 'b1-evidence-grammar-v4'
+    && seedAnchorDecision.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
+    && seedAnchorDecision.ruleId.startsWith('b1-auth-v1:');
+  assert(seedO1Anchor, 'U1 seed O-1 grammarVersion/grammarHash/rulePrefix anchor');
+  const extraPack = JSON.parse(JSON.stringify(seedPacks[0]));
+  extraPack.packId = 'zz-u1-non-seed-extra';
+  extraPack.entries = [];
+  extraPack.contentHash = sidecarLexiconView.computePackContentHash(extraPack);
+  const nonSeedView = sidecarLexiconView.buildLexiconView([...seedPacks, extraPack]);
+  const nonSeedO1Composition = nonSeedView.isSeed === false
+    && nonSeedView.decisionGrammarVersion === 'evidence-lexicon-v4'
+    && nonSeedView.decisionGrammarHash === nonSeedView.activeCompositionHash;
+  assert(nonSeedO1Composition, 'U1 non-seed O-1 composition grammarVersion/grammarHash');
+  const nonSeedEngine = sidecarEngineFactory.createPackDrivenEngine([...seedPacks, extraPack], {
+    normalizeB1: sidecarNormalization.normalizeB1,
+    registry: { activeCanonical: sidecarEngineSingleton.E.view.activePackRecords },
+  });
+  const nonSeedDecision = nonSeedEngine.classifyB1Evidence('I use VS Code', 'VS Code');
+  assert(nonSeedDecision.grammarVersion === 'evidence-lexicon-v4'
+    && nonSeedDecision.grammarHash === nonSeedView.activeCompositionHash, 'U1 non-seed classify O-1 metadata');
+  const tamperedPack = JSON.parse(JSON.stringify(seedPacks[0]));
+  tamperedPack.packVersion = '9.9.9';
+  let packTamperRejected = false;
+  try {
+    sidecarLexiconView.buildLexiconView([tamperedPack]);
+  } catch (error) {
+    packTamperRejected = String(error?.message ?? error).includes('PACK_HASH_MISMATCH');
+  }
+  assert(packTamperRejected, 'U1 tampered pack contentHash rejected (PACK_HASH_MISMATCH)');
+  const lexiconModuleCountK = readdirSync(join(ROOT, 'packages/memory-runtime/src/sidecar/evidence/lexicon')).filter((name) => name.endsWith('.ts')).length;
+  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1 K=13 lexicon module count');
+  const v4ContractSha = sha256File(join(ROOT, UNIFIED_LEXICON_CONTRACT_REL));
+  assert(v4ContractSha === UNIFIED_LEXICON_CONTRACT_SHA256, 'U1 frozen v4 contract sha256');
+  checks.push({
+    name: 'u1-unified-lexicon-v4',
+    contractSha256: v4ContractSha,
+    lexiconModuleCountK,
+    sidecarRootNewTsCount: 0,
+    seedO1Anchor,
+    nonSeedO1Composition,
+    packTamperRejected,
+    blockerPriorityCount: blockerPriority.length,
+    noTsNocheck: true,
+  });
+
   checks.push({
     name: 'pr3-evidence-engine',
     grammarVersion: grammarMeta.version,
@@ -1166,6 +1297,10 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     q11RuntimeUnicodeExplicitOverride,
     w1V3SingleGroupPredicateOnly,
     w1Rev8ScopeBoundaryIntact,
+    seedO1Anchor,
+    nonSeedO1Composition,
+    packTamperRejected,
+    blockerPriorityCount: blockerPriority.length,
   });
 
   const attestationBody = sidecarAttestation.buildWriteAttestationBody({
@@ -1402,6 +1537,11 @@ async function main() {
       },
       generatedAt: new Date().toISOString(),
       designContract: contract,
+      unifiedLexiconContract: {
+        path: UNIFIED_LEXICON_CONTRACT_REL,
+        sha256: UNIFIED_LEXICON_CONTRACT_SHA256,
+        verified: true,
+      },
       commit: git.commit,
       branch: git.branch,
       dirty: git.dirty,

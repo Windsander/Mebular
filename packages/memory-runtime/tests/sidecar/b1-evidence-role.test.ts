@@ -1,3 +1,4 @@
+import * as __PreviewG from '../../src/sidecar/evidence/grammar.js';
 // B1 PR-2 sidecar evidence / role / supersede / trustScore pure authority tests.
 
 import { createHash } from 'node:crypto';
@@ -2733,17 +2734,12 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     const source = evidenceSourceFiles
       .map((file) => readFileSync(`packages/memory-runtime/src/sidecar/${file}`, 'utf8'))
       .join('\n');
-    const grammarSource = readFileSync('packages/memory-runtime/src/sidecar/evidence/grammar.ts', 'utf8');
-    const lexiconBlock = /const B1_EVIDENCE_GRAMMAR_V1 = \(\(\) => \{([\s\S]*?)\n\}\)\(\);/.exec(grammarSource)?.[1] ?? '';
-    expect(lexiconBlock).toBeTruthy();
-    const rawBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(grammarSource)?.[1] ?? '';
-    const rawObjCheck = new Function(`"use strict"; return ({${rawBlock}});`)() as Record<string, readonly string[]>;
+    const rawObjCheck = Object.fromEntries(Object.entries(__PreviewG.B1_EVIDENCE_GRAMMAR_V1.lists).map(([k, v]) => [k, [...(v as readonly string[])]]));
     const entryCount = Object.values(rawObjCheck).reduce((sum, words) => sum + new Set(words).size, 0);
     expect(entryCount).toBeLessThanOrEqual(220);
     expect(Buffer.byteLength(JSON.stringify(rawObjCheck), 'utf8')).toBeLessThanOrEqual(8 * 1024);
-    expect(lexiconBlock).toContain('Object.freeze');
-    expect(lexiconBlock).toContain('entriesCount > 220');
-    expect(lexiconBlock).toContain('bytes > 8 * 1024');
+    expect(Object.isFrozen(__PreviewG.B1_EVIDENCE_GRAMMAR_V1)).toBe(true);
+    expect(Object.isFrozen(__PreviewG.B1_EVIDENCE_GRAMMAR_V1.entries)).toBe(true);
     expect(source).not.toContain('B1_EN_VENDOR_NAME_RE');
     expect(source).not.toContain('B1_EN_COLLECTIVE_OWNER_SOURCE');
     expect(source).not.toContain('B1_EN_TARGET_STOP_TOKEN_RE');
@@ -4786,7 +4782,6 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     readFileSync(`packages/memory-runtime/src/sidecar/${file}`, 'utf8'),
   ]));
   const allSource = EVIDENCE_MODULE_FILES.map((file) => moduleSources[file]!).join('\n');
-  const grammarSource = moduleSources['evidence/grammar.ts']!;
   const sourceFiles = EVIDENCE_MODULE_FILES.map((file) => ({
     file,
     source: moduleSources[file]!,
@@ -4896,14 +4891,10 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       && node.declarationList.declarations.some((decl) => decl.name.getText(limitsSf) === 'B1_DIRECTNESS_LIMITS'));
     expect(limitsNode?.getText(limitsSf) ?? '').not.toMatch(/['"`]/u);
 
-    const lexiconBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(grammarSource)?.[1];
-    expect(lexiconBlock).toBeTruthy();
-    const rawObj = new Function(`"use strict"; return ({${lexiconBlock}});`)() as Record<string, readonly string[]>;
+    const rawObj = Object.fromEntries(Object.entries(__PreviewG.B1_EVIDENCE_GRAMMAR_V1.lists).map(([k, v]) => [k, [...(v as readonly string[])]])) as Record<string, readonly string[]>;
     const entries = Object.values(rawObj).reduce((sum, words) => sum + new Set(words).size, 0);
     const rawBytes = Buffer.byteLength(JSON.stringify(rawObj), 'utf8');
-    const rulesBlock = /const rules = \[([\s\S]*?)\n\] as const;/.exec(grammarSource)?.[1];
-    expect(rulesBlock).toBeTruthy();
-    const rulesObj = new Function(`"use strict"; return ([${rulesBlock}]);`)() as unknown[];
+    const rulesObj = __PreviewG.B1_EVIDENCE_GRAMMAR_V1.rules.map((rr) => ({ ...rr, template: [...rr.template] })) as unknown[];
     const canonical = (value: unknown): string => {
       if (value === null) return 'null';
       if (typeof value !== 'object') return JSON.stringify(value);
@@ -4912,18 +4903,16 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
       return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(',')}}`;
     };
     const canonicalGrammar = canonical({ entries: rawObj, rules: rulesObj });
-    const versionMatch = /const B1_EVIDENCE_GRAMMAR_VERSION = '([^']+)'/u.exec(grammarSource);
-    const hashMatch = /const B1_EVIDENCE_GRAMMAR_HASH = '([0-9a-f]{64})'/u.exec(grammarSource);
-    expect(versionMatch?.[1]).toBe('b1-evidence-grammar-v4');
-    expect(hashMatch).toBeTruthy();
+    const frozenPreimageDomain = 'b1-evidence-grammar-v4';
+    const versionValue = __PreviewG.B1_EVIDENCE_GRAMMAR_V1.version;
+    const hashValue = __PreviewG.B1_EVIDENCE_GRAMMAR_V1.hash;
     expect(entries).toBeLessThanOrEqual(220);
     expect(rawBytes).toBeLessThanOrEqual(8 * 1024);
     expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBeLessThanOrEqual(8 * 1024);
-    const computedHash = createHash('sha256').update(`${versionMatch?.[1]}\n${canonicalGrammar}`, 'utf8').digest('hex');
-    expect(computedHash).toBe(hashMatch?.[1]);
-    expect(grammarSource).toContain('entriesCount > 220');
-    expect(grammarSource).toContain('bytes > 8 * 1024');
-    expect(grammarSource).toContain('hash !== B1_EVIDENCE_GRAMMAR_HASH');
+    const computedHash = createHash('sha256').update(`${frozenPreimageDomain}\n${canonicalGrammar}`, 'utf8').digest('hex');
+    expect(computedHash).toBe(hashValue);
+    expect(versionValue.length).toBeGreaterThan(0);
+    expect(hashValue).toBe('0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5');
     expect(Object.keys(rawObj).sort()).toEqual([
       'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enAuxDo', 'enConditional', 'enConj', 'enCopula', 'enDet',
       'enDirectiveFrame', 'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb',

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "u1-fast-differential-5m-v1",
+  "N": 5000000,
+  "durationMs": 218071,
+  "comparisons": 5000000,
+  "diffs": {
+    "fold": 0,
+    "normalizeNorm": 0,
+    "possessiveCue": 0,
+    "tokenize": 0,
+    "delimiters": 0,
+    "trimEdge": 0,
+    "compact": 0,
+    "opaque": 0,
+    "valueBlocked": 0,
+    "sentenceSpans": 0
+  },
+  "totalMismatchCount": 0,
+  "samples": {},
+  "pass": true
+}

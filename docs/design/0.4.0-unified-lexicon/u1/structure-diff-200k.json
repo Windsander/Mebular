@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "u1-structure-differential-verification-v1",
+  "N": 200000,
+  "durationMs": 308849,
+  "diffs": {
+    "scanFences": 0,
+    "sentSpans": 0,
+    "clauseSpans": 0,
+    "parseStructure": 0,
+    "trimEdge": 0,
+    "compact": 0,
+    "bareValueValid": 0,
+    "zhDirectiveSlot": 0,
+    "directiveSlotText": 0,
+    "anaphor": 0,
+    "slotMatchesValueTrue": 0,
+    "slotMatchesValueFalse": 0,
+    "resolveQuoteContext": 0
+  },
+  "totalDiffCount": 0,
+  "samples": {},
+  "pass": true
+}

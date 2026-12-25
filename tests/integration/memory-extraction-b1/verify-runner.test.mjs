@@ -90,16 +90,26 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.consistent).toBe(true);
     expect(manifest.sourceBuild.fileScope).toContain('all dist/sidecar files');
-    expect(manifest.sourceBuild.expectedFiles).toBe(86);
-    expect(manifest.sourceBuild.expectedJsFiles).toBe(86);
-    expect(manifest.sourceBuild.expectedAllFiles).toBe(344);
+    expect(manifest.sourceBuild.expectedFiles).toBe(99);
+    expect(manifest.sourceBuild.expectedJsFiles).toBe(99);
+    expect(manifest.sourceBuild.expectedAllFiles).toBe(396);
     expect(manifest.sourceBuild.filesetsEqual).toBe(true);
-    expect(manifest.sourceBuild.comparedFiles).toBe(86);
-    expect(manifest.sourceBuild.comparedAllFiles).toBe(344);
-    expect(manifest.sourceBuild.distFiles).toHaveLength(344);
+    expect(manifest.sourceBuild.comparedFiles).toBe(99);
+    expect(manifest.sourceBuild.comparedAllFiles).toBe(396);
+    expect(manifest.sourceBuild.distFiles).toHaveLength(396);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
+    expect(manifest.unifiedLexiconContract.path).toBe('docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md');
+    expect(manifest.unifiedLexiconContract.sha256).toBe('9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8');
+    expect(manifest.checks.some((check) => check.name === 'u1-unified-lexicon-v4'
+      && check.lexiconModuleCountK === 13
+      && check.sidecarRootNewTsCount === 0
+      && check.seedO1Anchor === true
+      && check.nonSeedO1Composition === true
+      && check.packTamperRejected === true
+      && check.blockerPriorityCount === 45
+      && check.noTsNocheck === true)).toBe(true);
     expect(manifest.script.sha256).toBe(sha256File(RUNNER));
 
     expect(manifest.fixtures).toHaveLength(4);

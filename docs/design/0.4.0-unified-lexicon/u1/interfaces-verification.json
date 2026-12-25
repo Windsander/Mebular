@@ -1,0 +1,312 @@
+{
+  "schemaVersion": "u1-interfaces-freeze-verification-v1",
+  "facadePublicFunctionCount": 24,
+  "decisionPublicFunctionCount": 10,
+  "facadeChecks": [
+    {
+      "genericName": "evidenceContentHashHex",
+      "u1Name": "b1ContentHashHex",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "buildEvidenceChunkIndex",
+      "u1Name": "buildB1ChunkIndex",
+      "expectedLength": 2,
+      "baselineLength": 2,
+      "candidateLength": 2,
+      "pass": true
+    },
+    {
+      "genericName": "candidateValueMatchesQuote",
+      "u1Name": "candidateValueMatchesQuote",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "classifyEvidenceDirectness",
+      "u1Name": "classifyB1Directness",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "classifyEvidence",
+      "u1Name": "classifyB1Evidence",
+      "expectedLength": 4,
+      "baselineLength": 4,
+      "candidateLength": 4,
+      "pass": true
+    },
+    {
+      "genericName": "computeEvidenceSourceChunkId",
+      "u1Name": "computeB1SourceChunkId",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "ensureEvidenceMetaNoQuote",
+      "u1Name": "ensureEvidenceMetaNoQuote",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "evidenceBlockBytes",
+      "u1Name": "evidenceBlockBytes",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "hasPastedExternalContent",
+      "u1Name": "hasPastedExternalContent",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "isEvidenceStage2Output",
+      "u1Name": "isB1Stage2Output",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "isDirectUserStatementContext",
+      "u1Name": "isDirectUserStatementContext",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "isMessageIdAmbiguous",
+      "u1Name": "isMessageIdAmbiguous",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "isUserDirectiveQuote",
+      "u1Name": "isUserDirectiveQuote",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "parseEvidenceStage2Output",
+      "u1Name": "parseB1Stage2Output",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "quoteLimitsOk",
+      "u1Name": "quoteLimitsOk",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "quoteSpanCodes",
+      "u1Name": "quoteSpanCodes",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "resolveCandidateEvidence",
+      "u1Name": "resolveCandidateEvidence",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "resolveQuoteContext",
+      "u1Name": "resolveQuoteContext",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "routeUndecided",
+      "u1Name": "routeUndecided",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "sanitizeEvidenceInput",
+      "u1Name": "sanitizeB1EvidenceInput",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "stage2OutputCanGrantExplicit",
+      "u1Name": "stage2OutputCanGrantExplicit",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "validateEvidenceChunkForEvidence",
+      "u1Name": "validateB1ChunkForEvidence",
+      "expectedLength": 2,
+      "baselineLength": 2,
+      "candidateLength": 2,
+      "pass": true
+    },
+    {
+      "genericName": "validateEvidenceMetaShape",
+      "u1Name": "validateEvidenceMetaShape",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "validateSkillEvidence",
+      "u1Name": "validateSkillEvidence",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    }
+  ],
+  "decisionChecks": [
+    {
+      "genericName": "evidenceDirectiveSlotMatchesSkillCandidate",
+      "u1Name": "b1DirectiveSlotMatchesSkillCandidate",
+      "expectedLength": 2,
+      "baselineLength": 2,
+      "candidateLength": 2,
+      "pass": true
+    },
+    {
+      "genericName": "classifyEvidenceDirectness",
+      "u1Name": "classifyB1Directness",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "classifyEvidence",
+      "u1Name": "classifyB1Evidence",
+      "expectedLength": 4,
+      "baselineLength": 4,
+      "candidateLength": 4,
+      "pass": true
+    },
+    {
+      "genericName": "hasPastedExternalContent",
+      "u1Name": "hasPastedExternalContent",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "isDirectSkillEvidenceContext",
+      "u1Name": "isB1DirectSkillContext",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "isEvidenceStage2Output",
+      "u1Name": "isB1Stage2Output",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "isDirectUserStatementContext",
+      "u1Name": "isDirectUserStatementContext",
+      "expectedLength": 3,
+      "baselineLength": 3,
+      "candidateLength": 3,
+      "pass": true
+    },
+    {
+      "genericName": "parseEvidenceStage2Output",
+      "u1Name": "parseB1Stage2Output",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "routeUndecided",
+      "u1Name": "routeUndecided",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    },
+    {
+      "genericName": "stage2OutputCanGrantExplicit",
+      "u1Name": "stage2OutputCanGrantExplicit",
+      "expectedLength": 1,
+      "baselineLength": 1,
+      "candidateLength": 1,
+      "pass": true
+    }
+  ],
+  "decisionShape": {
+    "fields": [
+      "outcome",
+      "ruleId",
+      "reason",
+      "blockers",
+      "supports",
+      "scope",
+      "grammarVersion",
+      "grammarHash"
+    ],
+    "expectedFields": [
+      "outcome",
+      "ruleId",
+      "reason",
+      "blockers",
+      "supports",
+      "scope",
+      "grammarVersion",
+      "grammarHash"
+    ],
+    "shapePass": true
+  },
+  "decisionOnlyExportsNotOnFacade": true,
+  "seedO1Values": {
+    "grammarVersion": "b1-evidence-grammar-v4",
+    "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+    "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+    "pass": true
+  },
+  "pass": true
+}

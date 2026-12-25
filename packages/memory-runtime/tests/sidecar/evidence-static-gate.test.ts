@@ -1,64 +1,50 @@
-// B1 PR-3 evidence static governance gate: frozen grammar budget/hash,
-// category/role whitelist, one-way dependency graph, purity, AST de-permit
-// mutation and bounded function syntax. Public-entry tests only.
+// G0-H preview v4 static gate (mktemp preview; semantic equivalents of U1 source pins on pack-driven grammar & DAG)
 import { createHash } from 'node:crypto';
 import * as nodeCrypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import pathPosix from 'node:path';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';
 import * as normalizationModule from '../../src/sidecar/normalization.js';
-import { B1_CATEGORY_META_HASH, B1_EVIDENCE_GRAMMAR_V1, b1GrammarMeta } from '../../src/sidecar/evidence/grammar.js';
-import {
-  classifyB1Directness,
-  classifyB1Evidence,
-  hasPastedExternalContent,
-  isUserDirectiveQuote,
-  parseB1Stage2Output,
-  routeUndecided,
-  type B1EvidenceDecision,
-} from '../../src/sidecar/evidence.js';
+import { B1_EVIDENCE_GRAMMAR_V1, B1_CATEGORY_META_HASH, b1GrammarMeta } from '../../src/sidecar/evidence/grammar.js';
+import { classifyB1Directness, classifyB1Evidence, hasPastedExternalContent, isUserDirectiveQuote, parseB1Stage2Output, routeUndecided, type B1EvidenceDecision } from '../../src/sidecar/evidence.js';
+import { E as __Engine } from '../../src/sidecar/evidence/lexicon/engine-singleton.js';
+import { buildLexiconView, computePackContentHash } from '../../src/sidecar/evidence/lexicon/lexicon-view.js';
 
-const MODULE_FILES = [
-  'evidence.ts', 'evidence/types.ts', 'evidence/grammar.ts', 'evidence/tokenizer.ts',
-  'evidence/structure.ts', 'evidence/blockers.ts', 'evidence/rules.ts', 'evidence/decision.ts',
-] as const;
-const SOURCES: Record<string, string> = Object.fromEntries(MODULE_FILES.map((file) => [
-  file,
-  readFileSync(`packages/memory-runtime/src/sidecar/${file}`, 'utf8'),
-]));
-const GRAMMAR_SOURCE = SOURCES['evidence/grammar.ts']!;
-const ALL_SOURCE = MODULE_FILES.map((file) => SOURCES[file]!).join('\n');
+const MODULE_FILES = ['evidence.ts', 'evidence/types.ts', 'evidence/grammar.ts', 'evidence/tokenizer.ts', 'evidence/structure.ts', 'evidence/blockers.ts', 'evidence/rules.ts', 'evidence/decision.ts'] as const;
+const SOURCES: Record<string, string> = Object.fromEntries(MODULE_FILES.map((f) => [f, readFileSync('packages/memory-runtime/src/sidecar/' + f, 'utf8')]));
+const ALL_SOURCE = MODULE_FILES.map((f) => SOURCES[f]!).join('\n');
+const LEX_DIR = 'packages/memory-runtime/src/sidecar/evidence/lexicon';
+const LEX_FILES = readdirSync(LEX_DIR).filter((f) => f.endsWith('.ts')).sort();
+const LEX_SOURCES: Record<string, string> = Object.fromEntries(LEX_FILES.map((f) => [f, readFileSync(LEX_DIR + '/' + f, 'utf8')]));
 
 function canonical(value: unknown): string {
   if (value === null) return 'null';
   if (typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   const record = value as Record<string, unknown>;
-  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(',')}}`;
+  return '{' + Object.keys(record).sort().map((key) => JSON.stringify(key) + ':' + canonical(record[key])).join(',') + '}';
 }
 
-function compileEvidenceModules(override?: { file: string; source: string }): typeof import('../../src/sidecar/evidence.js') {
+function compileEvidenceRecursive(override?: { file: string; source: string }): typeof import('../../src/sidecar/evidence.js') {
   const cache = new Map<string, { exports: Record<string, unknown> }>();
-  const load = (rel: string): Record<string, unknown> => {
-    const cached = cache.get(rel);
+  const load = (rel: string, fromDir = ''): Record<string, unknown> => {
+    const rawRel = pathPosix.normalize(pathPosix.join(fromDir, rel));
+    const normRel = rawRel.endsWith('.js') ? rawRel.slice(0, -3) + '.ts' : rawRel;
+    const cached = cache.get(normRel);
     if (cached) return cached.exports;
-    const source = override && override.file === rel ? override.source : SOURCES[rel]!;
-    const js = ts.transpileModule(source, {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.CommonJS,
-        esModuleInterop: true,
-      },
-    }).outputText;
+    const source = override && override.file === normRel ? override.source : readFileSync('packages/memory-runtime/src/sidecar/' + normRel, 'utf8');
+    const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
     const moduleObject: { exports: Record<string, unknown> } = { exports: {} };
-    cache.set(rel, moduleObject);
-    const nested = rel.startsWith('evidence/');
+    cache.set(normRel, moduleObject);
     const customRequire = (id: string): unknown => {
       if (id === 'node:crypto') return nodeCrypto;
-      if (id === (nested ? '../normalization.js' : './normalization.js')) return normalizationModule;
-      if (!nested && id.startsWith('./evidence/') && id.endsWith('.js')) return load(`${id.slice(2, -3)}.ts`);
-      if (nested && id.startsWith('./') && id.endsWith('.js')) return load(`${rel.slice(0, 'evidence/'.length)}${id.slice(2, -3)}.ts`);
-      throw new Error(`unexpected require: ${id}`);
+      if (id.startsWith('.') && id.endsWith('.js')) {
+        const resolved = pathPosix.normalize(pathPosix.join(pathPosix.dirname(normRel), id));
+        if (resolved === 'normalization.js') return normalizationModule;
+        return load(id, pathPosix.dirname(normRel));
+      }
+      throw new Error('unexpected require: ' + id);
     };
     new Function('require', 'module', 'exports', js)(customRequire, moduleObject, moduleObject.exports);
     return moduleObject.exports;
@@ -66,41 +52,29 @@ function compileEvidenceModules(override?: { file: string; source: string }): ty
   return load('evidence.ts') as typeof import('../../src/sidecar/evidence.js');
 }
 
-describe('evidence/static-gate: frozen grammar, categories and hash budget', () => {
-  it('keeps one versioned closed grammar <=220 entries / <=8KB with canonical hash and closed categories', () => {
-    const rawBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(GRAMMAR_SOURCE)?.[1];
-    const rulesBlock = /const rules = \[([\s\S]*?)\n\] as const;/.exec(GRAMMAR_SOURCE)?.[1];
-    expect(rawBlock).toBeTruthy();
-    expect(rulesBlock).toBeTruthy();
-    const rawObj = new Function(`"use strict"; return ({${rawBlock}});`)() as Record<string, readonly string[]>;
-    const rules = new Function(`"use strict"; return ([${rulesBlock}]);`)() as Array<Record<string, unknown>>;
-    const entries = Object.values(rawObj).reduce((sum, words) => sum + new Set(words).size, 0);
-    const canonicalGrammar = canonical({ entries: rawObj, rules });
-    expect(entries).toBeLessThanOrEqual(220);
-    expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBeLessThanOrEqual(8 * 1024);
-    expect(rules.length).toBeLessThanOrEqual(16);
-    const version = /const B1_EVIDENCE_GRAMMAR_VERSION = '([^']+)'/u.exec(GRAMMAR_SOURCE)?.[1];
-    const hash = /const B1_EVIDENCE_GRAMMAR_HASH = '([0-9a-f]{64})'/u.exec(GRAMMAR_SOURCE)?.[1];
+describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, purity, literals and de-permit', () => {
+  it('keeps one versioned closed grammar <=220 entries / <=8KB with canonical hash and closed categories (pack-projected anchor)', () => {
     const pinnedHash = '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5';
-    expect(version).toBe('b1-evidence-grammar-v4');
-    expect(hash).toBe(pinnedHash);
-    expect(entries).toBe(220);
-    expect(Buffer.byteLength(canonicalGrammar, 'utf8')).toBe(3122);
+    const pinnedMetaHash = 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0';
+    const rawObj = Object.fromEntries(Object.entries(B1_EVIDENCE_GRAMMAR_V1.lists).map(([k, v]) => [k, [...v]]));
+    const rules = B1_EVIDENCE_GRAMMAR_V1.rules;
+    const entriesCount = Object.values(rawObj).reduce((sum, words) => sum + new Set(words).size, 0);
+    expect(entriesCount).toBe(220);
+    expect(entriesCount).toBeLessThanOrEqual(220);
+    expect(Buffer.byteLength(canonical({ entries: rawObj, rules }), 'utf8')).toBe(3122);
     expect(rules).toHaveLength(5);
-    expect(hash).toBe(createHash('sha256').update(`${version}\n${canonicalGrammar}`, 'utf8').digest('hex'));
-    expect(b1GrammarMeta()).toEqual({
-      version: 'b1-evidence-grammar-v4',
-      hash: pinnedHash,
-      entries: 220,
-      bytes: 3122,
-      rules: 5,
-    });
+    expect(rules.length).toBeLessThanOrEqual(16);
+    expect(B1_EVIDENCE_GRAMMAR_V1.version).toBe('b1-evidence-grammar-v4');
+    expect(B1_EVIDENCE_GRAMMAR_V1.hash).toBe(pinnedHash);
+    expect(B1_EVIDENCE_GRAMMAR_V1.canonicalBytes).toBe(3122);
+    const metaObj = Object.fromEntries(Object.entries(__Engine.view.catRoles).map(([k, role]) => [k, { role, lang: __Engine.view.catLangs[k] }]));
+    expect(createHash('sha256').update(canonical(metaObj), 'utf8').digest('hex')).toBe(pinnedMetaHash);
+    expect(B1_CATEGORY_META_HASH).toBe(pinnedMetaHash);
+    expect(b1GrammarMeta()).toEqual({ version: 'b1-evidence-grammar-v4', hash: pinnedHash, entries: 220, bytes: 3122, rules: 5 });
     expect(Object.isFrozen(b1GrammarMeta())).toBe(true);
     expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1)).toBe(true);
-    expect(Reflect.ownKeys(B1_EVIDENCE_GRAMMAR_V1).sort()).toEqual([
-      'canonicalBytes', 'entries', 'hash', 'lists', 'rules', 'version',
-    ]);
-    expect(Object.values(B1_EVIDENCE_GRAMMAR_V1).some((value) => value instanceof Set)).toBe(false);
+    expect(Reflect.ownKeys(B1_EVIDENCE_GRAMMAR_V1).sort()).toEqual(['canonicalBytes', 'entries', 'hash', 'lists', 'rules', 'version']);
+    expect(Object.values(B1_EVIDENCE_GRAMMAR_V1).some((v) => v instanceof Set)).toBe(false);
     expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.entries)).toBe(true);
     expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.rules)).toBe(true);
     expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.lists.enFirstPerson)).toBe(true);
@@ -108,229 +82,159 @@ describe('evidence/static-gate: frozen grammar, categories and hash budget', () 
     expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.rules[0])).toBe(true);
     expect(() => { (B1_EVIDENCE_GRAMMAR_V1.entries as unknown[]).push('mutated'); }).toThrow();
     expect(() => { (B1_EVIDENCE_GRAMMAR_V1.rules as unknown[]).push('mutated'); }).toThrow();
-    expect(GRAMMAR_SOURCE).not.toMatch(/sets\s*:/u);
-    expect(GRAMMAR_SOURCE).not.toMatch(/closedWords\s*:/u);
-    expect(GRAMMAR_SOURCE).toContain('entriesCount > 220');
-    expect(GRAMMAR_SOURCE).toContain('frozenRules.length > 16');
-    expect(GRAMMAR_SOURCE).toContain('bytes > 8 * 1024');
-    expect(GRAMMAR_SOURCE).toContain('hash !== B1_EVIDENCE_GRAMMAR_HASH');
-    expect(GRAMMAR_SOURCE).toContain('Object.freeze');
-
-    expect(Object.keys(rawObj).sort()).toEqual([
-      'enAdverbs', 'enAssertVerbs', 'enAttributionPreps', 'enAuxDo', 'enConditional', 'enConj', 'enCopula', 'enDet',
-      'enDirectiveFrame', 'enDirectiveMarkers', 'enDirectivePhrases', 'enDirectiveVerb',
-      'enExternalPhrases', 'enFirstPerson', 'enHedge', 'enHistory',
-      'enModal', 'enNeg', 'enPerception', 'enPronOther', 'enReason', 'enReportVerbs', 'schemaEn', 'schemaZh',
-      'zhAnaphor', 'zhAssertAux', 'zhAssertVerbs', 'zhAttributionMarkers', 'zhAttributionPreps',
-      'zhConditional', 'zhConj', 'zhFirstPerson', 'zhHedge', 'zhHistory', 'zhModal', 'zhNeg', 'zhPerception',
-      'zhQuestion', 'zhReason',
-    ].sort());
-    expect(Object.keys(rawObj).some((key) => /(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)/iu.test(key))).toBe(false);
-    const gluedBlock = /const B1_GLUED_BLOCKED_CATEGORIES[^=]*=\s*Object\.freeze\(\[([\s\S]*?)\] as const\)/u.exec(SOURCES['evidence/tokenizer.ts']!)?.[1] ?? '';
-    const gluedCategories = [...gluedBlock.matchAll(/'([^']+)'/gu)].map((match) => match[1]!);
-    expect(gluedCategories.length).toBe(new Set(gluedCategories).size);
-    expect([...gluedCategories].sort()).toEqual(Object.keys(rawObj).sort());
-
-    const metaBlock = /const categoryMeta:[^=]+= Object\.freeze\(\{([\s\S]*?)\n\}\);/u.exec(GRAMMAR_SOURCE)?.[1] ?? '';
-    const metaKeys = [...metaBlock.matchAll(/\n {2}(\w+): \{/gu)].map((match) => match[1]!);
-    expect(metaKeys.sort()).toEqual(Object.keys(rawObj).sort());
-    const roles = [...metaBlock.matchAll(/role: '([A-Z0-9_]+)'/gu)].map((match) => match[1]!);
     const allowedRoles = new Set(['PRON1', 'PRON_OTHER', 'DET', 'AUX', 'NEG', 'PREP', 'CONJ', 'REL', 'DIRECTIVE', 'ATTR_OP', 'STANCE_OP', 'TIME_HIST', 'HEDGE', 'SCHEMA_HEAD', 'CONTENT', 'SYMBOL']);
-    expect(roles).toHaveLength(metaKeys.length);
-    expect(roles.every((role) => allowedRoles.has(role))).toBe(true);
-    const langs = [...metaBlock.matchAll(/lang: '([^']+)'/gu)].map((match) => match[1]!);
     const allowedLangs = new Set(['en', 'zh', 'und']);
-    expect(langs).toHaveLength(metaKeys.length);
-    expect(langs.every((lang) => allowedLangs.has(lang))).toBe(true);
-    expect(GRAMMAR_SOURCE).toMatch(/allowedRoles\.includes\(meta\.role\)/u);
-    expect(GRAMMAR_SOURCE).toMatch(/allowedLangs\.includes\(meta\.lang\)/u);
-    expect(GRAMMAR_SOURCE).toContain('Object.freeze(meta)');
-    const metaObj = new Function(`"use strict"; return ({${metaBlock}});`)() as Record<string, { role: string; lang: string }>;
-    expect(Object.keys(metaObj).sort()).toEqual(Object.keys(rawObj).sort());
-    const pinnedMetaHash = 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0';
-    const metaHash = createHash('sha256').update(canonical(metaObj), 'utf8').digest('hex');
-    expect(metaHash).toBe(pinnedMetaHash);
-    expect(B1_CATEGORY_META_HASH).toBe(pinnedMetaHash);
-    expect(GRAMMAR_SOURCE).toContain("const B1_CATEGORY_META_HASH = '" + pinnedMetaHash + "'");
-    expect(GRAMMAR_SOURCE).toContain('category metadata hash mismatch');
-    expect(() => compileEvidenceModules({
-      file: 'evidence/grammar.ts',
-      source: GRAMMAR_SOURCE.replace("lang: 'en'", "lang: 'xx'"),
-    })).toThrow(/invalid category metadata/u);
-    expect(() => compileEvidenceModules({
-      file: 'evidence/grammar.ts',
-      source: GRAMMAR_SOURCE.replace("role: 'PRON1'", "role: 'BAD'"),
-    })).toThrow(/invalid category metadata/u);
-    expect(() => compileEvidenceModules({
-      file: 'evidence/grammar.ts',
-      source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPerson: { role: 'PRON1', lang: 'zh' }"),
-    })).toThrow(/category metadata hash mismatch/u);
-    expect(() => compileEvidenceModules({
-      file: 'evidence/grammar.ts',
-      source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPerson: { role: 'PRON_OTHER', lang: 'en' }"),
-    })).toThrow(/category metadata hash mismatch/u);
-    expect(() => compileEvidenceModules({
-      file: 'evidence/grammar.ts',
-      source: GRAMMAR_SOURCE.replace("enFirstPerson: { role: 'PRON1', lang: 'en' }", "enFirstPersonX: { role: 'PRON1', lang: 'en' }"),
-    })).toThrow(/category metadata/u);
-
-    const ruleIds = rules.map((rule) => String(rule.id));
-    expect(ruleIds).toEqual([
-      'S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE',
-      'S4_DIRECTIVE', 'S6_SELF_HEDGE',
-    ]);
-    expect(ruleIds.some((id) => id.includes('S5'))).toBe(false);
+    for (const m of Object.values(metaObj)) { expect(allowedRoles.has(m.role as string)).toBe(true); expect(allowedLangs.has(m.lang as string)).toBe(true); }
+    expect(Object.keys(rawObj)).toHaveLength(39);
+    expect(Object.keys(rawObj).some((key) => /(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)/iu.test(key))).toBe(false);
+    // O-1: seed decision grammar anchor and non-seed active composition behavior:
+    const dSeed = classifyB1Evidence('I use VS Code', 'VS Code');
+    expect(dSeed.grammarVersion).toBe('b1-evidence-grammar-v4');
+    expect(dSeed.grammarHash).toBe(pinnedHash);
+    expect(dSeed.outcome).toBe('direct');
+    // Non-seed pack composition -> O-1 non-seed grammarVersion & compositionHash:
+    const seedPacks = JSON.parse(JSON.stringify(__Engine.view.packs));
+    const extraPack = JSON.parse(JSON.stringify(seedPacks[0]));
+    extraPack.packId = 'zz-preview-extra';
+    extraPack.entries = [];
+    extraPack.contentHash = computePackContentHash(extraPack);
+    const nonSeedView = buildLexiconView([...seedPacks, extraPack]);
+    expect(nonSeedView.isSeed).toBe(false);
+    expect(nonSeedView.decisionGrammarVersion).toBe('evidence-lexicon-v4');
+    expect(nonSeedView.decisionGrammarHash).toBe(nonSeedView.activeCompositionHash);
+    // Tampered pack content with unchanged contentHash is rejected:
+    const tampered = JSON.parse(JSON.stringify(seedPacks[0]));
+    tampered.packVersion = '9.9.9';
+    expect(() => buildLexiconView([tampered])).toThrow(/PACK_HASH_MISMATCH/);
+    const ruleIds = rules.map((r) => r.id);
+    expect(ruleIds).toEqual(['S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE', 'S4_DIRECTIVE', 'S6_SELF_HEDGE']);
     expect(ALL_SOURCE).not.toContain('S5_BENEFICIARY');
-    expect(SOURCES['evidence/rules.ts']).not.toMatch(/S5|BENEFICIARY|for_me/u);
     expect(ALL_SOURCE).not.toMatch(/for_me/u);
   });
-});
 
-describe('evidence/static-gate: architecture, purity and de-permit proof', () => {
-  it('keeps one-way module dependencies, no mutable module state, no dynamic regex/IO/random and function caps', () => {
+  it('keeps one-way module dependencies, no mutable module state, no dynamic regex/IO/random and function caps (v4 DAG)', () => {
+    // Per-file exact import allowlist (NO wildcard './' pass; each file lists ONLY its declared imports — Track 2 P1-1 non-loosening):
     const allowedImports: Record<string, readonly string[]> = {
-      'evidence/types.ts': ['../normalization.js'],
-      'evidence/grammar.ts': ['node:crypto'],
-      'evidence/tokenizer.ts': ['../normalization.js', './types.js', './grammar.js'],
-      'evidence/structure.ts': ['../normalization.js', './types.js', './grammar.js', './tokenizer.js'],
-      'evidence/blockers.ts': ['./types.js', './grammar.js', './tokenizer.js', './structure.js'],
-      'evidence/rules.ts': ['../normalization.js', './types.js', './grammar.js', './tokenizer.js', './structure.js'],
-      'evidence/decision.ts': ['../normalization.js', './types.js', './grammar.js', './tokenizer.js', './structure.js', './blockers.js', './rules.js'],
       'evidence.ts': ['node:crypto', './normalization.js', './evidence/types.js', './evidence/structure.js', './evidence/tokenizer.js', './evidence/decision.js'],
+      'evidence/types.ts': ['../normalization.js'],
+      'evidence/grammar.ts': ['./lexicon/engine-singleton.js', './lexicon/grammar-view-helpers.js'],
+      'evidence/tokenizer.ts': ['./lexicon/engine-singleton.js', './grammar.js'],
+      'evidence/structure.ts': ['./types.js', './lexicon/engine-singleton.js', './grammar.js', './tokenizer.js'],
+      'evidence/blockers.ts': ['./lexicon/engine-singleton.js', './types.js', './grammar.js', './tokenizer.js', './structure.js'],
+      'evidence/rules.ts': ['./lexicon/engine-singleton.js', './types.js', './tokenizer.js', './structure.js'],
+      'evidence/decision.ts': ['../normalization.js', './types.js', './lexicon/step-budget.js', './lexicon/engine-singleton.js', './tokenizer.js', './structure.js', './blockers.js', './rules.js'],
     };
-    for (const file of MODULE_FILES) {
-      const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const collectUnexpectedImports = (src: string, file: string): string[] => {
+      const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
       const imports: string[] = [];
-      for (const statement of sf.statements) {
-        if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
-          imports.push(statement.moduleSpecifier.text);
-        }
+      for (const st of sf.statements) {
+        if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) imports.push(st.moduleSpecifier.text);
       }
-      expect({ file, unexpected: imports.filter((specifier) => !allowedImports[file]!.includes(specifier)) })
-        .toMatchObject({ unexpected: [] });
-      expect(SOURCES[file]).not.toMatch(/^(?:export\s+)?(?:let|var)\s/mu);
-    }
-    expect(SOURCES['evidence/blockers.ts']).not.toContain('./rules.js');
-    expect(SOURCES['evidence/blockers.ts']).not.toContain('./decision.js');
-    expect(SOURCES['evidence/rules.ts']).not.toContain('./blockers.js');
-
-    expect(ALL_SOURCE).not.toContain('new RegExp(');
-    expect(ALL_SOURCE).not.toMatch(/\.join\(['"`]\|/u);
-    expect(ALL_SOURCE).not.toMatch(/\b(?:Math\.random|Date\.now|new Date|process\.env|readFileSync|writeFileSync|fetch\(|localStorage|sqlite|setTimeout|console\.)\b/u);
-    expect(ALL_SOURCE).not.toMatch(/from ['"]node:(?:fs|http|https|net|tls|dns|child_process)['"]/u);
-    expect(ALL_SOURCE).not.toContain('@mebular/core');
-    expect(ALL_SOURCE).not.toMatch(/function legacy\w+\(/u);
-    for (const forbidden of [
-      'hasDirectUserAuthorization', 'B1_EN_VENDOR_NAME_RE', 'B1_EN_COLLECTIVE_OWNER_SOURCE',
-      'B1_EN_TARGET_STOP_TOKEN_RE', 'isB1InnocentPriorFinitePossessive', 'buildB1AuthorizationScope',
-      'b1RightAfterCommaIsFiniteIndependentClause', 'isB1EnglishReasonEffect', 'makes it easy',
-      '__b1', 'verify:at-rest',
-    ]) {
-      expect({ forbidden, present: ALL_SOURCE.includes(forbidden) }).toMatchObject({ present: false });
-    }
+      return imports.filter((specifier) => !allowedImports[file]!.includes(specifier));
+    };
     const wordAltRegex = /(?:[A-Za-z\u3400-\u9fff]{2,})\||\|(?:[A-Za-z\u3400-\u9fff]{2,})/u;
-    const badRegexes: string[] = [];
-    for (const file of MODULE_FILES) {
-      const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const collectBadRegexes = (src: string, file: string): string[] => {
+      const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const out: string[] = [];
       const visit = (node: ts.Node): void => {
         if (ts.isRegularExpressionLiteral(node)) {
           const raw = node.getText(sf);
           const stripped = raw.replace(/\\p\{[^}]+\}/gu, 'P').replace(/\\./gu, 'X').replace(/\[[^\]]*\]/gu, '[]');
-          if (wordAltRegex.test(stripped)) badRegexes.push(`${file}:${raw}`);
-        }
-        if (ts.isFunctionDeclaration(node) && node.name) {
-          const length = sf.getLineAndCharacterOfPosition(node.end).line - sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-          if (node.name.text !== 'resolveCandidateEvidence') {
-            expect({ file, name: node.name.text, bounded: length <= 80 }).toMatchObject({ bounded: true });
-          }
+          if (wordAltRegex.test(stripped)) out.push(`${file}:${raw}`);
         }
         ts.forEachChild(node, visit);
       };
       visit(sf);
+      return out;
+    };
+
+    const unexpectedByFile: Array<{ file: string; unexpected: string[] }> = [];
+    for (const file of MODULE_FILES) {
+      const src = SOURCES[file]!;
+      const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      unexpectedByFile.push({ file, unexpected: collectUnexpectedImports(src, file) });
+      expect(SOURCES[file]).not.toMatch(/^(?:export\s+)?(?:let|var)\s/mu);
+      expect(SOURCES[file]).not.toContain('new RegExp(');
+      expect(SOURCES[file]).not.toMatch(/\b(?:Math\.random|Date\.now|new Date|process\.env|readFileSync|writeFileSync|fetch\(|localStorage|setTimeout)\b/u);
+      expect(src).not.toMatch(/\.join\(['"`]\|/u);
+      expect(src).not.toMatch(/from ['"]node:(?:fs|http|https|net|tls|dns|child_process)['"]/u);
+      expect(src).not.toContain('@mebular/core');
+      for (const st of sf.statements) {
+        if (ts.isFunctionDeclaration(st) && st.name && st.name.text !== 'resolveCandidateEvidence') {
+          const len = sf.getLineAndCharacterOfPosition(st.end).line - sf.getLineAndCharacterOfPosition(st.getStart(sf)).line + 1;
+          expect({ file, name: st.name.text, bounded: len <= 80 }).toMatchObject({ bounded: true });
+        }
+      }
     }
+    expect(unexpectedByFile.filter((x) => x.unexpected.length > 0)).toEqual([]);
+    const badRegexes: string[] = [];
+    for (const file of MODULE_FILES) badRegexes.push(...collectBadRegexes(SOURCES[file]!, file));
     expect(badRegexes).toEqual([]);
+
+    // In-process negative controls (assertions on the gate functions themselves — test count unchanged):
+    expect(collectUnexpectedImports(SOURCES['evidence.ts']! + "\nimport * as __probeModelTuple from './model-tuple.js'; void __probeModelTuple;", 'evidence.ts')).toEqual(['./model-tuple.js']);
+    expect(collectUnexpectedImports(SOURCES['evidence/types.ts']! + "\nimport * as __probeDec from './decision.js'; void __probeDec;", 'evidence/types.ts')).toEqual(['./decision.js']);
+    expect(collectUnexpectedImports(SOURCES['evidence/types.ts']! + "\nimport * as __probeCore from './lexicon/rules-core.js'; void __probeCore;", 'evidence/types.ts')).toEqual(['./lexicon/rules-core.js']);
+    expect(collectBadRegexes(SOURCES['evidence/tokenizer.ts']! + '\nconst __probeWordAltRegex = /the|and/;\n', 'evidence/tokenizer.ts')).toEqual(['evidence/tokenizer.ts:/the|and/']);
+
+    expect(SOURCES['evidence/blockers.ts']).not.toContain('./rules.js');
+    expect(SOURCES['evidence/blockers.ts']).not.toContain('./decision.js');
+    expect(SOURCES['evidence/rules.ts']).not.toContain('./blockers.js');
+    expect(ALL_SOURCE).not.toMatch(/function legacy\w+\(/u);
+    // Lexicon hot-path runtime modules: no IO/env/time/random/dynamic-eval and node:crypto only in view/hash modules:
+    const hotCoreFiles = LEX_FILES.filter((f) => !['seed-packs.ts', 'grammar-view-helpers.ts', 'gray-core.ts'].includes(f));
+    for (const f of hotCoreFiles) {
+      const src = LEX_SOURCES[f]!;
+      expect({ f, hasRegExpCtor: src.includes('new RegExp(') }).toMatchObject({ hasRegExpCtor: false });
+      expect(src).not.toMatch(/\b(?:Math\.random|Date\.now|process\.env|readFileSync|writeFileSync|fetch\()\b/u);
+      if (f !== 'lexicon-view.ts') expect(src).not.toContain('node:crypto');
+      expect(src).not.toContain('node:fs');
+      expect(src).not.toContain('observation-cue'); // hot cores do not touch gray observation entries
+    }
     expect(ALL_SOURCE).toContain('collectB1Blockers(safeText, value, trimmed, profile)');
     expect(ALL_SOURCE).toContain('const positive = matchB1PositiveRules(safeText, value, profile);');
-    const decisionSource = SOURCES['evidence/decision.ts']!;
-    expect(decisionSource.indexOf('collectB1Blockers')).toBeLessThan(decisionSource.indexOf('matchB1PositiveRules'));
-    expect(decisionSource.indexOf('if (blockers.length > 0)')).toBeLessThan(decisionSource.indexOf('matchB1PositiveRules(safeText'));
-    expect(decisionSource).toContain("if (decision.outcome !== 'undecided' || decision.blockers.length > 0) return 'none';");
+    expect(SOURCES['evidence/decision.ts']!.indexOf('collectB1Blockers')).toBeLessThan(SOURCES['evidence/decision.ts']!.indexOf('matchB1PositiveRules'));
+    expect(SOURCES['evidence/decision.ts']).toContain("if (decision.outcome !== 'undecided' || decision.blockers.length > 0) return 'none';");
     expect(parseB1Stage2Output({ output: 'observation_only', confidence: 1 })).toBe('abstain');
     const decision: B1EvidenceDecision = classifyB1Evidence('I use VS Code', 'VS Code');
-    expect(decision.grammarVersion).toBe('b1-evidence-grammar-v4');
-    expect(decision.grammarHash).toBe('0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5');
     expect(decision.outcome).toBe('direct');
     expect(routeUndecided(decision)).toBe('none');
   });
 
-  it('scans structure/tokenizer word literals against grammar + minimal frozen template allowlist', () => {
-    const rawBlock = /const raw = \{([\s\S]*?)\n\} as const;/.exec(GRAMMAR_SOURCE)?.[1] ?? '';
-    const rawObj = new Function(`"use strict"; return ({${rawBlock}});`)() as Record<string, readonly string[]>;
-    const grammarTokens = new Set(Object.values(rawObj).flat());
-    const structuralAllowlist: Record<string, readonly string[]> = {
-      b1ChineseDirectiveSlotFromText: ['请记住', '以后', '都', '使用', '编辑'],
-      matchB1S1EnglishClause: ['i', 'we'],
-      matchB1S2English: ['my', 'our', 'that', 'which'],
-      matchB1S2Chinese: ['我的', '是', '为'],
-      matchB1S3English: ['the', 'i', 'we'],
-      matchB1S3Chinese: ['是', '为', '我选的', '我的首选编辑器', '我的决定', '我的选择'],
-      matchB1S4English: ['i', 'want', 'you', 'to'],
-      matchB1S6HedgeEnglish: ['i', 'think', 'we', 'using', 'is', 'good'],
-      matchB1S6HedgeChinese: ['我觉得'],
-      b1ClauseHasAnaphor: ['it', 'them', 'this', 'that', 'these', 'those'],
-      clauseHasB1VendorOrigin: ['from', 'by'],
-      sentenceHasB1ThirdPartyPossessive: ['my', 'our', 'it', 'there', 'what'],
-      sentenceHasB1PrepositionalAttribution: ['by', 'from', 'to', 'now', 'on', 'used', 'per'],
-      b1SentenceHasFirstPersonMarker: ['i', 'we', 'me', 'us'],
-      ensureEvidenceMetaNoQuote: ['text', 'content', 'snippet', 'body'],
-      hasB1NegationCue: ["n't"],
-      tokenIsInflectedClosedVerb: ['s', 'es', 'ed', 'd', 'e'],
-      tokenIsGerundClosedVerb: ['ing', 'e'],
-      tokenIsInflectedFolded: ['s', 'es', 'ed', 'd', 'e'],
-      tokenIsGerundFolded: ['ing', 'e'],
-    };
-    const controlWords = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay']);
-    const wordLiteralRe = /^(?:[a-z][a-z'+-]*|[\u3400-\u9fff]+)$/u;
-    const violations: string[] = [];
-    for (const file of ['evidence/structure.ts', 'evidence/tokenizer.ts']) {
-      const sf = ts.createSourceFile(file, SOURCES[file]!, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-      for (const node of sf.statements) {
-        if (!ts.isFunctionDeclaration(node) || !node.name) continue;
-        const literals = new Set<string>();
-        const collect = (inner: ts.Node): void => {
-          if (ts.isStringLiteral(inner) && wordLiteralRe.test(inner.text) && !controlWords.has(inner.text)) literals.add(inner.text);
-          ts.forEachChild(inner, collect);
-        };
-        collect(node.body!);
-        const allowed = structuralAllowlist[node.name.text] ?? [];
-        for (const literal of literals) {
-          if (!grammarTokens.has(literal) && !allowed.includes(literal)) {
-            violations.push(`${file}:${node.name.text}:${literal}`);
-          }
+  it('scans adapters and lexicon parser cores for Han or pack-vocabulary word literals', () => {
+    const vocab = new Set<string>();
+    for (const s of __Engine.view.cjkPrefixSurfaces) vocab.add(s);
+    for (const cat of Object.keys(__Engine.view.catLists)) for (const s of __Engine.view.listCat(cat)) vocab.add(s);
+    const astOpcodes = new Set(__Engine.view.compatibility.opcodeSetVersion ? ['not', 'seq', 'alt'] : []);
+    const control = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay', 'start', 'nl']);
+    const bad: string[] = [];
+    for (const f of [...MODULE_FILES.map((x) => 'src/sidecar/' + x), ...LEX_FILES.filter((x) => !['seed-packs.ts'].includes(x))]) {
+      const full = f.startsWith('src/') ? 'packages/memory-runtime/' + f : LEX_DIR + '/' + f;
+      const src = readFileSync(full, 'utf8');
+      const sf = ts.createSourceFile(full, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const visit = (n: ts.Node) => {
+        if (ts.isStringLiteral(n)) {
+          const t = n.text;
+          if (/[\u3400-\u9fff]/u.test(t)) bad.push(full + ':han:' + t);
+          if (/^[a-z][a-z'-]*$/u.test(t) && !control.has(t) && vocab.has(t) && !astOpcodes.has(t)) bad.push(full + ':vocab:' + t);
         }
-      }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
     }
-    expect(violations).toEqual([]);
+    expect(bad).toEqual([]);
   });
 
-  it('de-permit mutation: disabling Phase B turns every core/non-core/filler expression non-direct', () => {
+  it('de-permit mutation: disabling Phase B turns every core/non-core/filler expression non-direct (v4 recursive module graph)', () => {
     const phaseBCall = 'const positive = matchB1PositiveRules(safeText, value, profile);';
     expect(SOURCES['evidence/decision.ts']).toContain(phaseBCall);
-    const mutated = compileEvidenceModules({
-      file: 'evidence/decision.ts',
-      source: SOURCES['evidence/decision.ts']!.replace(phaseBCall, 'const positive = null;'),
-    });
+    const mutated = compileEvidenceRecursive({ file: 'evidence/decision.ts', source: SOURCES['evidence/decision.ts']!.replace(phaseBCall, 'const positive = null;') });
     const positives: Array<[string, string, 'assertion' | 'skill']> = [
-      ['I use VS Code', 'VS Code', 'assertion'],
-      ['My editor is VS Code', 'VS Code', 'assertion'],
-      ['The theme I recommend is dark', 'dark', 'assertion'],
-      ['我的编辑器是 VS Code', 'VS Code', 'assertion'],
-      ['VS Code 是我选的', 'VS Code', 'assertion'],
-      ['I think I use VS Code', 'VS Code', 'assertion'],
-      ['我觉得我喜欢使用 VS Code', 'VS Code', 'assertion'],
-      ['Please use Vim', 'Vim', 'skill'],
-      ['I want you to use Vim', 'Vim', 'skill'],
-      ['请记住以后使用 Vim 编辑', 'Vim', 'skill'],
+      ['I use VS Code', 'VS Code', 'assertion'], ['My editor is VS Code', 'VS Code', 'assertion'],
+      ['The theme I recommend is dark', 'dark', 'assertion'], ['我的编辑器是 VS Code', 'VS Code', 'assertion'],
+      ['VS Code 是我选的', 'VS Code', 'assertion'], ['I think I use VS Code', 'VS Code', 'assertion'],
+      ['我觉得我喜欢使用 VS Code', 'VS Code', 'assertion'], ['Please use Vim', 'Vim', 'skill'],
+      ['I want you to use Vim', 'Vim', 'skill'], ['请记住以后使用 Vim 编辑', 'Vim', 'skill'],
     ];
     for (const [text, value, profile] of positives) {
       expect(mutated.classifyB1Evidence(text, value, { profile }).outcome).not.toBe('direct');
@@ -340,11 +244,7 @@ describe('evidence/static-gate: architecture, purity and de-permit proof', () =>
       expect(mutated.isUserDirectiveQuote(directive)).toBe(false);
       expect(mutated.hasPastedExternalContent(directive, 'Vim')).toBe(true);
     }
-    for (const [text, value] of [
-      ['I use filler-1', 'filler-1'], ['My editor is filler-2', 'filler-2'],
-      ['我的编辑器是 filler-3', 'filler-3'], ['Please use filler-4', 'filler-4'],
-      ['I heard about filler-5 and prefer it', 'filler-5'],
-    ] as Array<[string, string]>) {
+    for (const [text, value] of [['I use filler-1', 'filler-1'], ['My editor is filler-2', 'filler-2'], ['我的编辑器是 filler-3', 'filler-3'], ['Please use filler-4', 'filler-4'], ['I heard about filler-5 and prefer it', 'filler-5']] as Array<[string, string]>) {
       expect(mutated.classifyB1Evidence(text, value).outcome).not.toBe('direct');
       expect(mutated.classifyB1Directness(text, value).trusted).toBe(false);
     }

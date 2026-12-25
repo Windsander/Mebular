@@ -1,0 +1,174 @@
+{
+  "schemaVersion": "u1-budget-boundary-verification-v1",
+  "pass": true,
+  "engineViewMaxDecisionSharedSteps": 8000000,
+  "hardLimitMaxDecisionSharedSteps": 8000000,
+  "checks": [
+    {
+      "id": "createStepBudget-rejects-undefined",
+      "pass": true,
+      "detail": "INVALID_STEP_BUDGET_LIMIT:undefined"
+    },
+    {
+      "id": "createStepBudget-rejects-zero",
+      "pass": true,
+      "detail": "INVALID_STEP_BUDGET_LIMIT:0"
+    },
+    {
+      "id": "createStepBudget-rejects-negative",
+      "pass": true,
+      "detail": "INVALID_STEP_BUDGET_LIMIT:-1"
+    },
+    {
+      "id": "createStepBudget-rejects-fraction",
+      "pass": true,
+      "detail": "INVALID_STEP_BUDGET_LIMIT:1.5"
+    },
+    {
+      "id": "createStepBudget-rejects-nan",
+      "pass": true,
+      "detail": "INVALID_STEP_BUDGET_LIMIT:NaN"
+    },
+    {
+      "id": "createStepBudget-rejects-infinity",
+      "pass": true,
+      "detail": "INVALID_STEP_BUDGET_LIMIT:Infinity"
+    },
+    {
+      "id": "single-shared-budget-per-classify",
+      "pass": true,
+      "detail": [
+        {
+          "s": "I use VS Code",
+          "topBudgetCreatedCount": 1,
+          "distinctSubcallBudgets": 1,
+          "stackEmpty": true,
+          "ok": true
+        },
+        {
+          "s": "我觉得我喜欢使用 Zed",
+          "topBudgetCreatedCount": 1,
+          "distinctSubcallBudgets": 1,
+          "stackEmpty": true,
+          "ok": true
+        },
+        {
+          "s": "My editor is dark because I like it",
+          "topBudgetCreatedCount": 1,
+          "distinctSubcallBudgets": 1,
+          "stackEmpty": true,
+          "ok": true
+        },
+        {
+          "s": "Please use Vim",
+          "topBudgetCreatedCount": 1,
+          "distinctSubcallBudgets": 1,
+          "stackEmpty": true,
+          "ok": true
+        }
+      ]
+    },
+    {
+      "id": "sixteen-top-level-calls-create-sixteen-budgets",
+      "pass": true,
+      "detail": {
+        "created": 16,
+        "stackEmptyAll": true
+      }
+    },
+    {
+      "id": "injected-budget-exhaustion-fail-closed",
+      "pass": true,
+      "detail": [
+        {
+          "steps": 25,
+          "ok": true,
+          "outcome": "undecided",
+          "reason": "SCOPE_OR_TOKEN_CAP",
+          "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP"
+        },
+        {
+          "steps": 40,
+          "ok": true,
+          "outcome": "undecided",
+          "reason": "SCOPE_OR_TOKEN_CAP",
+          "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP"
+        },
+        {
+          "steps": 50,
+          "ok": true,
+          "outcome": "undecided",
+          "reason": "SCOPE_OR_TOKEN_CAP",
+          "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP"
+        }
+      ]
+    },
+    {
+      "id": "maxDecisionSharedSteps-invalid-rejected",
+      "pass": true,
+      "detail": [
+        {
+          "bad": "0",
+          "ok": true,
+          "msg": "INVALID_STEP_BUDGET_LIMIT:0"
+        },
+        {
+          "bad": "-1",
+          "ok": true,
+          "msg": "INVALID_STEP_BUDGET_LIMIT:-1"
+        },
+        {
+          "bad": "1.5",
+          "ok": true,
+          "msg": "INVALID_STEP_BUDGET_LIMIT:1.5"
+        },
+        {
+          "bad": "NaN",
+          "ok": true,
+          "msg": "INVALID_STEP_BUDGET_LIMIT:NaN"
+        }
+      ]
+    },
+    {
+      "id": "maxDecisionSharedSteps-clamped-8m",
+      "pass": true,
+      "detail": 8000000
+    },
+    {
+      "id": "tiny-engine-init-succeeds-and-classify-fails-closed",
+      "pass": true,
+      "detail": {
+        "outcome": "undecided",
+        "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP",
+        "reason": "SCOPE_OR_TOKEN_CAP",
+        "blockers": [],
+        "supports": [],
+        "scope": {
+          "start": 0,
+          "end": 13,
+          "truncated": true,
+          "capped": true,
+          "windowCodeUnits": 2048,
+          "tokenCount": 0,
+          "clauseCount": 0,
+          "sentenceCount": 0,
+          "maxNesting": 0,
+          "blockerCount": 0
+        },
+        "grammarVersion": "b1-evidence-grammar-v4",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
+      }
+    },
+    {
+      "id": "baseline-boundary-matrix-0-diff",
+      "pass": true,
+      "detail": {
+        "boundaryN": 88,
+        "boundaryDiffCount": 0
+      }
+    }
+  ],
+  "boundaryN": 88,
+  "boundaryDiffCount": 0,
+  "boundaryDiffs": []
+}

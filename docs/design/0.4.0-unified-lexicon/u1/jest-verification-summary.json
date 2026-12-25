@@ -1,0 +1,129 @@
+{
+  "schemaVersion": "u1-jest-verification-summary-v1",
+  "groups": {
+    "evidence-7-suites": {
+      "expectedTotal": 175,
+      "expectedSuites": 7,
+      "total": 175,
+      "passed": 175,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+          "total": 47,
+          "passed": 47,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+          "total": 103,
+          "passed": 103,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+          "total": 9,
+          "passed": 9,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+          "total": 4,
+          "passed": 4,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+          "total": 6,
+          "passed": 6,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        }
+      ],
+      "pass": true
+    },
+    "verify-runner": {
+      "expectedTotal": 5,
+      "expectedSuites": 1,
+      "total": 5,
+      "passed": 5,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+          "total": 5,
+          "passed": 5,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        }
+      ],
+      "pass": true
+    },
+    "integration-memory-extraction-b1": {
+      "expectedTotal": 27,
+      "expectedSuites": 2,
+      "total": 27,
+      "passed": 27,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+          "total": 12,
+          "passed": 12,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        },
+        {
+          "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+          "total": 15,
+          "passed": 15,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0
+        }
+      ],
+      "pass": true
+    }
+  },
+  "totalTests": 207,
+  "totalPassed": 207,
+  "totalFailed": 0,
+  "totalSkippedOrPending": 0,
+  "perfThresholdsUnchanged": true,
+  "perfTestFileSha256": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
+  "perfLowHeapTestPresent": true,
+  "pass": true
+}

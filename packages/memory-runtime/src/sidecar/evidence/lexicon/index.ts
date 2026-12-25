@@ -1,6 +1,6 @@
 import { buildLexiconView } from './lexicon-view.js';
 import {
-  HARD_LIMITS, BUILTIN_SIGNATURE_TABLE,
+  BUILTIN_SIGNATURE_TABLE,
   collectAstAdmissionErrors, collectAstRefTargetErrors,
   collectPolicyRefAndScheduleErrors, collectSoftReasonSpecsAdmissionErrors,
   collectBlockerPhaseBindingErrors, canonicalCategoryExists,

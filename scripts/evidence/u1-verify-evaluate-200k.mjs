@@ -1,6 +1,5 @@
 // U1 200k evaluateB1Candidate equality (formal dist vs 5f55d1d3 baseline role-policy).
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { ROOT, argValue, loadBaselineAll, loadCandidateAll, makeChunk, mulberry32, writeReport } from './u1-verify-lib.mjs';
 
 const N = Number(argValue(process.argv.slice(2), 'n', '200000'));
@@ -15,7 +14,7 @@ const templates = [
   (v) => [`My editor is ${v}`, `My editor is ${v}`],
   (v) => [`The theme I recommend is ${v}`, `The theme I recommend is ${v}`],
   (v) => [`我的编辑器是 ${v}`, `我的编辑器是 ${v}`],
-  (v) => [`VS Code 是我选的`, `VS Code`],
+  () => [`VS Code 是我选的`, `VS Code`],
   (v) => [`Please use ${v}`, `Please use ${v}`],
   (v) => [`I think I use ${v}`, `I think I use ${v}`],
   (v) => [`I do not use ${v}`, `I do not use ${v}`],

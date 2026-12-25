@@ -1,7 +1,7 @@
 // G0-H preview v4 static gate (mktemp preview; semantic equivalents of U1 source pins on pack-driven grammar & DAG)
 import { createHash } from 'node:crypto';
 import * as nodeCrypto from 'node:crypto';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import pathPosix from 'node:path';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';

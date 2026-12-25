@@ -33,13 +33,13 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef'],
-  ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', 'e8828e8c60f679f483d9a386cbe06405fb2ee025beaded9caa4b4f493299cee3'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '4f0fb4faffd195a6fade596d47988ef1d7ec7284bc54976e60a86d1bce305728'],
+  ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', '3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf'],
   ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', '710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772'],
 ];
 for (const [rel, expectedSha] of migratedTests) {
   const nowSha = sha256File(path.join(ROOT, rel));
-  check(`g0h-migrated-test-sha:${rel}`, nowSha === expectedSha, { expectedSha, nowSha });
+  check(`u1-migrated-test-sha:${rel}`, nowSha === expectedSha, { expectedSha, nowSha });
 }
 
 // Sidecar root .ts count and no new root .ts vs base.

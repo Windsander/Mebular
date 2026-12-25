@@ -31,8 +31,6 @@ const engine = cand.lexiconIndex.createPackDrivenEngine(cand.seedPacks.SEED_PACK
 
 const rnd = mulberry32(0x5EED2026);
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
-// Use seed pack cues from candidate view instead of parsing TS source.
-const cuePool = [...new Set([...engine.view.entriesById.values()].filter((e) => e.kind === 'cue').flatMap((e) => e.surfaces))];
 const enWords = ['I', 'we', 'my', 'our', 'me', 'us', 'you', 'your', 'he', 'she', 'they', 'it', 'this', 'that', 'the', 'a', 'an', 'use', 'using', 'prefer', 'recommend', 'speak', 'think', 'good', 'is', 'are', 'was', 'were', 'be', 'not', "n't", 'never', 'no', 'if', 'when', 'unless', 'because', 'so', 'and', 'or', 'but', 'nor', 'said', 'say', 'told', 'heard', 'saw', 'read', 'by', 'from', 'for', 'to', 'per', 'of', 'in', 'on', 'at', 'with', 'according', 'used', 'now', 'please', 'kindly', 'remember', 'always', 'want', 'may', 'might', 'can', 'could', 'would', 'currently', 'usually', 'history', 'formerly', 'previously'];
 const zhWords = ['我', '我们', '咱们', '我的', '我们的', '你', '你们', '他', '她', '他们', '这', '那', '这个', '使用', '用', '喜欢', '偏好', '偏爱', '推荐', '选择', '是', '为', '的', '由', '被', '据', '根据', '按照', '不', '没', '没有', '别', '如果', '除非', '可能', '也许', '应该', '因为', '由于', '所以', '以前', '曾经', '过去', '听说', '看到', '读到', '觉得', '认为', '表示', '称', '我觉得', '吗', '呢', '是否', '请', '请记住', '以后', '都', '编辑', '我选的', '我的首选编辑器', '我的决定', '我的选择', '然后', '同时', '但是'];
 const values = ['VS Code', 'Vim', 'dark', 'Zed', 'Neovim', 'iPhone', 'MySQL', 'TheCode', 'C++', 'ap-southeast-1', '妈妈', '和平精英', '山Zed', '云Kiro', '部署区域', 'light theme', 'UTC', 'Apple Notes', 'Microsoft To Do', 'x', ''];

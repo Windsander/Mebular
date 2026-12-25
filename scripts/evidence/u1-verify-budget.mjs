@@ -1,6 +1,6 @@
 // U1 budget boundary / single shared budget / exhaustion fail-closed verification.
 import path from 'node:path';
-import { ROOT, loadBaselineAll, loadCandidateAll, writeReport, canonical } from './u1-verify-lib.mjs';
+import { ROOT, loadBaselineAll, loadCandidateAll, writeReport } from './u1-verify-lib.mjs';
 
 const base = loadBaselineAll();
 const cand = await loadCandidateAll();

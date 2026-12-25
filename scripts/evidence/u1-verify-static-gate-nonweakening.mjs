@@ -109,6 +109,7 @@ const report = {
   testFilePath: STATIC_TEST_REL,
   staticGateTestFileSha256: sha256File(path.join(ROOT, STATIC_TEST_REL)),
   staticGateTestFileSha256MatchesG0H: sha256File(path.join(ROOT, STATIC_TEST_REL)) === '79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef',
+  lintFixNote: 'U1 lint-fix commit removed unused existsSync import; G0-H A/B scenarios re-run against current test file.',
   scenarios,
   summary: expected,
   pass: Object.values(expected).every(Boolean),

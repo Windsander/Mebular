@@ -17,7 +17,7 @@ try {
   const require = createRequire(path.join(ROOT, 'package.json'));
   const ts = require('typescript');
   const cache = new Map();
-  function loadModule(repoRelPath) {
+  const loadModule = (repoRelPath) => {
     if (cache.has(repoRelPath)) return cache.get(repoRelPath).exports;
     const filePath = path.join(mutRoot, repoRelPath);
     const src = fs.readFileSync(filePath, 'utf8');
@@ -37,7 +37,7 @@ try {
     };
     new Function('require', 'module', 'exports', js)(customRequire, moduleObject, moduleObject.exports);
     return moduleObject.exports;
-  }
+  };
 
   const sidecar = 'packages/memory-runtime/src/sidecar';
   const ev = loadModule(`${sidecar}/evidence.ts`);

@@ -138,23 +138,23 @@
       }
     },
     {
-      "id": "g0h-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+      "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef",
-        "nowSha": "79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef"
+        "expectedSha": "4f0fb4faffd195a6fade596d47988ef1d7ec7284bc54976e60a86d1bce305728",
+        "nowSha": "4f0fb4faffd195a6fade596d47988ef1d7ec7284bc54976e60a86d1bce305728"
       }
     },
     {
-      "id": "g0h-migrated-test-sha:packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+      "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "e8828e8c60f679f483d9a386cbe06405fb2ee025beaded9caa4b4f493299cee3",
-        "nowSha": "e8828e8c60f679f483d9a386cbe06405fb2ee025beaded9caa4b4f493299cee3"
+        "expectedSha": "3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf",
+        "nowSha": "3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf"
       }
     },
     {
-      "id": "g0h-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+      "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
       "pass": true,
       "detail": {
         "expectedSha": "710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772",

@@ -2734,7 +2734,6 @@ describe('B1 PR-2 review fixes: pasted/third-party, strict evidence, roles, tupl
     const source = evidenceSourceFiles
       .map((file) => readFileSync(`packages/memory-runtime/src/sidecar/${file}`, 'utf8'))
       .join('\n');
-    const grammarSource = readFileSync('packages/memory-runtime/src/sidecar/evidence/grammar.ts', 'utf8');
     const rawObjCheck = Object.fromEntries(Object.entries(__PreviewG.B1_EVIDENCE_GRAMMAR_V1.lists).map(([k, v]) => [k, [...(v as readonly string[])]]));
     const entryCount = Object.values(rawObjCheck).reduce((sum, words) => sum + new Set(words).size, 0);
     expect(entryCount).toBeLessThanOrEqual(220);
@@ -4783,7 +4782,6 @@ describe('evidence/static-gate: single budgeted grammar, AST de-permit proof and
     readFileSync(`packages/memory-runtime/src/sidecar/${file}`, 'utf8'),
   ]));
   const allSource = EVIDENCE_MODULE_FILES.map((file) => moduleSources[file]!).join('\n');
-  const grammarSource = moduleSources['evidence/grammar.ts']!;
   const sourceFiles = EVIDENCE_MODULE_FILES.map((file) => ({
     file,
     source: moduleSources[file]!,

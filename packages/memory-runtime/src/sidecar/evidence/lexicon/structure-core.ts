@@ -172,12 +172,6 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     return out;
   }
 
-  function isAsciiLettersRun(str: string, b: StepBudget): boolean {
-    if (str.length < 1 || str.length > 3) return false;
-    for (const ch of str) { b.tick(); if (!C.ccKeyHas('asciiLetter', ch, b)) return false; }
-    return true;
-  }
-
   function isB1TrueSentenceBoundaryDot(text: string, index: number, b: StepBudget = localB()): boolean {
     b = localB(b);
     const prev = text[index - 1] ?? '', next = text[index + 1] ?? '';
@@ -444,8 +438,7 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     const { tokens } = tok.tokenizeB1Capped(text, b);
     return b1TokensHaveCategoryCue(tokens, category, b);
   }
-  function b1ClausePlainTokens(clause: ClauseView, b: StepBudget = localB()): LexiconToken[] {
-    b = localB(b);
+  function b1ClausePlainTokens(clause: ClauseView, _b: StepBudget = localB()): LexiconToken[] {
     return clause.tokens.filter((t) => t.kind !== 'punct');
   }
   function b1SentencePlainTokens(sentence: SentenceView, b: StepBudget = localB()): LexiconToken[] {

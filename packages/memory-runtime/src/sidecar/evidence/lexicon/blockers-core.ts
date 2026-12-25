@@ -86,20 +86,6 @@ export interface BlockerCore {
 
 export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: StructureCore): BlockerCore {
   const localB = (b?: StepBudget): StepBudget => b || (currentStepBudget() || createStepBudget(HARD_LIMITS.maxDecisionSharedSteps));
-  const firstCp = (s: string): number => (s.codePointAt(0) === undefined ? -1 : s.codePointAt(0)!);
-  const startsWithFirstOfSet = (s: string, set: readonly string[], b: StepBudget): string | null => {
-    for (const cand of set) { b.tick(); if (s.startsWith(cand)) return cand; }
-    return null;
-  };
-  const listFromSetArg = (a: BlockerRefArg): readonly string[] => (a.op === 'ref-category-list' ? C.cats(a.id) : C.listSet(a.id));
-  const setObjFromArg = (a: BlockerRefArg): { has(s: string, b: StepBudget): boolean } => {
-    if (a.op === 'ref-category') {
-      // Category token membership predicate wrapper:
-      return { has: (s: string, b: StepBudget) => C.hasCat(a.id, s, b) };
-    }
-    const set = C.setForArg(a.id);
-    return { has: (s: string, b: StepBudget) => { b.tick(); return set.has(s); } };
-  };
 
   function plainTokensOfClause(cl: ClauseView, b: StepBudget = localB()): LexiconToken[] { return st.b1ClausePlainTokens(cl, b); }
   function plainTokensOfSentence(s: SentenceView, b: StepBudget = localB()): LexiconToken[] { return st.b1SentencePlainTokens(s, b); }
@@ -146,7 +132,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
 
   function possessiveOwnerScan(text: string, a: readonly BlockerRefArg[], ints: readonly number[], b: StepBudget): boolean {
     const cps = Array.from(text);
-    const apoCcId = a[1]!.id, wsCcId = a[2]!.id, lnCcId = a[3]!.id;
+    const wsCcId = a[2]!.id, lnCcId = a[3]!.id;
     const exemptSet = C.setForArg(a[4]!.id);
     const maxOwnerChars = ints[0]!;
     for (let i = 0; i < cps.length; i++) {
@@ -173,7 +159,6 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
   }
 
   function passiveByCheck(sentence: SentenceView, a: readonly BlockerRefArg[], b: StepBudget): boolean {
-    const bySet = C.setForArg(a[0]!.id);
     const byStr = C.setEntryFirst(a[0]!.id);
     const attrPrepCat = a[1]!.id, fpCat = a[2]!.id, detCat = a[3]!.id;
     const tokens = plainTokensOfSentence(sentence, b).filter((t) => !t.isValue);

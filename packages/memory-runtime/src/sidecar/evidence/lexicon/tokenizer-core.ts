@@ -280,19 +280,6 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return false;
   }
 
-  function splitWsTokens(s: string, b?: StepBudget): string[] {
-    b = localB(b);
-    const out: string[] = [];
-    let cur = '';
-    for (const ch of s) {
-      b.tick();
-      if (C.ccKeyHas('jsWhitespace', ch, b)) { if (cur) { out.push(cur); cur = ''; } }
-      else cur += ch;
-    }
-    if (cur) out.push(cur);
-    return out;
-  }
-
   const finiteAffixSpecs = C.cats('finiteAffixRuleIds').map((id) => C.getEntry(id)!.affixSpec!);
   const gerundAffixSpec = C.getEntry(C.setRefId('gerundAffixRule'))!.affixSpec!;
   const inflectableCatSet = new Set(C.cats('inflectableVerbCategories'));

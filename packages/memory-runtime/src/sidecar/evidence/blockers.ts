@@ -2,7 +2,6 @@
 // Legacy detectors cannot produce directness or permit decisions; blockers accumulate without early return.
 import { E } from './lexicon/engine-singleton.js';
 import type { B1EvidenceBlockerCode, B1EvidenceProfile } from './types.js';
-import type { B1GrammarCategory } from './grammar.js';
 import type { B1Token } from './tokenizer.js';
 import type { B1ClauseView, B1SentenceView } from './structure.js';
 export interface B1BlockerHit {

@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { ROOT, loadBaselineAll, loadCandidateAll, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, loadBaselineAll, writeReport } from './u1-verify-lib.mjs';
 
 const base = loadBaselineAll();
-const cand = await loadCandidateAll();
 const rows = [
   ['I use VS Code', 'VS Code', { profile: 'assertion' }], ['We prefer Vim', 'Vim', { profile: 'assertion' }],
   ['My editor is dark', 'dark', { profile: 'assertion' }], ['My preference is dark', 'dark', { profile: 'assertion' }],

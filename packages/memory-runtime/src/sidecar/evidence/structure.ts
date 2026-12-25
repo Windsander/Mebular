@@ -4,6 +4,7 @@ import { B1_DIRECTNESS_LIMITS } from './types.js';
 import { E } from './lexicon/engine-singleton.js';
 import type { B1GrammarCategory } from './grammar.js';
 import type { B1Token } from './tokenizer.js';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- module-private constant retained for role topConstNames compatibility pin
 const B1_AUTH_CONTEXT_WINDOW_CHARS = B1_DIRECTNESS_LIMITS.windowCodeUnits;
 export const B1_AUTH_CONTEXT_TRUNCATED_MARKER = E.st.B1_AUTH_CONTEXT_TRUNCATED_MARKER as string;
 // B1_AUTH_CONTEXT_WINDOW_CHARS is module-private (not exported), matching baseline:
@@ -11,11 +12,6 @@ export interface B1LineFenceBlock {
   readonly start: number;
   readonly end: number;
   readonly closed: boolean;
-}
-interface B1FenceLineInfo {
-  readonly char: string;
-  readonly len: number;
-  readonly rest: string;
 }
 export interface B1Span { text: string; start: number; end: number; }
 export interface B1ClauseView extends B1Span {

@@ -1,7 +1,6 @@
 // §7 Decision: single orchestration (Phase A -> Phase B), caps and route adapters.
 import { normalizeB1 } from '../normalization.js';
 import {
-  B1_EVIDENCE_RULE_PREFIX,
   B1_STAGE2_ELIGIBLE_REASONS,
   B1_STAGE2_OUTPUTS,
   B1_DIRECTNESS_LIMITS,
@@ -29,12 +28,9 @@ import {
   B1_AUTH_CONTEXT_TRUNCATED_MARKER,
   b1DirectiveBareValueValid,
   b1DirectiveSlotText,
-  b1SentencePlainTokens,
   b1SentenceSpansExceedCap,
-  b1TokenInCategory,
   resolveQuoteContext,
   parseB1Structure,
-  type B1SentenceView,
 } from './structure.js';
 import { collectB1Blockers } from './blockers.js';
 import { matchB1PositiveRules, matchB1S4Directive } from './rules.js';

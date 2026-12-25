@@ -2,9 +2,9 @@ import { HARD_LIMITS } from './hard-limits.js';
 import { createStepBudget, currentStepBudget, BudgetExceededError } from './step-budget.js';
 import type { StepBudget } from './step-budget.js';
 import type { LexiconView } from './lexicon-view.js';
-import type { LexiconToken, TokenizerCore } from './tokenizer-core.js';
+import type { TokenizerCore } from './tokenizer-core.js';
 import type { SentenceView, StructureCore } from './structure-core.js';
-import type { BlockerCore, B1BlockerHit } from './blockers-core.js';
+import type { BlockerCore } from './blockers-core.js';
 import type { RulesCore } from './rules-core.js';
 
 export type Stage2Output = 'observation_only' | 'reject' | 'abstain';
@@ -137,7 +137,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
     return governanceDecision('undecided', 'SCOPE_OR_TOKEN_CAP', 'SCOPE_OR_TOKEN_CAP', [], [], scope);
   }
 
-  function addSummaryOnlyBlocker(list: readonly DecisionBlocker[], collectionCapped: boolean, b: StepBudget): { blockers: DecisionBlocker[]; capped: boolean } {
+  function addSummaryOnlyBlocker(list: readonly DecisionBlocker[], collectionCapped: boolean, _b: StepBudget): { blockers: DecisionBlocker[]; capped: boolean } {
     const max = HARD_LIMITS.maxBlockers;
     const summary = Object.freeze({ code: 'SUMMARY_ONLY', clauseId: 's0c0', offset: 0 });
     if (list.length < max) return { blockers: [summary, ...list], capped: collectionCapped };

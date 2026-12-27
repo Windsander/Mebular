@@ -90,8 +90,10 @@ const U1_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/u1-verify-tokenizer-300k.mjs',
   'scripts/evidence/zero-change-protected-files.json',
 ]);
+const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
+const U1_CI_WORKFLOW_SHA256 = '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2';
 const U1_CI_SCOPE_FILES = Object.freeze([
-  '.github/workflows/ci.yml',
+  U1_CI_WORKFLOW_REL,
 ]);
 const UNIFIED_LEXICON_CONTRACT_REL = UNIFIED_LEXICON_DOC_PATHS[0];
 const UNIFIED_LEXICON_CONTRACT_SHA256 = '9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8';
@@ -381,6 +383,13 @@ function verifyW1ScopeStatic() {
       && changedFiles.every((file) => W1_AUTHORIZED_FILES_17.includes(file));
   }
   assert(whitelistOk, `W1 diff scope violates 17-file whitelist: ${changedFiles.join(',') || '<none>'}`);
+  // The CI workflow is explicitly authorized only at its pinned content bytes;
+  // path whitelist/tree hash alone must never allow deleting/rewriting CI gates.
+  const ciWorkflowPath = join(ROOT, U1_CI_WORKFLOW_REL);
+  assert(existsSync(ciWorkflowPath), `U1_CI_WORKFLOW_SHA256_MISSING:${U1_CI_WORKFLOW_REL}`);
+  const ciWorkflowSha256 = sha256File(ciWorkflowPath);
+  assert(ciWorkflowSha256 === U1_CI_WORKFLOW_SHA256,
+    `U1_CI_WORKFLOW_SHA256_MISMATCH:${U1_CI_WORKFLOW_REL} expected=${U1_CI_WORKFLOW_SHA256} actual=${ciWorkflowSha256}`);
 
   const currentIntegBuf = readFileSync(join(ROOT, W1_INTEGRATION_TEST_REL));
   const currentIntegSha = sha256Buffer(currentIntegBuf);
@@ -471,6 +480,8 @@ function verifyW1ScopeStatic() {
     lexiconLayoutOk,
     lexiconModuleCountK: lexiconTsFiles.length,
     sidecarRootNewTsCount: 0,
+    ciWorkflowSha256,
+    ciWorkflowPinOk: true,
   };
 }
 
@@ -1222,6 +1233,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && w1ScopeStatic.abOk === true
     && w1ScopeStatic.syncOk === true
     && w1ScopeStatic.normalizationOk === true
+    && w1ScopeStatic.ciWorkflowPinOk === true
     && w1PredicateOk === true;
   assert(w1Rev8ScopeBoundaryIntact, 'W1 rev8 scope boundary + predicate intact');
 
@@ -1265,6 +1277,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     contractSha256: v4ContractSha,
     lexiconModuleCountK,
     sidecarRootNewTsCount: 0,
+    ciWorkflowSha256: U1_CI_WORKFLOW_SHA256,
     seedO1Anchor,
     nonSeedO1Composition,
     packTamperRejected,

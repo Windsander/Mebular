@@ -6,10 +6,12 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,6 +41,35 @@ function runRunner(args) {
     encoding: 'utf8',
     timeout: 90_000,
   });
+}
+
+function runGit(cwd, args) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout;
+}
+
+// Build a fresh single-commit repo like u1-verify-clean-archive (no W1 git base object),
+// copying the current working tree so local uncommitted changes under test are preserved.
+function makeCleanArchiveRoot() {
+  const dir = tempDir('mebular-b1-clean-archive-');
+  const files = runGit(ROOT, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    .split('\0').filter(Boolean);
+  for (const rel of files) {
+    const src = join(ROOT, rel);
+    if (!existsSync(src)) continue;
+    const dest = join(dir, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(src, dest);
+  }
+  symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  runGit(dir, ['init', '-q']);
+  runGit(dir, ['add', '-A']);
+  runGit(dir, ['-c', 'user.name=Verify Runner Test', '-c', 'user.email=verify-runner@example.invalid',
+    'commit', '-q', '-m', 'clean archive fixture']);
+  return dir;
 }
 
 beforeAll(() => {
@@ -105,6 +136,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.checks.some((check) => check.name === 'u1-unified-lexicon-v4'
       && check.lexiconModuleCountK === 13
       && check.sidecarRootNewTsCount === 0
+      && check.ciWorkflowSha256 === '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2'
       && check.seedO1Anchor === true
       && check.nonSeedO1Composition === true
       && check.packTamperRejected === true
@@ -235,6 +267,29 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(result2.stderr).toContain('unexpected extra file');
     expect(result2.stderr).toContain('stale-pr4-receipt.d.ts');
     expect(existsSync(join(dir, 'manifest2.json'))).toBe(false);
+  });
+
+  it('exits nonzero when committed .github/workflows/ci.yml is tampered in a clean archive (sha256 pin)', () => {
+    const archiveRoot = makeCleanArchiveRoot();
+    const gitCat = spawnSync('git', ['cat-file', '-e', '6c876a74cdcf62f6a3f6f4a4e5267d5c89931b40^{commit}'], { cwd: archiveRoot });
+    expect(gitCat.status).not.toBe(0);
+    const ciPath = join(archiveRoot, '.github', 'workflows', 'ci.yml');
+    writeFileSync(ciPath, 'name: hacked\non:\n  push:\njobs:\n  evil:\n    runs-on: ubuntu-latest\n    steps: []\n', 'utf8');
+    runGit(archiveRoot, ['add', '.github/workflows/ci.yml']);
+    runGit(archiveRoot, ['-c', 'user.name=Verify Runner Test', '-c', 'user.email=verify-runner@example.invalid',
+      'commit', '-q', '-m', 'delete CI gates']);
+    const tamperedSha = sha256File(ciPath);
+    expect(tamperedSha).not.toBe('90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2');
+    const manifestPath = join(archiveRoot, 'manifest.json');
+    const result = spawnSync(process.execPath, [
+      join(archiveRoot, 'scripts', 'release', 'verify-memory-extraction-b1.mjs'),
+      '--manifest', manifestPath,
+    ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('U1_CI_WORKFLOW_SHA256_MISMATCH');
+    expect(result.stderr).toContain('expected=90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2');
+    expect(result.stderr).toContain(`actual=${tamperedSha}`);
+    expect(existsSync(manifestPath)).toBe(false);
   });
 
   it('verifies --contract file sha when supplied and fails on wrong bytes', () => {

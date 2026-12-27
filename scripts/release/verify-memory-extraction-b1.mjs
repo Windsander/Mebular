@@ -90,6 +90,9 @@ const U1_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/u1-verify-tokenizer-300k.mjs',
   'scripts/evidence/zero-change-protected-files.json',
 ]);
+const U1_CI_SCOPE_FILES = Object.freeze([
+  '.github/workflows/ci.yml',
+]);
 const UNIFIED_LEXICON_CONTRACT_REL = UNIFIED_LEXICON_DOC_PATHS[0];
 const UNIFIED_LEXICON_CONTRACT_SHA256 = '9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8';
 const COMMAND_LOG = [];
@@ -128,6 +131,7 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   ...UNIFIED_LEXICON_MODULE_PATHS,
   ...UNIFIED_LEXICON_DOC_PATHS,
   ...U1_VERIFICATION_FILES,
+  ...U1_CI_SCOPE_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
@@ -137,7 +141,8 @@ const W1_AB_TEST_SHA256 = '44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab28
 const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.ts';
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
-const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '0274504261168897800b55b74f5687f73965f1eb4593108d9370b71aae966029';
+// Base tree hash excluding the authorized U1 file set (including .github/workflows/ci.yml added by the 35m CI timeout fix).
+const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = 'db5401ce7340357abf8891bb8e09ab1ff983aec8b1843d1ec09ae6488c028f43';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";

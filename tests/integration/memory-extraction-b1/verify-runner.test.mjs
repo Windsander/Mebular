@@ -51,11 +51,13 @@ function runGit(cwd, args) {
   return result.stdout;
 }
 
-// Build a fresh single-commit repo like u1-verify-clean-archive (no W1 git base object),
-// copying the current working tree so local uncommitted changes under test are preserved.
+// Build a fresh single-commit repo like u1-verify-clean-archive (no W1 git base object).
+// Copy tracked files from the current working tree (preserving uncommitted edits) but
+// never untracked workspace artifacts: clean-archive HEAD must match `git archive HEAD`
+// semantics, otherwise stray untracked files break W1_BASE_NON_AUTHORIZED_TREE_SHA256.
 function makeCleanArchiveRoot() {
   const dir = tempDir('mebular-b1-clean-archive-');
-  const files = runGit(ROOT, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+  const files = runGit(ROOT, ['ls-files', '-z', '--cached'])
     .split('\0').filter(Boolean);
   for (const rel of files) {
     const src = join(ROOT, rel);

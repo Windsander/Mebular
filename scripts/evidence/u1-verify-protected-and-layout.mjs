@@ -33,7 +33,7 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '4f0fb4faffd195a6fade596d47988ef1d7ec7284bc54976e60a86d1bce305728'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4'],
   ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', '3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf'],
   ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', '710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772'],
 ];

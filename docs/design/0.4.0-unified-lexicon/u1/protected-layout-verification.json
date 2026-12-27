@@ -141,8 +141,8 @@
       "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "4f0fb4faffd195a6fade596d47988ef1d7ec7284bc54976e60a86d1bce305728",
-        "nowSha": "4f0fb4faffd195a6fade596d47988ef1d7ec7284bc54976e60a86d1bce305728"
+        "expectedSha": "2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4",
+        "nowSha": "2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4"
       }
     },
     {

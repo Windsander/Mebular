@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import * as nodeCrypto from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
-import pathPosix from 'node:path';
+import { posix as pathPosix } from 'node:path';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';
 import * as normalizationModule from '../../src/sidecar/normalization.js';

@@ -71,7 +71,7 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', 'e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472'],
   ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', 'b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a'],
   ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', 'c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7'],
   ['packages/memory-runtime/tests/sidecar/evidence-perf.test.ts', '80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d'],
@@ -125,7 +125,7 @@ const forbiddenPatterns = [
   ['new RegExp(', /\bnew RegExp\(/], ['fetch(', /\bfetch\(/], ['readFileSync', /\breadFileSync\b/],
   ['writeFileSync', /\bwriteFileSync\b/], ['eval(', /\beval\(/], ['new Function(', /\bnew Function\(/],
 ];
-const CONTROL_PLANE_MODULES = new Set(['hash-arena.ts','integrity-credential.ts','lru-and-budget.ts','pack-registry-loader.ts','pack-validator.ts']);
+const CONTROL_PLANE_MODULES = new Set(['hash-arena.ts','integrity-credential.ts','lru-and-budget.ts','pack-registry-loader.ts','pack-validator.ts','direction-classifier.ts','proposal-gate.ts','proposal-store.ts','rollout-state-machine.ts','gray-governance.ts','self-learning-proposer.ts','self-learning-daemon.ts']);
 const purityViolations = [];
 for (const rel of evidenceFiles) {
   if (CONTROL_PLANE_MODULES.has(rel.split('/').pop())) continue;

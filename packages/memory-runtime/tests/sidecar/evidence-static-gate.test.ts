@@ -24,6 +24,9 @@ function readFileSyncSafe(path: string): string | null {
 const CONTROL_PLANE_MODULES = new Set([
   'hash-arena.ts', 'integrity-credential.ts', 'lru-and-budget.ts',
   'pack-registry-loader.ts', 'pack-validator.ts',
+  'direction-classifier.ts', 'proposal-gate.ts', 'proposal-store.ts',
+  'rollout-state-machine.ts', 'gray-governance.ts',
+  'self-learning-proposer.ts', 'self-learning-daemon.ts',
 ]);
 
 function canonical(value: unknown): string {

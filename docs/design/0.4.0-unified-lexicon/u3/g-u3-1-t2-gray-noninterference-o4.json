@@ -1,0 +1,263 @@
+{
+  "schemaVersion": "g-u3-1-t2-gray-noninterference-o4-v1",
+  "section": "G-U3-1",
+  "generatedAt": "2026-12-28T22:43:50.158Z",
+  "pass": true,
+  "totalChecks": 14,
+  "passedChecks": 14,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "gray-writes-memory-entities-false-runtime-and-policy",
+      "pass": true,
+      "detail": {
+        "runtimeGrayGovernance": false,
+        "runtimeGrayCore": false,
+        "policy": false
+      }
+    },
+    {
+      "id": "compute-gray-observation-hints-frozen-exact-shape",
+      "pass": true,
+      "detail": {
+        "keys": [
+          "cueCount",
+          "hintVersion",
+          "matchedCategories",
+          "observationWeightPermille"
+        ],
+        "hints": {
+          "hintVersion": "gray-observation-hints-v1",
+          "cueCount": 1,
+          "matchedCategories": [
+            "fr-gray-cue"
+          ],
+          "observationWeightPermille": 250
+        }
+      }
+    },
+    {
+      "id": "gray-hints-string-and-object-input-and-language-fail-closed",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "stage2-whitelist-unchanged-and-explicit-never",
+      "pass": true,
+      "detail": {
+        "stage2Results": [
+          {
+            "raw": "observation_only",
+            "governance": "observation_only",
+            "core": "observation_only"
+          },
+          {
+            "raw": "reject",
+            "governance": "reject",
+            "core": "reject"
+          },
+          {
+            "raw": "abstain",
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": "explicit",
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": "verified",
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": "",
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": null,
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": 1,
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": [],
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": [
+              "observation_only"
+            ],
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": {
+              "output": "explicit"
+            },
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": {
+              "output": "observation_only",
+              "confidence": 1
+            },
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": {
+              "output": "verified"
+            },
+            "governance": "abstain",
+            "core": "abstain"
+          },
+          {
+            "raw": {
+              "output": "reject"
+            },
+            "governance": "reject",
+            "core": "reject"
+          }
+        ]
+      }
+    },
+    {
+      "id": "canonical-gray-view-tier-isolation",
+      "pass": true,
+      "detail": {
+        "canonicalRejectsGray": true,
+        "grayRejectsCanonical": true
+      }
+    },
+    {
+      "id": "unknown-canonical-language-fail-closed",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "gray-loader-language-and-empty-allowlist-and-ttl-evict",
+      "pass": true,
+      "detail": {
+        "kept": 1,
+        "langDropped": [
+          {
+            "record": {
+              "lang": "fr",
+              "packId": "fr-gray",
+              "packVersion": "1.0.0",
+              "contentHash": "d738636a8aa872cb7cb42e8058a35263cf22ec249369729037f1e4d4ea70fe06",
+              "createdAtEpochMs": 1000,
+              "expiresAtEpochMs": 1209601000
+            },
+            "packId": "fr-gray",
+            "reason": "GRAY_LANG_NOT_IN_GRAY_OBSERVATION_LANGUAGES"
+          }
+        ],
+        "emptyLangs": [
+          {
+            "record": {
+              "lang": "fr",
+              "packId": "fr-gray",
+              "packVersion": "1.0.0",
+              "contentHash": "d738636a8aa872cb7cb42e8058a35263cf22ec249369729037f1e4d4ea70fe06",
+              "createdAtEpochMs": 1000,
+              "expiresAtEpochMs": 1209601000
+            },
+            "packId": "fr-gray",
+            "reason": "GRAY_LANG_NOT_IN_GRAY_OBSERVATION_LANGUAGES"
+          }
+        ],
+        "expired": [
+          {
+            "record": {
+              "lang": "fr",
+              "packId": "fr-gray",
+              "packVersion": "1.0.0",
+              "contentHash": "d738636a8aa872cb7cb42e8058a35263cf22ec249369729037f1e4d4ea70fe06",
+              "createdAtEpochMs": 1000,
+              "expiresAtEpochMs": 1209601000
+            },
+            "packId": "fr-gray",
+            "reason": "GRAY_TTL_EXPIRED_OR_INVALID"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gray-language-filter-fail-closed",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "sandbox-proposal-json-has-no-source-sentence-body",
+      "pass": true,
+      "detail": {
+        "proposalId": "17fcbb54b357714355c3f70ed4aa1e9e3d2bd7e85ceb572ff92a8391c221eb40"
+      }
+    },
+    {
+      "id": "gray-self-learning-only-observation-cue-in-gray-pack-and-version-chain",
+      "pass": true,
+      "detail": {
+        "packVersion": "1.0.1",
+        "contentHash": "18cebeba4d59cc112323774b1c74fb62376cb208c6c616d1b0b10b287855f391",
+        "activeGrayRecord": {
+          "lang": "fr",
+          "packId": "fr-gray",
+          "packVersion": "1.0.1",
+          "contentHash": "18cebeba4d59cc112323774b1c74fb62376cb208c6c616d1b0b10b287855f391",
+          "createdAtEpochMs": 5000,
+          "expiresAtEpochMs": 1209605000
+        }
+      }
+    },
+    {
+      "id": "gray-self-learning-rejects-non-observation-cue",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "gray-self-learning-disabled-policy-rejected",
+      "pass": true,
+      "detail": {
+        "reason": "GRAY_OBSERVATION_AUTO_PROMOTE_DISABLED"
+      }
+    },
+    {
+      "id": "gray-learning-zero-memory-entity-writes",
+      "pass": true,
+      "detail": {
+        "sha256": "e052d51bfd8f9bfa3e7ef39c376681086a642a0cf9d43c7e4b23769ffe3a06ff",
+        "mtimeMs": 1798497830134.7793,
+        "size": 25
+      }
+    },
+    {
+      "id": "engine-gray-hints-frozen-no-output-and-stage2-false",
+      "pass": true,
+      "detail": {
+        "engineHints": {
+          "hintVersion": "gray-observation-hints-v1",
+          "cueCount": 1,
+          "matchedCategories": [
+            "fr-gray-cue"
+          ],
+          "observationWeightPermille": 250
+        }
+      }
+    }
+  ],
+  "t2GrayNonInterference": true,
+  "o4ReadOnlyClosure": true,
+  "o5LanguageSeparation": true,
+  "grayMemoryEntityWrites": false
+}

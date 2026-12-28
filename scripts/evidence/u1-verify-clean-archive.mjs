@@ -59,8 +59,8 @@ try {
     && manifest.dirty === false
     && manifest.sourceBuild?.consistent === true
     && manifest.sourceBuild?.filesetsEqual === true
-    && manifest.sourceBuild?.expectedFiles === 104
-    && manifest.sourceBuild?.expectedAllFiles === 416
+    && manifest.sourceBuild?.expectedFiles === 111
+    && manifest.sourceBuild?.expectedAllFiles === 444
     && jest.status === 0 && jestParsed?.numPassedTests === 4 && jestParsed?.numFailedTests === 0;
   report = {
     schemaVersion: 'u1-clean-archive-verification-v1',
@@ -83,5 +83,6 @@ try {
 }
 const out = writeReport('docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json', report);
 const outU2 = writeReport('docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json', { ...report, schemaVersion: 'u2-clean-archive-verification-v1', u1ReportMirror: 'docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json' });
-console.log(JSON.stringify({ pass: report.pass, commitSha: report.commitSha, buildExit: report.buildExitCode, runnerExit: report.runnerExitCode, staticGatePassed: report.staticGateJestPassed, report: path.relative(ROOT, out), reportU2: path.relative(ROOT, outU2) }, null, 2));
+const outU3 = writeReport('docs/design/0.4.0-unified-lexicon/u3/clean-archive-verification.json', { ...report, schemaVersion: 'u3-clean-archive-verification-v1', u1ReportMirror: 'docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json' });
+console.log(JSON.stringify({ pass: report.pass, commitSha: report.commitSha, buildExit: report.buildExitCode, runnerExit: report.runnerExitCode, staticGatePassed: report.staticGateJestPassed, report: path.relative(ROOT, out), reportU2: path.relative(ROOT, outU2), reportU3: path.relative(ROOT, outU3) }, null, 2));
 process.exit(report.pass ? 0 : 1);

@@ -353,7 +353,7 @@
       "seedO1Anchor": true,
       "nonSeedO1Composition": true,
       "packTamperRejected": true,
-      "lexiconModuleCountK": 18,
+      "lexiconModuleCountK": 25,
       "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
       "commit": "24d1f12e9696276070af88ed668aa9cbbcd3ce52",
       "dirtyFalse": true
@@ -435,16 +435,24 @@
     }
   ],
   "nonGoalBoundaries": {
-    "lexiconModuleCountK": 18,
-    "sidecarAllTsCount": 104,
-    "sidecarDistAllFileCount": 416
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444
   },
   "u2Refresh": {
     "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including ajv runtime dependency packaging fix, Track B P1-1 package.json/package-lock byte pins + clean-checkout-safe repo-history fixture negative tests, verify-mcp-publish G6.5 pass, delta registry/TTL binding, O-6 structural pack detection real branch diff, P2 listener/standby refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
-    "lexiconModuleCountK": 18,
-    "sidecarAllTsCount": 104,
-    "sidecarDistAllFileCount": 416,
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444,
     "notFinalLayoutFreeze": true,
     "refreshedAt": "2026-12-28T18:20:12.111Z"
+  },
+  "u3Refresh": {
+    "note": "U3 temporary K=25 count refresh only; N1 slice facts and protected pins unchanged.",
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444,
+    "notFinalLayoutFreeze": true,
+    "refreshedAt": "2026-12-28T22:11:05.575Z"
   }
 }

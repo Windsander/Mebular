@@ -71,3 +71,21 @@ export function createGrayCore(grayPacks: readonly GrayPack[] | undefined): Gray
   }
   return { computeGrayObservationHints, observationCueEntryCount: totalEntries };
 }
+
+// Unified Lexicon U3 O-4 hard runtime constant and Stage 2 whitelist exports (also re-exported by gray-governance).
+export const GRAY_WRITES_MEMORY_ENTITIES = false as const;
+
+export function parseStage2Output(raw: unknown): 'observation_only' | 'reject' | 'abstain' {
+  if (typeof raw === 'string') {
+    return raw === 'observation_only' || raw === 'reject' || raw === 'abstain' ? raw : 'abstain';
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'abstain';
+  const keys = Reflect.ownKeys(raw);
+  if (keys.length !== 1 || keys[0] !== 'output') return 'abstain';
+  const value = (raw as { output?: unknown }).output;
+  return value === 'observation_only' || value === 'reject' || value === 'abstain' ? value : 'abstain';
+}
+
+export function stage2OutputCanGrantExplicit(_output?: unknown): false {
+  return false;
+}

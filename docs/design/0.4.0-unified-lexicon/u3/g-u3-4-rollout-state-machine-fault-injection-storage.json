@@ -1,0 +1,537 @@
+{
+  "schemaVersion": "g-u3-4-rollout-state-machine-fault-injection-storage-v1",
+  "section": "G-U3-4",
+  "generatedAt": "2026-12-28T22:43:59.976Z",
+  "pass": true,
+  "totalChecks": 25,
+  "passedChecks": 25,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "proposal-store-limits-exact-freeze",
+      "pass": true,
+      "detail": {
+        "proposalStoreLimits": {
+          "maxDiskBytesCompressed": 16777216,
+          "maxUncompressedSegmentBytes": 1048576,
+          "maxItems": 4096,
+          "maxPerDedupKeyItems": 1,
+          "maxAdmissionsPerDay": 512,
+          "defaultTtlMs": 1209600000,
+          "maxTtlMs": 2592000000,
+          "maxEvidenceRefsPerProposal": 32,
+          "maxLiveUncompressedBytes": 33554432,
+          "gunzipChunkHighWaterMarkBytes": 16384,
+          "maxProposalSurfaceCodePoints": 16,
+          "requireCanonicalRedactionUnchanged": true,
+          "allowMultiWordLearnedSurfaces": false,
+          "requireMachineIntegrityCredentialOnNonBuiltin": true
+        }
+      }
+    },
+    {
+      "id": "proposal-store-sanitized-atomic-0600-no-raw-surface-source",
+      "pass": true,
+      "detail": {
+        "files": [
+          "proposals-000000.json.gz"
+        ],
+        "fileMode": "0600",
+        "dirMode": "0700",
+        "surfaceHashes": [
+          "2cb4b1431b84ec15d35ed83bb927e27e8967d75f4bcd9cc4b25c8d879ae23e18"
+        ]
+      }
+    },
+    {
+      "id": "proposal-store-streaming-reload-roundtrip",
+      "pass": true,
+      "detail": {
+        "loaded": true,
+        "count": 1,
+        "expiredDiscarded": 0,
+        "segmentCount": 1,
+        "compressedBytes": 984,
+        "uncompressedBytes": 2175
+      }
+    },
+    {
+      "id": "proposal-store-failed-proposal-stored-sanitized-no-privacy-key",
+      "pass": true,
+      "detail": {
+        "failedReason": "AJV::additionalProperties:quote:should NOT have additional properties"
+      }
+    },
+    {
+      "id": "proposal-store-ttl-gc-removes-expired",
+      "pass": true,
+      "detail": {
+        "removed": 2,
+        "remaining": 0
+      }
+    },
+    {
+      "id": "proposal-store-maxItems-maxPerDedupKeyItems",
+      "pass": true,
+      "detail": {
+        "dup": "PROPOSAL_DEDUP_KEY_LIMIT_EXCEEDED",
+        "full": "PROPOSAL_STORE_MAX_ITEMS_EXCEEDED"
+      }
+    },
+    {
+      "id": "proposal-store-maxAdmissionsPerDay-512-default-and-enforced",
+      "pass": true,
+      "detail": {
+        "overDay": "MAX_ADMISSIONS_PER_DAY_EXCEEDED"
+      }
+    },
+    {
+      "id": "proposal-store-gunzip-bomb-streaming-1mib-code",
+      "pass": true,
+      "detail": {
+        "bombCode": "GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED"
+      }
+    },
+    {
+      "id": "proposal-store-segment-split-under-1mib-roundtrip",
+      "pass": true,
+      "detail": {
+        "segmentCount": 6,
+        "stats": {
+          "loaded": true,
+          "count": 6,
+          "expiredDiscarded": 0,
+          "segmentCount": 6,
+          "compressedBytes": 5986,
+          "uncompressedBytes": 13326
+        }
+      }
+    },
+    {
+      "id": "state-machine-three-activation-rechecks-happy-promotion",
+      "pass": true,
+      "detail": {
+        "phases": [
+          "pre_shadow",
+          "pre_canary_step0",
+          "pre_active_switch"
+        ],
+        "active": "cand-hash"
+      }
+    },
+    {
+      "id": "unpaired-aggregate-ratio-rejected-no-counter-change",
+      "pass": true,
+      "detail": {
+        "accepted": false,
+        "reason": "UNPAIRED_AGGREGATE_RATIO_REJECTED_USE_SAME_INPUT_PAIRS"
+      }
+    },
+    {
+      "id": "missing-hooks-fail-closed-activation-and-rollback",
+      "pass": true,
+      "detail": {
+        "noHookStart": {
+          "ok": false,
+          "accepted": false,
+          "action": "rollout_rejected_activation_credential",
+          "reason": "ACTIVATION_CREDENTIAL_VERIFICATION_FAILED",
+          "failures": [
+            "MISSING_VERIFY_ACTIVATION_CREDENTIAL_HOOK"
+          ],
+          "state": "idle"
+        },
+        "noHookRb": {
+          "ok": false,
+          "action": "rollback_blocked_target_integrity_failed",
+          "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+          "targetNotWrittenToActive": true,
+          "activeCompositionHash": "seed-hash",
+          "state": "circuit_open",
+          "circuitOpenUntilEpochMs": 605800000,
+          "failures": [
+            "MISSING_VERIFY_ROLLBACK_TARGET_INTEGRITY_HOOK"
+          ],
+          "finalCounters": {
+            "totalBaselineDirect": 0,
+            "totalLostDirectToNonDirect": 0,
+            "overflowCohortObservations": 0,
+            "trackedCohorts": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "hook-strict-valid-true-only-object-empty-null-throw-true-boolean-rejected",
+      "pass": true,
+      "detail": {
+        "badHookResults": [
+          {
+            "ok": false,
+            "reason": "ACTIVATION_CREDENTIAL_VERIFICATION_FAILED"
+          },
+          {
+            "ok": false,
+            "reason": "ACTIVATION_CREDENTIAL_VERIFICATION_FAILED"
+          },
+          {
+            "ok": false,
+            "reason": "ACTIVATION_CREDENTIAL_VERIFICATION_FAILED"
+          },
+          {
+            "ok": false,
+            "reason": "ACTIVATION_CREDENTIAL_VERIFICATION_FAILED"
+          }
+        ]
+      }
+    },
+    {
+      "id": "promotion-recheck-blocked-pre-canary-and-pre-active-active-not-written",
+      "pass": true,
+      "detail": {
+        "preCanary": {
+          "ok": false,
+          "accepted": false,
+          "action": "shadow_isolated_candidate",
+          "trigger": "CANDIDATE_RECHECK_FAILED_PRE_CANARY",
+          "state": "idle",
+          "activeCompositionHash": "seed-hash",
+          "activeUnchanged": true,
+          "quarantineUntilEpochMs": 605800000,
+          "finalCounters": {
+            "trigger": "CANDIDATE_RECHECK_FAILED_PRE_CANARY",
+            "totalBaselineDirect": 0,
+            "totalLostDirectToNonDirect": 0,
+            "totalPairedObservations": 2000,
+            "overflowCohortObservations": 0,
+            "trackedCohorts": 1,
+            "atEpochMs": 1000000
+          },
+          "failures": [
+            "HOOK_RETURNED_INVALID"
+          ]
+        },
+        "preActive": {
+          "ok": false,
+          "action": "promotion_blocked_recheck_failed",
+          "trigger": "CANDIDATE_RECHECK_FAILED_PRE_ACTIVE_SWITCH",
+          "targetCompositionHash": "seed-hash",
+          "rollbackTargetKind": "last_verified_stable_anchor",
+          "rollbackTargetIntegrityVerified": true,
+          "activeCompositionHash": "seed-hash",
+          "state": "idle",
+          "circuitOpenUntilEpochMs": 0,
+          "consecutiveBackoffs": 0,
+          "finalCounters": {
+            "totalBaselineDirect": 0,
+            "totalLostDirectToNonDirect": 0,
+            "overflowCohortObservations": 0,
+            "trackedCohorts": 2
+          },
+          "recheckFailures": [
+            "HOOK_RETURNED_INVALID"
+          ],
+          "promotionBlocked": true,
+          "activeCompositionRemainsAnchor": true
+        }
+      }
+    },
+    {
+      "id": "rollback-target-integrity-unconditional-blocked-preserves-active-circuit-maxopen",
+      "pass": true,
+      "detail": {
+        "rbBlockedRes": {
+          "ok": false,
+          "action": "rollback_blocked_target_integrity_failed",
+          "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+          "targetNotWrittenToActive": true,
+          "activeCompositionHash": "cand-hash",
+          "state": "circuit_open",
+          "circuitOpenUntilEpochMs": 611800000,
+          "failures": [
+            "HOOK_RETURNED_INVALID"
+          ],
+          "finalCounters": {
+            "totalBaselineDirect": 0,
+            "totalLostDirectToNonDirect": 0,
+            "overflowCohortObservations": 0,
+            "trackedCohorts": 0
+          }
+        },
+        "activeBefore": "cand-hash",
+        "activeAfter": "cand-hash"
+      }
+    },
+    {
+      "id": "cumulative-drift-direct-builtin-seed-rollback",
+      "pass": true,
+      "detail": {
+        "driftRes": {
+          "ok": true,
+          "action": "rollback_executed",
+          "trigger": "CUMULATIVE_DRIFT_FROM_SEED_EXCEEDED",
+          "targetCompositionHash": "seed-hash",
+          "rollbackTargetKind": "builtin_seed_direct",
+          "rollbackTargetIntegrityVerified": true,
+          "activeCompositionHash": "seed-hash",
+          "state": "idle",
+          "circuitOpenUntilEpochMs": 0,
+          "consecutiveBackoffs": 0,
+          "finalCounters": {
+            "totalBaselineDirect": 0,
+            "totalLostDirectToNonDirect": 0,
+            "overflowCohortObservations": 0,
+            "trackedCohorts": 1
+          },
+          "cumulativeDriftFromSeedPermille": 51
+        },
+        "active": "seed-hash",
+        "anchor": "cand-hash"
+      }
+    },
+    {
+      "id": "eight-fault-injection-groups-all-trigger",
+      "pass": true,
+      "detail": {
+        "faultResults": [
+          {
+            "group": "upward_lattice_move",
+            "trigger": "UPWARD_PERMISSION_LATTICE_MOVE_ANY_1_IMMEDIATE",
+            "ok": true
+          },
+          {
+            "group": "canonical_invariant_breach",
+            "trigger": "CANONICAL_INVARIANT_BREACH_IMMEDIATE",
+            "ok": true
+          },
+          {
+            "group": "cohort_direct_to_non_direct",
+            "trigger": "COHORT_DIRECT_TO_NON_DIRECT_LOSS_EXCEEDED",
+            "ok": true
+          },
+          {
+            "group": "paired_direct_rate_drop",
+            "trigger": "PAIRED_DIRECT_RATE_DROP_THRESHOLD",
+            "ok": true
+          },
+          {
+            "group": "latency_median_consecutive_2",
+            "trigger": "LATENCY_MEDIAN_REGRESSION_CONSECUTIVE_WINDOWS",
+            "ok": true
+          },
+          {
+            "group": "arraybuffer_32mib",
+            "trigger": "LEXICON_ARRAY_BUFFER_BUDGET_EXCEEDED",
+            "ok": true
+          },
+          {
+            "group": "canary_wall_24h",
+            "trigger": "CANARY_TOTAL_WALL_EXCEEDED",
+            "ok": true
+          },
+          {
+            "group": "shadow_timeout_insufficient_samples",
+            "trigger": "SHADOW_SAMPLE_INSUFFICIENT_TIMEOUT",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "129-cohort-overflow-fail-closed-shadow-and-canary-no-undercount",
+      "pass": true,
+      "detail": {
+        "shadowSummary": {
+          "trigger": "COHORT_TRACKING_CAPACITY_OVERFLOW_FAIL_CLOSED",
+          "totalBaselineDirect": 129,
+          "totalLostDirectToNonDirect": 0,
+          "totalPairedObservations": 129,
+          "overflowCohortObservations": 1,
+          "trackedCohorts": 128,
+          "atEpochMs": 1000000
+        },
+        "canarySummary": {
+          "trigger": "COHORT_TRACKING_CAPACITY_OVERFLOW_FAIL_CLOSED",
+          "totalBaselineDirect": 1,
+          "totalLostDirectToNonDirect": 1,
+          "totalPairedObservations": 2128,
+          "overflowCohortObservations": 1,
+          "trackedCohorts": 128,
+          "atEpochMs": 1000000
+        }
+      }
+    },
+    {
+      "id": "circuit-breaker-3-rollbacks-24h-half-open-1-probe-fail-48h",
+      "pass": true,
+      "detail": {
+        "cbOpen": {
+          "state": "circuit_open",
+          "backoffs": 1,
+          "openForMs": 86400000
+        },
+        "halfState": "half_open",
+        "afterProbeFail": {
+          "state": "circuit_open",
+          "backoffs": 2,
+          "openForMs": 172800000
+        }
+      }
+    },
+    {
+      "id": "healthy-7d-resets-backoff-counter",
+      "pass": true,
+      "detail": {
+        "consecutiveBackoffs": 0
+      }
+    },
+    {
+      "id": "restoreFromDisk-seed-materialization-extra-stripped-hooks-zero",
+      "pass": true,
+      "detail": {
+        "report": {
+          "restored": true,
+          "failClosedToSeed": false,
+          "persistedFileOverwritten": false,
+          "integrityVerified": true,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "seed-hash",
+          "reason": null,
+          "failures": []
+        },
+        "seedHooksCalled": 0
+      }
+    },
+    {
+      "id": "restoreFromDisk-non-seed-invalid-hooks-fail-closed-seed-no-disk-overwrite-both-hooks-called",
+      "pass": true,
+      "detail": {
+        "report": {
+          "restored": false,
+          "failClosedToSeed": true,
+          "persistedFileOverwritten": false,
+          "integrityVerified": false,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "seed-hash",
+          "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+          "failures": [
+            "ACTIVATION_CREDENTIAL:HOOK_RETURNED_INVALID"
+          ]
+        },
+        "activationCalls": 1,
+        "rollbackCalls": 1
+      }
+    },
+    {
+      "id": "restoreFromDisk-non-seed-valid-both-hooks-restores",
+      "pass": true,
+      "detail": {
+        "report": {
+          "restored": true,
+          "failClosedToSeed": false,
+          "persistedFileOverwritten": false,
+          "integrityVerified": true,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "cand-hash",
+          "reason": null,
+          "failures": []
+        },
+        "activationCalls": 2,
+        "rollbackCalls": 2
+      }
+    },
+    {
+      "id": "restoreFromDisk-crash-shadow-canary-rolling_back-anchor-idle-persist",
+      "pass": true,
+      "detail": {
+        "crashRestores": [
+          {
+            "crashState": "shadow",
+            "restored": true,
+            "state": "idle",
+            "active": "seed-hash"
+          },
+          {
+            "crashState": "canary",
+            "restored": true,
+            "state": "idle",
+            "active": "seed-hash"
+          },
+          {
+            "crashState": "rolling_back",
+            "restored": true,
+            "state": "idle",
+            "active": "seed-hash"
+          }
+        ]
+      }
+    },
+    {
+      "id": "state-persist-atomic-0600-0700-schema-and-t5-storage-zero-rewrite",
+      "pass": true,
+      "detail": {
+        "stateMode": "0600",
+        "dirMode": "0700",
+        "witnessSha": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
+        "witnessMtimeMs": 1798497839955.072,
+        "witnessSize": 20
+      }
+    }
+  ],
+  "eightFaultInjectionGroups": [
+    {
+      "group": "upward_lattice_move",
+      "trigger": "UPWARD_PERMISSION_LATTICE_MOVE_ANY_1_IMMEDIATE",
+      "ok": true
+    },
+    {
+      "group": "canonical_invariant_breach",
+      "trigger": "CANONICAL_INVARIANT_BREACH_IMMEDIATE",
+      "ok": true
+    },
+    {
+      "group": "cohort_direct_to_non_direct",
+      "trigger": "COHORT_DIRECT_TO_NON_DIRECT_LOSS_EXCEEDED",
+      "ok": true
+    },
+    {
+      "group": "paired_direct_rate_drop",
+      "trigger": "PAIRED_DIRECT_RATE_DROP_THRESHOLD",
+      "ok": true
+    },
+    {
+      "group": "latency_median_consecutive_2",
+      "trigger": "LATENCY_MEDIAN_REGRESSION_CONSECUTIVE_WINDOWS",
+      "ok": true
+    },
+    {
+      "group": "arraybuffer_32mib",
+      "trigger": "LEXICON_ARRAY_BUFFER_BUDGET_EXCEEDED",
+      "ok": true
+    },
+    {
+      "group": "canary_wall_24h",
+      "trigger": "CANARY_TOTAL_WALL_EXCEEDED",
+      "ok": true
+    },
+    {
+      "group": "shadow_timeout_insufficient_samples",
+      "trigger": "SHADOW_SAMPLE_INSUFFICIENT_TIMEOUT",
+      "ok": true
+    }
+  ],
+  "cohortOverflow": {
+    "requiredTrackedMax": 128,
+    "overflowAt129": true,
+    "globalTotalsNeverUndercount": true
+  },
+  "storageZeroRewrite": {
+    "sha256": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
+    "mtimeMs": 1798497839955.072,
+    "size": 20,
+    "pass": true
+  }
+}

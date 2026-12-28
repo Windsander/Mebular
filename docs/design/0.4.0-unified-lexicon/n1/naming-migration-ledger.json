@@ -876,17 +876,25 @@
     "activeCanonicalCompositionHashPolicy": "seed packs/registry content hashes rebuilt; grammarHash stays 0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5 via frozen preimage domain",
     "nonSeedGrammarVersion": "evidence-lexicon-v4 (unchanged)",
     "sidecarRootNewTsCount": 0,
-    "lexiconModuleCountK": 18,
-    "sidecarAllTsCount": 104,
-    "sidecarDistAllFileCount": 416,
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444,
     "trustPolicyVersionKeep": "b1-trust-v1",
     "normalizationKeep": "nfkc-utf16-v1 / 15.1.0"
   },
   "u2Refresh": {
     "note": "U2 temporary K=18 count refresh only; N1 slice facts unchanged.",
-    "lexiconModuleCountK": 18,
-    "sidecarAllTsCount": 104,
-    "sidecarDistAllFileCount": 416,
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444,
     "notFinalLayoutFreeze": true
+  },
+  "u3Refresh": {
+    "note": "U3 temporary K=25 count refresh only; N1 slice facts and protected pins unchanged.",
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444,
+    "notFinalLayoutFreeze": true,
+    "refreshedAt": "2026-12-28T22:11:05.589Z"
   }
 }

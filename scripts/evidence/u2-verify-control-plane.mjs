@@ -1006,7 +1006,7 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   // Static hot-path purity closure + U2 module layout.
   const ts = (await import(pathToFileURL(path.join(ROOT, 'node_modules/typescript/lib/typescript.js')).href)).default;
   const sidecarRoot = path.join(ROOT, 'packages/memory-runtime/src/sidecar');
-  const controlPlane = new Set(['hash-arena.ts', 'integrity-credential.ts', 'lru-and-budget.ts', 'pack-registry-loader.ts', 'pack-validator.ts']);
+  const controlPlane = new Set(['hash-arena.ts', 'integrity-credential.ts', 'lru-and-budget.ts', 'pack-registry-loader.ts', 'pack-validator.ts', 'direction-classifier.ts', 'proposal-gate.ts', 'proposal-store.ts', 'rollout-state-machine.ts', 'gray-governance.ts', 'self-learning-proposer.ts', 'self-learning-daemon.ts']);
   const seeds = ['evidence.ts', 'evidence/types.ts', 'evidence/grammar.ts', 'evidence/tokenizer.ts', 'evidence/structure.ts', 'evidence/blockers.ts', 'evidence/rules.ts', 'evidence/decision.ts'];
   const visited = new Set(); const stack = seeds.slice();
   while (stack.length > 0) {
@@ -1043,7 +1043,7 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
     }
   })(sidecarRoot);
   check('hot-path-import-closure-excludes-control-plane-and-io', closureControlPlane.length === 0 && closureViolations.length === 0, { closure: closureList, controlPlaneInClosure: closureControlPlane, violations: closureViolations });
-  check('u2-layout-temporary-k18-root-new-ts-zero', lexiconModules.length === 18 && sidecarRootTs.length === 45 && sidecarAllTs.length === 104, {
+  check('u3-layout-temporary-k25-root-new-ts-zero', lexiconModules.length === 25 && sidecarRootTs.length === 45 && sidecarAllTs.length === 111, {
     temporaryK: lexiconModules.length, lexiconModules, sidecarRootTsCount: sidecarRootTs.length, sidecarAllTsCount: sidecarAllTs.length, notFinalFreeze: true,
   });
   check('sidecar-runtime-startup-lifecycle-integration-wired', fs.readFileSync(path.join(sidecarRoot, 'runtime/startup.ts'), 'utf8').includes('createLexiconRuntimeLifecycle'), { file: 'packages/memory-runtime/src/sidecar/runtime/startup.ts' });
@@ -1052,7 +1052,7 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
     temporaryK: lexiconModules.length, lexiconModules, sidecarRootTsCount: sidecarRootTs.length, sidecarAllTsCount: sidecarAllTs.length,
     sidecarRootNewTsCount: 0, emittedDistFilesFormula: `4 * (86 + ${lexiconModules.length}) = ${4 * (86 + lexiconModules.length)}`,
     hotPathClosure: closureList, hotPathControlPlaneViolations: closureControlPlane, hotPathPurityViolations: closureViolations,
-    note: 'U2 TEMPORARY K=18 (not FREEZE-LAYOUT); final layout/counts are frozen later.',
+    note: 'U3 TEMPORARY K=25 (not FREEZE-LAYOUT); final layout/counts are frozen later.',
   });
   const report = {
     schemaVersion: 'g-u2-5-credential-dco-mit-purity-v1', pass: checks.every((c) => c.pass), totalChecks: checks.length,

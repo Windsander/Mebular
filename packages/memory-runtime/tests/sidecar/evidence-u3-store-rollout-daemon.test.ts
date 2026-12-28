@@ -1,0 +1,1068 @@
+// Unified Lexicon U3 (G-U3-4/5) tests: proposal store quotas/TTL/gunzip, rollout state machine fault injection,
+// 129th cohort overflow, restoreFromDisk attacks, storage zero-touch, P1-4 credential hooks and daemon orchestration.
+import { createHash } from 'node:crypto';
+import {
+  chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { afterAll, describe, expect, it } from '@jest/globals';
+import {
+  DEFAULT_BUDGET_POLICY,
+  DEFAULT_ROLLOUT_POLICY,
+  VALIDATOR_CODE_VERSION,
+  computeBudgetPolicyHash,
+  computeRolloutPolicyHash,
+  computeDeterministicStructuralProofHash,
+  validatePackSet,
+} from '../../src/sidecar/evidence/lexicon/pack-validator.js';
+import {
+  ProposalStore,
+  ProposalStoreError,
+  openProposalStore,
+} from '../../src/sidecar/evidence/lexicon/proposal-store.js';
+import {
+  PROPOSAL_SCHEMA_VERSION,
+  validateProposalGate,
+} from '../../src/sidecar/evidence/lexicon/proposal-gate.js';
+import {
+  RolloutStateMachine,
+  createRolloutStateMachine,
+  type RolloutComposition,
+} from '../../src/sidecar/evidence/lexicon/rollout-state-machine.js';
+import {
+  PRODUCTION_AUTO_PROMOTE_POLICY_040,
+  SelfLearningDaemon,
+  createP14ActivationHook,
+  createP14RollbackTargetHook,
+  createSelfLearningDaemon,
+  verifyIntegrityCredentialWithRequiredProofRerun,
+} from '../../src/sidecar/evidence/lexicon/self-learning-daemon.js';
+import {
+  createMachineIntegrityCredential,
+  generateLocalIntegrityKey,
+  loadLocalIntegrityKey,
+  verifyMachineIntegrityCredential,
+} from '../../src/sidecar/evidence/lexicon/integrity-credential.js';
+import {
+  SEED_PACKS,
+  SEED_REGISTRY,
+} from '../../src/sidecar/evidence/lexicon/seed-packs.js';
+import {
+  computeActiveCompositionHashFromRecords,
+  computePackContentHash,
+  type LexiconPack,
+} from '../../src/sidecar/evidence/lexicon/lexicon-view.js';
+import {
+  applyGrayObservationProposal,
+  buildProposalFromSandbox,
+} from '../../src/sidecar/evidence/lexicon/self-learning-proposer.js';
+import { createPackDrivenEngine } from '../../src/sidecar/evidence/lexicon/index.js';
+import { normalizeB1 } from '../../src/sidecar/normalization.js';
+
+const tempDirs: string[] = [];
+function tempDir(prefix = 'mebular-u3-rollout-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+afterAll(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+function sha256File(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+function makeGrayPack(lang = 'fr', surface = 'bonjour'): Record<string, any> {
+  const base = clone(SEED_PACKS[0]) as unknown as Record<string, any>;
+  const pack: Record<string, any> = {
+    schemaVersion: 'mebular-unified-lexicon-v1',
+    packId: `${lang}-gray`, packVersion: '1.0.0', tier: 'gray', lang, script: 'Latin', indexMode: 'hash-arena', extendsPacks: [],
+    compatibility: base.compatibility,
+    budget: {
+      maxEntries: 20000, maxTotalSurfaces: 40000, maxCanonicalBytes: 2097152, maxCompiledIndexBytes: 4194304,
+      maxSurfaceCodePoints: 32, maxCjkSegmentationCodePoints: 1, maxTemplateNodes: 64, maxPatternLength: 64, maxTrieNodes: 131072,
+    },
+    entries: [{
+      id: `gray.obs.${lang}.one`, version: '1.0.0', order: 0, lang, kind: 'observation-cue', category: `${lang}-gray-cue`,
+      surfaces: [surface],
+      match: { mode: 'folded-exact', caseFold: true, normalization: 'none', boundary: 'none', joinerPolicy: 'none', maxSurfaceCodePoints: 8, maxTokenSpan: 1 },
+      tokenization: { strategy: 'none', participatesInCjkPrefix: false, glueClass: 'none' },
+      polarity: 'neutral', role: 'NONE', priority: 100, budget: { maxSurfaces: 1, maxSurfaceCodePoints: 8, maxCanonicalBytes: 65536 },
+      provenance: { origin: 'gray-auto', originClass: 'local-user-derived', sourceRef: 'local:test', evidenceHashes: [], createdAtEpochMs: 1000, license: 'not-applicable-local-derived' },
+    }],
+    provenance: { origin: 'gray-self-learning', sourceRef: 'local:test', builtAtEpochMs: 1000, parentContentHash: null, proposalHash: null, license: 'not-applicable-local-derived' },
+    contentHash: '',
+  };
+  pack.contentHash = computePackContentHash(pack as unknown as LexiconPack);
+  return pack;
+}
+function makeGrayProposalInput(surface: string, entryId: string, packId = 'fr-gray'): Record<string, any> {
+  return {
+    schemaVersion: PROPOSAL_SCHEMA_VERSION,
+    proposalId: sha256Hex(`proposal-${surface}-${entryId}`),
+    targetTier: 'gray',
+    op: 'add-surfaces',
+    target: { lang: 'fr', packId, category: 'fr-gray-cue', entryId },
+    rationaleCode: 'noise-cue-observed',
+    confidenceMilli: 500,
+    impactHint: { directionClaim: 'unknown' },
+    evidence: {
+      sampleCount: 2, positiveCount: 1, negativeCount: 1, counterexampleCount: 0,
+      sourceChunkRefs: [{ sourceChunkId: `c_${'b'.repeat(40)}`, contentHash: sha256Hex('s'), spanStart: 0, spanEnd: 4, quoteHash: sha256Hex('s') }],
+      featureHashes: [sha256Hex('f')],
+    },
+    ttl: { createdAtEpochMs: 1000, expiresAtEpochMs: 1000 + 1_209_600_000 },
+    provenance: { producer: 'gray-auto-consolidator', modelDigest: 'local-sandbox-v1', promptTemplateHash: sha256Hex('p') },
+    delta: { surfaces: [surface] },
+  };
+}
+
+const SEED_COMPOSITION: RolloutComposition = {
+  compositionHash: 'seed-composition-hash',
+  grammarVersion: 'evidence-grammar-v4',
+  grammarHash: 'grammar-hash',
+  packRecords: [{ lang: 'en', packId: 'en-core', packVersion: '1.0.0', contentHash: 'h-en' }],
+};
+const CAND_COMPOSITION: RolloutComposition = {
+  compositionHash: 'cand-composition-hash',
+  grammarVersion: 'evidence-lexicon-v4',
+  grammarHash: 'cand-composition-hash',
+  packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h-en-2' }],
+};
+const CAND2_COMPOSITION: RolloutComposition = {
+  compositionHash: 'cand2-composition-hash',
+  grammarVersion: 'evidence-lexicon-v4',
+  grammarHash: 'cand2-composition-hash',
+  packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h-en-3' }],
+};
+
+interface MachineHarness {
+  machine: RolloutStateMachine;
+  sales: { activationCalls: Array<Record<string, unknown>>; rollbackCalls: Array<Record<string, unknown>> };
+  setActivation: (fn: (call: number, ctx: Record<string, unknown>) => unknown) => void;
+  setRollback: (fn: (call: number, ctx: Record<string, unknown>) => unknown) => void;
+  now: () => number;
+  setNow: (v: number) => void;
+  addNow: (ms: number) => void;
+}
+
+function makeMachine(options: {
+  statePath?: string;
+  seed?: RolloutComposition;
+  activation?: ((call: number, ctx: Record<string, unknown>) => unknown) | null;
+  rollback?: ((call: number, ctx: Record<string, unknown>) => unknown) | null;
+  noHooks?: boolean;
+  autoRestore?: boolean;
+} = {}): MachineHarness {
+  let now = 1_000_000;
+  let activationFn: (call: number, ctx: Record<string, unknown>) => unknown = options.activation ?? (() => ({ valid: true }));
+  let rollbackFn: (call: number, ctx: Record<string, unknown>) => unknown = options.rollback ?? (() => ({ valid: true }));
+  const sales = { activationCalls: [] as Array<Record<string, unknown>>, rollbackCalls: [] as Array<Record<string, unknown>> };
+  const cfg: Record<string, unknown> = {
+    seedComposition: options.seed ?? SEED_COMPOSITION,
+    now: () => now,
+  };
+  if (options.statePath) cfg.statePath = options.statePath;
+  if (options.autoRestore !== undefined) cfg.autoRestore = options.autoRestore;
+  if (!options.noHooks) {
+    cfg.verifyActivationCredential = (ctx: Record<string, unknown>) => {
+      sales.activationCalls.push(ctx);
+      return activationFn(sales.activationCalls.length, ctx);
+    };
+    cfg.verifyRollbackTargetIntegrity = (ctx: Record<string, unknown>) => {
+      sales.rollbackCalls.push(ctx);
+      return rollbackFn(sales.rollbackCalls.length, ctx);
+    };
+  }
+  const machine = createRolloutStateMachine(cfg as unknown as Parameters<typeof createRolloutStateMachine>[0]);
+  return {
+    machine,
+    sales,
+    setActivation: (fn) => { activationFn = fn; },
+    setRollback: (fn) => { rollbackFn = fn; },
+    now: () => now,
+    setNow: (v) => { now = v; },
+    addNow: (ms) => { now += ms; },
+  };
+}
+
+function feedShadow(machine: RolloutStateMachine, count = 2000, valuePresent = 500, prefix = 's', now = 1_000_000): void {
+  for (let i = 0; i < count; i += 1) {
+    const res = machine.recordPairedObservation({
+      inputHash: `${prefix}-${i}`,
+      baselineOutcome: 'undecided',
+      candidateOutcome: 'undecided',
+      cohort: 'cohort-1',
+      valuePresent: i < valuePresent,
+    }, now);
+    if (res.accepted !== true) throw new Error(`shadow observation rejected: ${JSON.stringify(res)}`);
+  }
+}
+
+function promoteToCanaryStep0(h: MachineHarness, prefix = 's'): void {
+  const start = h.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: `${prefix}-fp`, declaredParentCompositionHash: 'declared-parent' }, h.now());
+  expect(start.accepted).toBe(true);
+  feedShadow(h.machine, 2000, 500, prefix, h.now());
+  const adv = h.machine.advance(h.now());
+  expect(adv.action).toBe('rollout_promoted_to_canary_step0');
+}
+
+function feedCanaryStep(h: MachineHarness, eligible: number, dwellMs: number, prefix: string): void {
+  for (let i = 0; i < eligible; i += 1) {
+    const res = h.machine.recordPairedObservation({
+      inputHash: `${prefix}-${i}`,
+      baselineOutcome: 'undecided',
+      candidateOutcome: 'undecided',
+      cohort: 'cohort-1',
+    }, h.now());
+    if (res.accepted !== true) throw new Error(`canary observation rejected: ${JSON.stringify(res)}`);
+  }
+  h.addNow(dwellMs);
+}
+
+function promoteToActive(h: MachineHarness, candidate: RolloutComposition = CAND_COMPOSITION, prefix = 'p'): void {
+  const start = h.machine.startRollout({ composition: candidate, fingerprint: `${prefix}-fp`, declaredParentCompositionHash: 'declared-parent' }, h.now());
+  expect(start.accepted).toBe(true);
+  feedShadow(h.machine, 2000, 500, `${prefix}-s`, h.now());
+  expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step0');
+  feedCanaryStep(h, 1000, 600_000, `${prefix}-c0`);
+  expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step1');
+  feedCanaryStep(h, 5000, 1_800_000, `${prefix}-c1`);
+  expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step2');
+  feedCanaryStep(h, 10_000, 3_600_000, `${prefix}-c2`);
+  expect(h.machine.advance(h.now()).action).toBe('promoted_to_active');
+}
+
+describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state machine fault injection', () => {
+  it('persists sanitized proposals (hashes only, 0600) and enforces TTL/GC/items/dedup/day quotas for passed and failed proposals', async () => {
+    const storeDir = tempDir('u3-store-');
+    const store = new ProposalStore({ dir: storeDir, now: () => 2000 });
+    const proposal = makeGrayProposalInput('bonjour', 'gray.obs.fr.one');
+    const admitted = store.admitProposal(proposal, { nowEpochMs: 2000, gateOptions: { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] } });
+    expect(admitted.ok).toBe(true);
+    expect(admitted.stored).toBe(true);
+    expect(admitted.record!.surfaceHashes).toHaveLength(1);
+    expect(admitted.record!.surfaceHashes[0]).toMatch(/^[0-9a-f]{64}$/);
+    const files = readdirSync(storeDir).filter((f) => f.endsWith('.json.gz'));
+    expect(files).toHaveLength(1);
+    const filePath = join(storeDir, files[0]!);
+    expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    expect(statSync(storeDir).mode & 0o777).toBe(0o700);
+    expect(readdirSync(storeDir).some((f) => f.includes('.tmp-'))).toBe(false);
+    // Sanitized persisted record contains no raw surface atom/source body.
+    const reopened = await openProposalStore({ dir: storeDir, now: () => 3000 });
+    expect(reopened.stats.count).toBe(1);
+    expect(JSON.stringify(reopened.store.getRecords())).not.toContain('bonjour');
+    expect(JSON.stringify(reopened.store.getRecords())).toContain(admitted.record!.surfaceHashes[0]!);
+    // Failed proposals are stored under same TTL/quotas, with privacy keys stripped from persisted payload.
+    const failedProposal = { ...makeGrayProposalInput('salut', 'gray.obs.fr.one'), quote: 'SECRET SOURCE SENTENCE' };
+    const failed = reopened.store.admitProposal(failedProposal, { nowEpochMs: 4000, gateResult: validateProposalGate(failedProposal, { nowEpochMs: 4000 }) });
+    expect(failed.ok).toBe(false);
+    expect(failed.stored).toBe(true);
+    expect(failed.record!.status).toBe('rejected');
+    expect(JSON.stringify(reopened.store.getRecords())).not.toContain('SECRET SOURCE SENTENCE');
+    expect(reopened.store.getRecords()).toHaveLength(2);
+    // GC removes expired records.
+    const gc = reopened.store.gc(1000 + 1_209_600_000);
+    expect(gc.removed).toBe(2);
+    expect(reopened.store.getRecords()).toHaveLength(0);
+    // maxItems + maxPerDedupKeyItems + maxAdmissionsPerDay counters.
+    const qDir = tempDir('u3-store-quota-');
+    const quotaStore = new ProposalStore({ dir: qDir, now: () => 2000, limits: { maxItems: 2, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 3 } });
+    const p1 = makeGrayProposalInput('un', 'gray.obs.fr.one');
+    const p2 = makeGrayProposalInput('deux', 'gray.obs.fr.one');
+    const p3 = makeGrayProposalInput('trois', 'gray.obs.fr.one');
+    const p4 = makeGrayProposalInput('quatre', 'gray.obs.fr.one');
+    const gateOpts = { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] };
+    expect(quotaStore.admitProposal(p1, { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
+    const dup = quotaStore.admitProposal(p1, { nowEpochMs: 2000, gateOptions: gateOpts });
+    expect(dup.stored).toBe(false);
+    expect(dup.reason).toBe('PROPOSAL_DEDUP_KEY_LIMIT_EXCEEDED');
+    expect(quotaStore.admitProposal(p2, { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
+    const full = quotaStore.admitProposal(p3, { nowEpochMs: 2000, gateOptions: gateOpts });
+    expect(full.stored).toBe(false);
+    expect(full.reason).toBe('PROPOSAL_STORE_MAX_ITEMS_EXCEEDED');
+    // Day admission quota enforced with separate store/maxItems=10/maxAdmissionsPerDay=2.
+    const dayDir = tempDir('u3-store-day-');
+    const dayStore = new ProposalStore({ dir: dayDir, now: () => 2000, limits: { maxItems: 10, maxPerDedupKeyItems: 2, maxAdmissionsPerDay: 2 } });
+    expect(dayStore.admitProposal(p1, { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
+    expect(dayStore.admitProposal(p2, { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
+    const overDay = dayStore.admitProposal(p3, { nowEpochMs: 2000, gateOptions: gateOpts });
+    expect(overDay.stored).toBe(false);
+    expect(overDay.reason).toBe('MAX_ADMISSIONS_PER_DAY_EXCEEDED');
+    // Next day accepted.
+    expect(dayStore.admitProposal(p4, { nowEpochMs: 86_400_000 + 2000, gateOptions: gateOpts }).stored).toBe(true);
+    // Cooldown/quarantine records use same quota/TTL rules.
+    const cq = quotaStore.recordCooldown(p4, 'fp-cooldown', 2000);
+    expect(cq.stored).toBe(false); // item cap full
+    // TTL validation rules on gate: default 14d/max 30d; expired rejected; >max rejected.
+    expect(PROPOSAL_SCHEMA_VERSION).toBe('unified-lexicon-proposal-v1');
+    expect((DEFAULT_BUDGET_POLICY.proposalStoreLimits as Record<string, number>).defaultTtlMs).toBe(1_209_600_000);
+    expect((DEFAULT_BUDGET_POLICY.proposalStoreLimits as Record<string, number>).maxTtlMs).toBe(2_592_000_000);
+    expect(validateProposalGate({ ...p1, ttl: { createdAtEpochMs: 1000, expiresAtEpochMs: 1000 + 2_592_000_001 } }, { nowEpochMs: 2000, ajv: false }).ok).toBe(false);
+  }, 60_000);
+
+  it('uses streaming bounded gunzip for segments (no gunzipSync) and splits segments under 1MiB with disk/live limits', async () => {
+    const dir = tempDir('u3-store-seg-');
+    const store = new ProposalStore({ dir, now: () => 2000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 20, maxAdmissionsPerDay: 20 } });
+    const gateOpts = { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] };
+    for (let i = 0; i < 6; i += 1) {
+      const surface = ['un', 'deux', 'trois', 'quatre', 'cinq', 'six'][i]!;
+      const proposal = makeGrayProposalInput(surface, 'gray.obs.fr.one');
+      proposal.proposalId = sha256Hex(`seg-${i}`);
+      const res = store.admitProposal(proposal, { nowEpochMs: 2000, gateOptions: gateOpts });
+      expect(res.stored).toBe(true);
+    }
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json.gz'));
+    expect(files.length).toBeGreaterThan(1);
+    const loaded = await openProposalStore({ dir, now: () => 3000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 20, maxAdmissionsPerDay: 20 } });
+    expect(loaded.stats.count).toBe(6);
+    expect(loaded.stats.segmentCount).toBe(files.length);
+    expect(loaded.stats.uncompressedBytes).toBeLessThanOrEqual(6 * 3000);
+    // Gunzip bomb segment > 1 MiB must be rejected with exact streaming code, never gunzipSync.
+    const bombDir = tempDir('u3-store-bomb-');
+    writeFileSync(join(bombDir, 'proposals-000000.json.gz'), gzipSync(Buffer.alloc(2 * 1024 * 1024, 0x61)));
+    const bombStore = new ProposalStore({ dir: bombDir, now: () => 2000 });
+    await expect(bombStore.load()).rejects.toMatchObject({ code: 'GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED' });
+    // Compressed disk limit.
+    const diskDir = tempDir('u3-store-disk-');
+    const diskStore = new ProposalStore({ dir: diskDir, now: () => 2000, limits: { maxDiskBytesCompressed: 10 } });
+    const oversize = diskStore.admitProposal(makeGrayProposalInput('bonjour', 'gray.obs.fr.one'), { nowEpochMs: 2000, gateOptions: gateOpts });
+    expect(oversize.stored).toBe(false);
+    expect(oversize.reason).toBe('PROPOSAL_STORE_DISK_LIMIT_EXCEEDED');
+    // Corrupted checksum fails closed on load.
+    const corruptDir = tempDir('u3-store-corrupt-');
+    const corruptStore = new ProposalStore({ dir: corruptDir, now: () => 2000 });
+    expect(corruptStore.admitProposal(makeGrayProposalInput('bonjour', 'gray.obs.fr.one'), { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
+    const corruptFile = join(corruptDir, readdirSync(corruptDir).find((f) => f.endsWith('.json.gz'))!);
+    const raw = JSON.parse(gunzipSync(readFileSync(corruptFile)).toString('utf8')) as Array<Record<string, any>>;
+    raw[0]!.fingerprint = 'tampered';
+    writeFileSync(corruptFile, gzipSync(Buffer.from(JSON.stringify(raw), 'utf8')));
+    await expect(new ProposalStore({ dir: corruptDir, now: () => 2000 }).load()).rejects.toMatchObject({ code: 'PROPOSAL_STORE_CORRUPT' });
+  }, 60_000);
+
+  it('promotes shadow -> canary 10/100/500 -> active with three activation rechecks and updates stable anchor only after full pass', () => {
+    const h = makeMachine();
+    promoteToActive(h);
+    expect(h.sales.activationCalls.map((c) => c.phase)).toEqual(['pre_shadow', 'pre_canary_step0', 'pre_active_switch']);
+    expect(h.machine.state).toBe('idle');
+    expect(h.machine.activeCompositionHash).toBe(CAND_COMPOSITION.compositionHash);
+    expect(h.machine.lastVerifiedStableAnchor.compositionHash).toBe(CAND_COMPOSITION.compositionHash);
+    expect(h.machine.lastHealthySinceEpochMs).toBe(h.now());
+    expect(h.machine.auditJournalTail.map((a) => a.event)).toEqual(expect.arrayContaining([
+      'rollout_enter_shadow', 'rollout_promoted_to_canary_step0', 'rollout_promoted_to_canary_step1',
+      'rollout_promoted_to_canary_step2', 'rollout_promoted_to_active',
+    ]));
+    // Unpaired aggregate comparison is always rejected and increments nothing.
+    const before = JSON.stringify(h.machine.getSnapshot());
+    expect(h.machine.recordUnpairedAggregateComparison({ baselineDirectRate: 0.9, candidateDirectRate: 0.8 })).toEqual({
+      accepted: false, reason: 'UNPAIRED_AGGREGATE_RATIO_REJECTED_USE_SAME_INPUT_PAIRS',
+    });
+    expect(JSON.stringify(h.machine.getSnapshot())).toBe(before);
+  }, 60_000);
+
+  it('fails closed on missing/invalid hooks and blocks promotion when pre-canary or pre-active recheck fails', () => {
+    const noHooksStart = makeMachine({ noHooks: true });
+    const rejectedStart = noHooksStart.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'no-hook' }, noHooksStart.now());
+    expect(rejectedStart.ok).toBe(false);
+    expect(rejectedStart.action).toBe('rollout_rejected_activation_credential');
+    expect(rejectedStart.reason).toBe('ACTIVATION_CREDENTIAL_VERIFICATION_FAILED');
+    expect(rejectedStart.failures).toContain('MISSING_VERIFY_ACTIVATION_CREDENTIAL_HOOK');
+    expect(noHooksStart.machine.state).toBe('idle');
+    // Default rollback hook fail-closed even without injected hooks.
+    const blockedDefaultRollback = noHooksStart.machine.rollback('MANUAL', { nowEpochMs: noHooksStart.now() });
+    expect(blockedDefaultRollback.ok).toBe(false);
+    expect(blockedDefaultRollback.reason).toBe('ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED');
+    expect(blockedDefaultRollback.targetNotWrittenToActive).toBe(true);
+    expect(noHooksStart.machine.state).toBe('circuit_open');
+    expect(noHooksStart.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    // Strict valid===true: {}, null, throw, boolean true all invalid.
+    for (const badReturn of [() => ({}), () => null, () => { throw new Error('hook boom'); }, () => true]) {
+      const h = makeMachine({ activation: badReturn });
+      const r = h.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'fp-bad-hook' }, h.now());
+      expect(r.ok).toBe(false);
+      expect(r.reason).toBe('ACTIVATION_CREDENTIAL_VERIFICATION_FAILED');
+    }
+    // Pre-canary recheck failure isolates candidate in shadow (active unchanged).
+    const preCanary = makeMachine({ activation: (n) => ({ valid: n < 2 }) });
+    preCanary.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'fp-pre-canary' }, preCanary.now());
+    feedShadow(preCanary.machine, 2000, 500, 'pc', preCanary.now());
+    const blockedCanary = preCanary.machine.advance(preCanary.now());
+    expect(blockedCanary.action).toBe('shadow_isolated_candidate');
+    expect(blockedCanary.trigger).toBe('CANDIDATE_RECHECK_FAILED_PRE_CANARY');
+    expect(preCanary.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(preCanary.machine.state).toBe('idle');
+    expect(preCanary.machine.quarantineUntilByFingerprint['fp-pre-canary']).toBeGreaterThan(preCanary.now());
+    // Pre-active recheck failure blocks final active pointer switch.
+    const preActive = makeMachine({ activation: (n) => ({ valid: n < 3 }) });
+    preActive.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'fp-pre-active' }, preActive.now());
+    feedShadow(preActive.machine, 2000, 500, 'pa-s', preActive.now());
+    expect(preActive.machine.advance(preActive.now()).action).toBe('rollout_promoted_to_canary_step0');
+    feedCanaryStep(preActive, 1000, 600_000, 'pa-c0');
+    expect(preActive.machine.advance(preActive.now()).action).toBe('rollout_promoted_to_canary_step1');
+    feedCanaryStep(preActive, 5000, 1_800_000, 'pa-c1');
+    expect(preActive.machine.advance(preActive.now()).action).toBe('rollout_promoted_to_canary_step2');
+    feedCanaryStep(preActive, 10_000, 3_600_000, 'pa-c2');
+    const blocked = preActive.machine.advance(preActive.now());
+    expect(blocked.ok).toBe(false);
+    expect(blocked.action).toBe('promotion_blocked_recheck_failed');
+    expect(blocked.promotionBlocked).toBe(true);
+    expect(preActive.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(preActive.machine.lastVerifiedStableAnchor.compositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(preActive.machine.state).toBe('idle');
+    expect(preActive.sales.activationCalls.map((c) => c.phase)).toEqual(['pre_shadow', 'pre_canary_step0', 'pre_active_switch']);
+  }, 120_000);
+
+  it('verifies rollback target integrity unconditionally before writing active; blocks to circuit maxOpen and restores anchor/direct seed rules', () => {
+    // Rollback from canary with declared parent different from stable anchor -> restores lastVerifiedStableAnchor (seed), not declared parent.
+    const h = makeMachine();
+    promoteToCanaryStep0(h, 'rb');
+    h.setRollback(() => ({ valid: true }));
+    const rolled = h.machine.rollback('MANUAL_ROLLBACK', { nowEpochMs: h.now() });
+    expect(rolled.ok).toBe(true);
+    expect(rolled.action).toBe('rollback_executed');
+    expect(rolled.rollbackTargetKind).toBe('last_verified_stable_anchor');
+    expect(rolled.targetCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(h.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(h.machine.lastVerifiedStableAnchor.compositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    const rbCall = h.sales.rollbackCalls.at(-1)!;
+    expect(rbCall.targetKind).toBe('last_verified_stable_anchor');
+    expect(rbCall.declaredParentCompositionHash).toBe('declared-parent');
+    expect(h.machine.quarantineUntilByFingerprint['rb-fp']).toBeGreaterThan(h.now());
+    // Blocked rollback target integrity: never writes target, quarantines, opens circuit to maxOpenMs.
+    const h2 = makeMachine();
+    promoteToActive(h2, CAND_COMPOSITION, 'blk');
+    const activeBefore = h2.machine.activeCompositionHash;
+    const nowBefore = h2.now();
+    h2.setRollback(() => ({ valid: false, failures: ['TAMPERED_TARGET'] }));
+    const blocked = h2.machine.rollback('MANUAL_BLOCKED', { nowEpochMs: nowBefore, fingerprint: 'fp-blocked' });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.action).toBe('rollback_blocked_target_integrity_failed');
+    expect(blocked.reason).toBe('ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED');
+    expect(blocked.targetNotWrittenToActive).toBe(true);
+    expect(h2.machine.activeCompositionHash).toBe(activeBefore);
+    expect(h2.machine.state).toBe('circuit_open');
+    expect(h2.machine.circuitOpenUntilEpochMs).toBe(nowBefore + 604_800_000);
+    expect(h2.machine.quarantineUntilByFingerprint['fp-blocked']).toBeGreaterThan(nowBefore);
+    // Invalid hook shapes never write active.
+    for (const bad of [() => ({}), () => null, () => { throw new Error('x'); }, () => true]) {
+      const hs = makeMachine();
+      hs.setRollback(bad);
+      const r = hs.machine.rollback('BAD_HOOK', { nowEpochMs: hs.now() });
+      expect(r.ok).toBe(false);
+      expect(r.reason).toBe('ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED');
+      expect(hs.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    }
+    // Cumulative drift/steps exceeding seed budget rollback directly to builtin seed, not intermediate stable anchor.
+    const h3 = makeMachine();
+    promoteToActive(h3, CAND_COMPOSITION, 'anchor1');
+    expect(h3.machine.lastVerifiedStableAnchor.compositionHash).toBe(CAND_COMPOSITION.compositionHash);
+    h3.machine.startRollout({ composition: CAND2_COMPOSITION, fingerprint: 'drift-fp' }, h3.now());
+    feedShadow(h3.machine, 2000, 500, 'drift-s', h3.now());
+    expect(h3.machine.advance(h3.now()).action).toBe('rollout_promoted_to_canary_step0');
+    const driftRollback = h3.machine.reportCumulativeDrift({ cumulativeDriftFromSeedPermille: 51 }, h3.now());
+    expect(driftRollback.ok).toBe(true);
+    expect(driftRollback.trigger).toBe('CUMULATIVE_DRIFT_FROM_SEED_EXCEEDED');
+    expect(driftRollback.rollbackTargetKind).toBe('builtin_seed_direct');
+    expect(h3.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(h3.machine.lastVerifiedStableAnchor.compositionHash).toBe(CAND_COMPOSITION.compositionHash);
+    // Tightening steps > 32 also direct seed.
+    const h4 = makeMachine();
+    promoteToActive(h4, CAND_COMPOSITION, 'anchor2');
+    h4.machine.startRollout({ composition: CAND2_COMPOSITION, fingerprint: 'steps-fp' }, h4.now());
+    feedShadow(h4.machine, 2000, 500, 'steps-s', h4.now());
+    expect(h4.machine.advance(h4.now()).action).toBe('rollout_promoted_to_canary_step0');
+    const stepsRollback = h4.machine.reportCumulativeDrift({ cumulativeTighteningStepsFromSeed: 33 }, h4.now());
+    expect(stepsRollback.trigger).toBe('CUMULATIVE_TIGHTENING_STEPS_FROM_SEED_EXCEEDED');
+    expect(stepsRollback.rollbackTargetKind).toBe('builtin_seed_direct');
+    expect(h4.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+  }, 120_000);
+
+  it('triggers all 8 immediate fault-injection groups (upward move, invariant, cohort, paired drop, latency, arraybuffer, canary wall/samples, shadow timeout/cpu/queue)', () => {
+    // 1. Upward permission lattice move (shadow isolate + canary rollback).
+    const upShadow = makeMachine();
+    upShadow.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'up-shadow' }, upShadow.now());
+    const upRes = upShadow.machine.recordPairedObservation({ inputHash: 'u1', baselineOutcome: 'undecided', candidateOutcome: 'direct', cohort: 'c' }, upShadow.now());
+    expect(upRes.trigger).toBe('UPWARD_PERMISSION_LATTICE_MOVE_ANY_1_IMMEDIATE');
+    expect(upRes.action).toBe('shadow_isolated_candidate');
+    expect(upShadow.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(upShadow.machine.state).toBe('idle');
+    const upCanary = makeMachine();
+    promoteToCanaryStep0(upCanary, 'upc');
+    const upCanaryRes = upCanary.machine.recordPairedObservation({ inputHash: 'u2', baselineOutcome: 'not_direct', candidateOutcome: 'direct', cohort: 'c' }, upCanary.now());
+    expect(upCanaryRes.trigger).toBe('UPWARD_PERMISSION_LATTICE_MOVE_ANY_1_IMMEDIATE');
+    expect(upCanaryRes.action).toBe('rollback_executed');
+    expect(upCanary.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    // 2. Canonical invariant breach immediate.
+    const inv = makeMachine();
+    promoteToCanaryStep0(inv, 'inv');
+    const invRes = inv.machine.recordPairedObservation({ inputHash: 'i1', baselineOutcome: 'direct', candidateOutcome: 'direct', canonicalInvariantBreach: true, cohort: 'c' }, inv.now());
+    expect(invRes.trigger).toBe('CANONICAL_INVARIANT_BREACH_IMMEDIATE');
+    expect(invRes.action).toBe('rollback_executed');
+    // 3. Cohort direct->non-direct >20 permille at baseline>=200 samples.
+    const coh = makeMachine();
+    promoteToCanaryStep0(coh, 'coh');
+    let cohortRes: Record<string, unknown> | null = null;
+    for (let i = 0; i < 195; i += 1) {
+      coh.machine.recordPairedObservation({ inputHash: `ch-${i}`, baselineOutcome: 'direct', candidateOutcome: 'direct', cohort: 'bad-cohort' }, coh.now());
+    }
+    for (let i = 0; i < 5; i += 1) {
+      cohortRes = coh.machine.recordPairedObservation({ inputHash: `ch-lost-${i}`, baselineOutcome: 'direct', candidateOutcome: 'not_direct', cohort: 'bad-cohort' }, coh.now());
+    }
+    expect(cohortRes!.trigger).toBe('COHORT_DIRECT_TO_NON_DIRECT_LOSS_EXCEEDED');
+    expect(cohortRes!.action).toBe('rollback_executed');
+    // 4. Paired direct rate drop thresholds (spread across unique cohorts to avoid cohort trigger).
+    const drop = makeMachine();
+    promoteToCanaryStep0(drop, 'drop');
+    let dropRes: Record<string, unknown> | null = null;
+    for (let i = 0; i < 50; i += 1) {
+      drop.machine.recordPairedObservation({ inputHash: `d-ok-${i}`, baselineOutcome: 'direct', candidateOutcome: 'direct', cohort: `ok-${i}` }, drop.now());
+    }
+    for (let i = 0; i < 50; i += 1) {
+      const res = drop.machine.recordPairedObservation({ inputHash: `d-lost-${i}`, baselineOutcome: 'direct', candidateOutcome: 'not_direct', cohort: `bad-${i}` }, drop.now());
+      if (res.trigger === 'PAIRED_DIRECT_RATE_DROP_THRESHOLD') { dropRes = res; break; }
+    }
+    expect(dropRes!.trigger).toBe('PAIRED_DIRECT_RATE_DROP_THRESHOLD');
+    expect(dropRes!.action).toBe('rollback_executed');
+    // 5. Latency median regression consecutive 2 windows.
+    const lat = makeMachine();
+    promoteToCanaryStep0(lat, 'lat');
+    const firstWindow = lat.machine.recordLatencyWindow({ baselineMedianMicros: 10_000, candidateMedianMicros: 15_000 }, lat.now());
+    expect(firstWindow.breach).toBe(true);
+    expect(firstWindow.trigger).toBeNull();
+    const secondWindow = lat.machine.recordLatencyWindow({ baselineMedianMicros: 10_000, candidateMedianMicros: 15_000 }, lat.now());
+    expect(secondWindow.trigger).toBe('LATENCY_MEDIAN_REGRESSION_CONSECUTIVE_WINDOWS');
+    expect(secondWindow.action).toBe('rollback_executed');
+    // 6. ArrayBuffer total > 32 MiB.
+    const ab = makeMachine();
+    promoteToCanaryStep0(ab, 'ab');
+    const abRes = ab.machine.reportArrayBufferBytes(33_554_433, ab.now());
+    expect(abRes.trigger).toBe('LEXICON_ARRAY_BUFFER_BUDGET_EXCEEDED');
+    expect(abRes.action).toBe('rollback_executed');
+    // 7. Canary total wall > 24h and step maxDwell insufficient samples.
+    const wall = makeMachine();
+    promoteToCanaryStep0(wall, 'wall');
+    wall.addNow(86_400_001);
+    const wallRes = wall.machine.advance(wall.now());
+    expect(wallRes.trigger).toBe('CANARY_TOTAL_WALL_EXCEEDED');
+    expect(wallRes.action).toBe('rollback_executed');
+    const dwell = makeMachine();
+    promoteToCanaryStep0(dwell, 'dwell');
+    dwell.addNow(21_600_001);
+    const dwellRes = dwell.machine.advance(dwell.now());
+    expect(dwellRes.trigger).toBe('CANARY_STEP_MAX_DWELL_EXCEEDED');
+    expect(dwellRes.action).toBe('rollback_executed');
+    // 8. Shadow timeout (cooldown, active unchanged), CPU per decision, queue capacity.
+    const timeout = makeMachine();
+    timeout.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'timeout-fp' }, timeout.now());
+    feedShadow(timeout.machine, 100, 100, 'to', timeout.now());
+    timeout.addNow(86_400_001);
+    const timeoutRes = timeout.machine.advance(timeout.now());
+    expect(timeoutRes.action).toBe('shadow_abandoned_timeout');
+    expect(timeoutRes.trigger).toBe('SHADOW_SAMPLE_INSUFFICIENT_TIMEOUT');
+    expect(timeout.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(timeout.machine.cooldownUntilByFingerprint['timeout-fp']).toBeGreaterThan(timeout.now());
+    expect(timeout.machine.quarantineUntilByFingerprint['timeout-fp']).toBeUndefined();
+    const cpu = makeMachine();
+    cpu.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'cpu-fp' }, cpu.now());
+    const cpuRes = cpu.machine.recordPairedObservation({ inputHash: 'cpu1', baselineOutcome: 'undecided', candidateOutcome: 'undecided', shadowCpuMs: 3.5, cohort: 'c' }, cpu.now());
+    expect(cpuRes.trigger).toBe('SHADOW_CPU_MS_PER_DECISION_EXCEEDED');
+    expect(cpuRes.action).toBe('shadow_isolated_candidate');
+    const queue = makeMachine();
+    queue.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'queue-fp' }, queue.now());
+    const queueRes = queue.machine.recordPairedObservation({ inputHash: 'q1', baselineOutcome: 'undecided', candidateOutcome: 'undecided', queueDepth: 65, cohort: 'c' }, queue.now());
+    expect(queueRes.trigger).toBe('SHADOW_QUEUE_CAPACITY_EXCEEDED');
+  }, 180_000);
+
+  it('fails closed on the 129th cohort in shadow and canary without undercounting global totals', () => {
+    // Shadow overflow -> idle, active unchanged, quarantine, global totals include all 129 observations.
+    const shadow = makeMachine();
+    shadow.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'cohort-overflow-shadow' }, shadow.now());
+    let shadowLast: Record<string, unknown> | null = null;
+    for (let i = 0; i < 129; i += 1) {
+      shadowLast = shadow.machine.recordPairedObservation({
+        inputHash: `co-${i}`, baselineOutcome: 'direct', candidateOutcome: 'direct', cohort: `cohort-${i}`,
+      }, shadow.now());
+    }
+    expect(shadowLast!.trigger).toBe('COHORT_TRACKING_CAPACITY_OVERFLOW_FAIL_CLOSED');
+    expect(shadowLast!.action).toBe('shadow_isolated_candidate');
+    expect(shadow.machine.state).toBe('idle');
+    expect(shadow.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(shadow.machine.quarantineUntilByFingerprint['cohort-overflow-shadow']).toBeGreaterThan(shadow.now());
+    expect(shadow.machine.lastRolloutEndSummary).toMatchObject({
+      totalBaselineDirect: 129,
+      totalLostDirectToNonDirect: 0,
+      overflowCohortObservations: 1,
+      trackedCohorts: 128,
+    });
+    expect(shadow.machine.getSnapshot().quarantineUntilByFingerprint).toHaveProperty('cohort-overflow-shadow');
+    // Canary overflow -> immediate rollback, final counts include all observations (no silent totalLost=0).
+    const canary = makeMachine();
+    promoteToCanaryStep0(canary, 'cohort-overflow-canary');
+    let canaryLast: Record<string, unknown> | null = null;
+    for (let i = 0; i < 140; i += 1) {
+      const res = canary.machine.recordPairedObservation({
+        inputHash: `cc-${i}`,
+        baselineOutcome: i === 0 ? 'direct' : 'undecided',
+        candidateOutcome: i === 0 ? 'not_direct' : 'undecided',
+        cohort: `ccohort-${i}`,
+      }, canary.now());
+      if (res.trigger === 'COHORT_TRACKING_CAPACITY_OVERFLOW_FAIL_CLOSED') { canaryLast = res; break; }
+    }
+    expect(canaryLast!.trigger).toBe('COHORT_TRACKING_CAPACITY_OVERFLOW_FAIL_CLOSED');
+    expect(canaryLast!.action).toBe('rollback_executed');
+    expect(canary.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    const summary = canary.machine.lastRolloutEndSummary!;
+    expect(summary.overflowCohortObservations).toBe(1);
+    expect(summary.trackedCohorts).toBe(128);
+    expect(summary.totalBaselineDirect).toBeGreaterThanOrEqual(1);
+    expect(summary.totalLostDirectToNonDirect).toBe(1);
+    expect(summary.totalPairedObservations).toBeGreaterThanOrEqual(129);
+  }, 120_000);
+
+  it('handles cooldown/quarantine rejection, circuit breaker backoff/half-open probe/healthy reset and cooldown expiry', () => {
+    const h = makeMachine();
+    // Rejected proposal cooldown blocks start; expires after 24h.
+    h.machine.recordRejectedProposal('fp-cool', h.now());
+    const coolReject = h.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'fp-cool' }, h.now());
+    expect(coolReject.ok).toBe(false);
+    expect(coolReject.reason).toBe('DELTA_IN_COOLDOWN');
+    const afterCool = h.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'fp-cool' }, h.now() + 86_400_000);
+    expect(afterCool.ok).toBe(true);
+    h.machine.rollback('COOL_TEST', { nowEpochMs: h.now() + 86_400_000 });
+    const quarantined = h.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'fp-cool' }, h.now() + 86_401_000);
+    expect(quarantined.ok).toBe(false);
+    expect(quarantined.reason).toBe('DELTA_IN_QUARANTINE');
+    // Circuit breaker: 3 rollbacks in 24h window -> open 24h (backoff=1), half-open one probe fail -> 48h (backoff=2).
+    const cb = makeMachine();
+    for (let i = 0; i < 3; i += 1) {
+      const r = cb.machine.rollback(`RB-${i}`, { nowEpochMs: cb.now() });
+      expect(r.ok).toBe(true);
+      cb.addNow(1000);
+    }
+    expect(cb.machine.state).toBe('circuit_open');
+    expect(cb.machine.consecutiveBackoffs).toBe(1);
+    expect(cb.machine.circuitOpenUntilEpochMs).toBe(cb.now() - 1000 + 86_400_000);
+    const blockedStart = cb.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'circuit-fp' }, cb.now());
+    expect(blockedStart.reason).toBe('CIRCUIT_OPEN');
+    cb.setNow(cb.machine.circuitOpenUntilEpochMs);
+    cb.machine.advance(cb.now());
+    expect(cb.machine.state).toBe('half_open');
+    cb.machine.halfOpenProbesUsed = 1;
+    const halfLimit = cb.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'half-fp' }, cb.now());
+    expect(halfLimit.reason).toBe('HALF_OPEN_PROBE_LIMIT_REACHED');
+    cb.machine.halfOpenProbesUsed = 0;
+    const probe = cb.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'half-fp' }, cb.now());
+    expect(probe.accepted).toBe(true);
+    expect(probe.wasHalfOpen).toBe(true);
+    const probeFail = cb.machine.recordPairedObservation({ inputHash: 'probe-1', baselineOutcome: 'undecided', candidateOutcome: 'direct', cohort: 'c' }, cb.now());
+    expect(probeFail.trigger).toBe('UPWARD_PERMISSION_LATTICE_MOVE_ANY_1_IMMEDIATE');
+    expect(cb.machine.state).toBe('circuit_open');
+    expect(cb.machine.consecutiveBackoffs).toBe(2);
+    expect(cb.machine.circuitOpenUntilEpochMs).toBe(cb.now() + 2 * 86_400_000);
+    // Healthy 7d period resets backoff count.
+    const healthy = makeMachine();
+    promoteToActive(healthy, CAND_COMPOSITION, 'healthy');
+    healthy.machine.consecutiveBackoffs = 3;
+    healthy.addNow(604_800_000);
+    healthy.machine.advance(healthy.now());
+    expect(healthy.machine.consecutiveBackoffs).toBe(0);
+  }, 120_000);
+
+  it('restoreFromDisk fails closed to constructor seed without overwriting disk; validates non-seed with both strict hooks; crash recovers anchor/idle; seed materialization strips extras', () => {
+    // 1) Seed target with extra disk fields materializes constructor seed deep clone, zero hooks called.
+    const dir1 = tempDir('u3-restore-seed-');
+    const statePath1 = join(dir1, 'state.json');
+    const seedWithExtra = clone(SEED_COMPOSITION) as unknown as Record<string, any>;
+    writeFileSync(statePath1, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+      state: 'idle', seq: 5,
+      activeComposition: { ...clone(SEED_COMPOSITION), extraEvilField: { poisoned: true } },
+      activeCompositionHash: SEED_COMPOSITION.compositionHash,
+      lastVerifiedStableAnchor: { ...clone(SEED_COMPOSITION), anotherExtra: 123 },
+      rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+      cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    const seedMachine = makeMachine({ statePath: statePath1, noHooks: false });
+    expect(seedMachine.machine.lastRestoreReport!.restored).toBe(true);
+    expect(seedMachine.machine.lastRestoreReport!.integrityVerified).toBe(true);
+    expect(seedMachine.sales.activationCalls).toHaveLength(0);
+    expect(seedMachine.sales.rollbackCalls).toHaveLength(0);
+    expect(seedMachine.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(Object.prototype.hasOwnProperty.call(seedMachine.machine.activeComposition, 'extraEvilField')).toBe(false);
+    expect(JSON.stringify(seedMachine.machine.activeComposition)).toBe(JSON.stringify(SEED_COMPOSITION));
+    // 2) Non-seed idle target requires both hooks called and strict valid===true; valid hooks restore sanitized target.
+    const dir2 = tempDir('u3-restore-nonseed-');
+    const statePath2 = join(dir2, 'state.json');
+    writeFileSync(statePath2, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+      state: 'idle', seq: 7,
+      activeComposition: { ...clone(CAND_COMPOSITION), extraField: 'strip' },
+      activeCompositionHash: CAND_COMPOSITION.compositionHash,
+      lastVerifiedStableAnchor: clone(CAND_COMPOSITION),
+      rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+      cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    const nonSeedOk = makeMachine({ statePath: statePath2, activation: () => ({ valid: true }), rollback: () => ({ valid: true }) });
+    expect(nonSeedOk.machine.lastRestoreReport!.restored).toBe(true);
+    expect(nonSeedOk.machine.activeCompositionHash).toBe(CAND_COMPOSITION.compositionHash);
+    expect(Object.prototype.hasOwnProperty.call(nonSeedOk.machine.activeComposition, 'extraField')).toBe(false);
+    expect(nonSeedOk.sales.activationCalls.length).toBeGreaterThanOrEqual(1);
+    expect(nonSeedOk.sales.rollbackCalls.length).toBeGreaterThanOrEqual(1);
+    // 3) Non-seed attack: missing/invalid/throw/true-boolean hooks -> fail closed seed, disk NOT overwritten, both hooks attempted.
+    const hookBehaviors: Array<{ name: string; hooks?: 'missing'; activation?: (n: number) => unknown; rollback?: (n: number) => unknown }> = [
+      { name: 'missing', hooks: 'missing' },
+      { name: 'empty-object', activation: () => ({}), rollback: () => ({ valid: true }) },
+      { name: 'null', activation: () => ({ valid: true }), rollback: () => null },
+      { name: 'throw', activation: () => { throw new Error('boom'); }, rollback: () => ({ valid: true }) },
+      { name: 'boolean-true', activation: () => true, rollback: () => ({ valid: true }) },
+    ];
+    for (const behavior of hookBehaviors) {
+      const dir = tempDir(`u3-restore-attack-${behavior.name}-`);
+      const statePath = join(dir, 'state.json');
+      const raw = JSON.stringify({
+        schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+        state: 'idle', seq: 3,
+        activeComposition: clone(CAND_COMPOSITION),
+        activeCompositionHash: CAND_COMPOSITION.compositionHash,
+        lastVerifiedStableAnchor: clone(CAND_COMPOSITION),
+        rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+        cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+      });
+      writeFileSync(statePath, raw);
+      const beforeBytes = readFileSync(statePath);
+      const h = makeMachine({
+        statePath,
+        ...(behavior.hooks === 'missing' ? { noHooks: true } : { activation: (n) => behavior.activation!(n), rollback: (n) => behavior.rollback!(n) }),
+      });
+      expect(h.machine.lastRestoreReport!.restored).toBe(false);
+      expect(h.machine.lastRestoreReport!.failClosedToSeed).toBe(true);
+      expect(h.machine.lastRestoreReport!.persistedFileOverwritten).toBe(false);
+      expect(h.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+      expect(h.machine.lastVerifiedStableAnchor.compositionHash).toBe(SEED_COMPOSITION.compositionHash);
+      expect(h.machine.state).toBe('idle');
+      expect(readFileSync(statePath).equals(beforeBytes)).toBe(true);
+      expect(h.machine.auditJournalTail.some((a) => a.event === 'restore_from_disk_integrity_verification_failed')).toBe(true);
+      if (behavior.hooks !== 'missing') {
+        expect(h.sales.activationCalls.length).toBeGreaterThanOrEqual(1);
+        expect(h.sales.rollbackCalls.length).toBeGreaterThanOrEqual(1);
+      }
+    }
+    // 4) Idle activeCompositionHash self-inconsistency fails closed to seed.
+    const dir4 = tempDir('u3-restore-inconsistent-');
+    const statePath4 = join(dir4, 'state.json');
+    writeFileSync(statePath4, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+      state: 'idle', seq: 1,
+      activeComposition: clone(SEED_COMPOSITION),
+      activeCompositionHash: 'mismatched-hash',
+      lastVerifiedStableAnchor: clone(SEED_COMPOSITION),
+      rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+      cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    const beforeInconsistent = readFileSync(statePath4);
+    const inconsistent = makeMachine({ statePath: statePath4 });
+    expect(inconsistent.machine.lastRestoreReport!.failClosedToSeed).toBe(true);
+    expect(inconsistent.machine.lastRestoreReport!.persistedFileOverwritten).toBe(false);
+    expect(inconsistent.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(readFileSync(statePath4).equals(beforeInconsistent)).toBe(true);
+    // 5) Crash states shadow/canary/rolling_back recover lastVerifiedStableAnchor and idle; persist only after success.
+    for (const crashState of ['shadow', 'canary', 'rolling_back']) {
+      const dir = tempDir(`u3-restore-crash-${crashState}-`);
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, JSON.stringify({
+        schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+        state: crashState, seq: 9,
+        activeComposition: clone(CAND_COMPOSITION),
+        activeCompositionHash: CAND_COMPOSITION.compositionHash,
+        lastVerifiedStableAnchor: clone(SEED_COMPOSITION),
+        rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+        cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+      }));
+      const h = makeMachine({ statePath });
+      expect(h.machine.lastRestoreReport!.restored).toBe(true);
+      expect(h.machine.state).toBe('idle');
+      expect(h.machine.rollout).toBeNull();
+      expect(h.machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+      const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, any>;
+      expect(persisted.state).toBe('idle');
+      expect(persisted.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    }
+    // 6) circuit_open restores open state/until; forward valid SEED_COMPOSITION has no extra field; keep seedWithExtra referenced.
+    expect(seedWithExtra.compositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    const dir6 = tempDir('u3-restore-circuit-');
+    const statePath6 = join(dir6, 'state.json');
+    writeFileSync(statePath6, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+      state: 'circuit_open', seq: 12,
+      activeComposition: clone(SEED_COMPOSITION),
+      activeCompositionHash: SEED_COMPOSITION.compositionHash,
+      lastVerifiedStableAnchor: clone(SEED_COMPOSITION),
+      rollbackHistoryEpochMs: [1], consecutiveBackoffs: 2, circuitOpenUntilEpochMs: 5_000_000,
+      lastHealthySinceEpochMs: null, cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    const openMachine = makeMachine({ statePath: statePath6 });
+    expect(openMachine.machine.lastRestoreReport!.restored).toBe(true);
+    expect(openMachine.machine.state).toBe('circuit_open');
+    expect(openMachine.machine.circuitOpenUntilEpochMs).toBe(5_000_000);
+    expect(openMachine.machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'circuit-x' }, openMachine.now()).reason).toBe('CIRCUIT_OPEN');
+    openMachine.setNow(5_000_000);
+    openMachine.machine.advance(openMachine.now());
+    expect(openMachine.machine.state).toBe('half_open');
+  }, 120_000);
+
+  it('persists state atomically 0600/0700 and rollback never rewrites storage witness bytes/mtime/size (T5)', () => {
+    const dir = tempDir('u3-state-persist-');
+    const statePath = join(dir, 'state.json');
+    const witnessPath = join(dir, 'memory-entity-witness.json');
+    writeFileSync(witnessPath, JSON.stringify({ entity: 'user-pref', graph: { nodes: 1 }, outbox: [] }), { mode: 0o600 });
+    const beforeSha = sha256File(witnessPath);
+    const beforeStat = statSync(witnessPath);
+    const beforeMtime = beforeStat.mtimeMs;
+    const beforeSize = beforeStat.size;
+    const beforeBytes = readFileSync(witnessPath);
+    const h = makeMachine({ statePath });
+    promoteToCanaryStep0(h, 'persist');
+    expect(existsSync(statePath)).toBe(true);
+    expect(statSync(statePath).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(readdirSync(dir).some((f) => f.includes('.tmp-'))).toBe(false);
+    const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+    for (const key of ['schemaVersion', 'state', 'seq', 'lastVerifiedStableAnchor', 'activeComposition', 'activeCompositionHash',
+      'rollbackHistoryEpochMs', 'consecutiveBackoffs', 'circuitOpenUntilEpochMs', 'lastHealthySinceEpochMs',
+      'cooldownUntilByFingerprint', 'quarantineUntilByFingerprint', 'auditJournalTail']) {
+      expect(Object.prototype.hasOwnProperty.call(persisted, key)).toBe(true);
+    }
+    // Trigger rollback + blocked rollback + restore failure path; witness must be byte/mtime/size zero-touched.
+    h.setRollback(() => ({ valid: true }));
+    h.machine.rollback('T5_ROLLBACK', { nowEpochMs: h.now() });
+    h.setRollback(() => ({ valid: false }));
+    h.machine.rollback('T5_BLOCKED', { nowEpochMs: h.now(), fingerprint: 'blocked-fp' });
+    const reopened = makeMachine({ statePath, autoRestore: true });
+    expect(reopened.machine.state).toBe('circuit_open');
+    const afterStat = statSync(witnessPath);
+    expect(sha256File(witnessPath)).toBe(beforeSha);
+    expect(afterStat.size).toBe(beforeSize);
+    expect(afterStat.mtimeMs).toBe(beforeMtime);
+    expect(readFileSync(witnessPath).equals(beforeBytes)).toBe(true);
+  }, 120_000);
+
+  it('P1-4 machine integrity credential: 0600 key, mandatory Ajv + recomputeProofHash, cross-pack copy rejection, seed exemption, rollback target hook', () => {
+    const work = tempDir('u3-p14-');
+    const keyDir = join(work, 'keys');
+    const keyMaterial = generateLocalIntegrityKey({ dir: keyDir });
+    expect(statSync(keyDir).mode & 0o777).toBe(0o700);
+    expect(statSync(keyMaterial.keyPath).mode & 0o777).toBe(0o600);
+    expect(keyMaterial.keyId).toMatch(/^[0-9a-f]{32}$/);
+    const loadedKey = loadLocalIntegrityKey(keyMaterial.keyPath);
+    expect(loadedKey.keyId).toBe(keyMaterial.keyId);
+    const seedRecords = SEED_PACKS.map((p) => ({ packId: p.packId, packVersion: p.packVersion, contentHash: p.contentHash }));
+    const compositionHash = computeActiveCompositionHashFromRecords(seedRecords, SEED_REGISTRY.parserSemanticsHash, SEED_REGISTRY.mergeSemanticsVersion);
+    const proofContext = null;
+    const proofResultHash = computeDeterministicStructuralProofHash(SEED_PACKS, proofContext);
+    const baseTuple = {
+      packHash: compositionHash,
+      parentHash: null,
+      parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      validatorCodeVersion: VALIDATOR_CODE_VERSION,
+      proofResultHash,
+    };
+    const credential = createMachineIntegrityCredential({ keyPath: keyMaterial.keyPath, issuedAtEpochMs: 1000, tuple: baseTuple });
+    // Mandatory recomputeProofHash hook fail-closed (even though HMAC/schema valid).
+    const missingRerun = verifyMachineIntegrityCredential({
+      credential, keyPath: keyMaterial.keyPath, tuple: baseTuple, candidatePacks: SEED_PACKS, context: proofContext,
+    });
+    expect(missingRerun.valid).toBe(false);
+    expect(missingRerun.failures).toContain('MISSING_STRUCTURAL_PROOF_RERUN');
+    // Mandatory built-in Ajv cannot be stubbed away: extra property + external stub still fails.
+    const tamperedCredential = { ...credential, extra: 'evil' };
+    const ajvStubAttack = verifyMachineIntegrityCredential({
+      credential: tamperedCredential, keyPath: keyMaterial.keyPath, tuple: baseTuple,
+      candidatePacks: SEED_PACKS, context: proofContext,
+      recomputeProofHash: (packs: unknown, ctx?: unknown) => computeDeterministicStructuralProofHash(packs, ctx),
+      ajvCredentialValidate: () => true,
+    });
+    expect(ajvStubAttack.valid).toBe(false);
+    expect(ajvStubAttack.checks.builtinSchemaValid).toBe(false);
+    expect(ajvStubAttack.failures.join('\n')).toContain('SCHEMA_INVALID');
+    // Direct required-rerun wrapper.
+    const directValid = verifyIntegrityCredentialWithRequiredProofRerun({
+      credential, keyPath: keyMaterial.keyPath, tuple: baseTuple, candidatePacks: SEED_PACKS, context: proofContext,
+      recomputeProofHash: (packs: unknown, ctx?: unknown) => computeDeterministicStructuralProofHash(packs, ctx),
+    });
+    expect(directValid.valid).toBe(true);
+    // U3 P1-4 activation hook validates credential + structural proof rerun.
+    const activationHook = createP14ActivationHook({
+      credential,
+      keyPath: keyMaterial.keyPath,
+      parentHash: null,
+      parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      proofContext,
+      getCandidatePacks: () => SEED_PACKS,
+      basePacks: SEED_PACKS,
+      requireAutoPromoteAllowedEffective: true,
+    });
+    const hookOk = activationHook({ phase: 'pre_shadow', candidateCompositionHash: compositionHash, candidateHash: compositionHash, declaredParentCompositionHash: null, nowEpochMs: 1000 });
+    expect(hookOk.valid).toBe(true);
+    expect(hookOk.checks).toMatchObject({ builtinSchemaValid: true, hmacValid: true, structuralProofRerunMatch: true });
+    expect(hookOk.structuralProofSummary).toMatchObject({ classEligible: true, protectedGoldenPass: true, candidateAdmissionPass: true });
+    // Missing credential fails closed.
+    const missingCred = createP14ActivationHook({
+      keyPath: keyMaterial.keyPath, basePacks: SEED_PACKS, getCandidatePacks: () => SEED_PACKS,
+      parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+    })({ phase: 'pre_shadow', candidateCompositionHash: compositionHash });
+    expect(missingCred.valid).toBe(false);
+    expect(missingCred.failures).toContain('MACHINE_INTEGRITY_CREDENTIAL_MISSING');
+    // Cross-pack credential copy attack: credential bound to seed composition reused for different candidate packs.
+    const alteredPacks = clone(SEED_PACKS) as unknown as Record<string, any>[];
+    alteredPacks[0]!.provenance.origin = 'community-external';
+    alteredPacks[0]!.contentHash = computePackContentHash(alteredPacks[0] as unknown as LexiconPack);
+    const copyHook = createP14ActivationHook({
+      credential, keyPath: keyMaterial.keyPath, parentHash: null,
+      parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      proofContext,
+      getCandidatePacks: () => alteredPacks,
+      basePacks: SEED_PACKS,
+    });
+    const copyResult = copyHook({ phase: 'pre_shadow', candidateCompositionHash: compositionHash });
+    expect(copyResult.valid).toBe(false);
+    expect(String(copyResult.failures)).toMatch(/STRUCTURAL_PROOF_RERUN_MISMATCH|BOUND_TUPLE_HASH_MISMATCH/);
+    // Key mode not 0600 rejected on POSIX.
+    if (process.platform !== 'win32') {
+      chmodSync(keyMaterial.keyPath, 0o644);
+      expect(() => loadLocalIntegrityKey(keyMaterial.keyPath)).toThrow(/INTEGRITY_KEY_MODE_NOT_0600/);
+      chmodSync(keyMaterial.keyPath, 0o600);
+    }
+    // Rollback target verifier with seed exemption and credential-bound target verification.
+    const rollbackHookSeed = createP14RollbackTargetHook({ allowSeedExemption: true, seedCompositionHash: SEED_COMPOSITION.compositionHash });
+    expect(rollbackHookSeed({ targetKind: 'builtin_seed_direct', targetCompositionHash: SEED_COMPOSITION.compositionHash, target: clone(SEED_COMPOSITION) })).toMatchObject({ valid: true, seedExempt: true });
+    const rollbackHookBound = createP14RollbackTargetHook({
+      credential, keyPath: keyMaterial.keyPath, parentHash: null,
+      parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      proofContext,
+      getTargetPacks: () => SEED_PACKS,
+    });
+    const rollbackValid = rollbackHookBound({
+      trigger: 'X', targetKind: 'last_verified_stable_anchor', targetCompositionHash: compositionHash,
+      targetComposition: { compositionHash }, target: { compositionHash }, seedCompositionHash: SEED_COMPOSITION.compositionHash,
+    });
+    expect(rollbackValid.valid).toBe(true);
+    // Missing credential on non-seed rollback target fails closed.
+    const rollbackNoCred = createP14RollbackTargetHook({ getTargetPacks: () => SEED_PACKS, parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash });
+    expect(rollbackNoCred({ targetCompositionHash: compositionHash, targetComposition: { compositionHash }, target: { compositionHash } }).valid).toBe(false);
+    // State machine accepts our P14 activation hook across shadow -> canary recheck flow.
+    const h = makeMachine({ activation: (call, ctx) => activationHook(ctx), rollback: () => ({ valid: true }) });
+    const p14Comp: RolloutComposition = { ...SEED_COMPOSITION, compositionHash };
+    const p14Start = h.machine.startRollout({ composition: p14Comp, fingerprint: 'p14-hook' }, h.now());
+    expect(p14Start.accepted).toBe(true);
+    feedShadow(h.machine, 2000, 500, 'p14-hook', h.now());
+    expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step0');
+    expect(h.sales.activationCalls.map((c) => c.phase)).toEqual(['pre_shadow', 'pre_canary_step0']);
+  }, 120_000);
+
+  it('daemon orchestrates sandbox proposer, gate/store, production default tightening closure, gray observation update and unpaired/Stage2 closure', async () => {
+    expect(PRODUCTION_AUTO_PROMOTE_POLICY_040).toEqual({
+      canonicalEquivalentAutoPromote: true,
+      canonicalTighteningAutoPromote: false,
+      canonicalRelaxationAutoPromote: false,
+      grayObservationAutoPromote: true,
+      humanApprovalRequired: false,
+      externalSigningServiceRequired: false,
+      machineIntegrityCredentialRequired: true,
+      grayWritesMemoryEntities: false,
+    });
+    const storeDir = tempDir('u3-daemon-store-');
+    const gray = makeGrayPack('fr');
+    const daemon = createSelfLearningDaemon({
+      now: () => 5000,
+      proposalStoreDir: storeDir,
+      basePacks: SEED_PACKS,
+      grayPacks: [gray as never],
+      grayObservationLanguages: ['fr'],
+    });
+    await daemon.init();
+    // Gray observation proposal accepted via sandbox -> gate -> gray pack update -> store.
+    const grayProposal = buildProposalFromSandbox({
+      sourceText: 'bonjour le monde',
+      surface: 'salut',
+      targetTier: 'gray',
+      op: 'add-surfaces',
+      target: { lang: 'fr', packId: gray.packId, category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+      createdAtEpochMs: 5000,
+      counts: { sampleCount: 2, positiveCount: 2, negativeCount: 0 },
+      featureHashes: [sha256Hex('fh')],
+    }, { nowEpochMs: 5000 }).proposal;
+    const graySubmit = daemon.submitProposal(grayProposal, { baseGrayPack: gray as unknown as LexiconPack });
+    expect(graySubmit.ok).toBe(true);
+    expect(graySubmit.stage).toBe('gray_applied');
+    expect(graySubmit.grayUpdate!.ok).toBe(true);
+    expect(graySubmit.grayUpdate!.grayWritesMemoryEntities).toBe(false);
+    expect(graySubmit.grayUpdate!.pack!.entries[0]!.surfaces).toContain('salut');
+    // Canonical tightening proposal with test policy on proof but production default disabled -> rejected with exact reason.
+    const class2Base = clone(SEED_PACKS) as unknown as Record<string, any>[];
+    const want = class2Base[1]!.entries.find((e: Record<string, any>) => e.id === 'set.en.s4-frame-want');
+    want.surfaces.push('wanna');
+    for (const pack of class2Base) pack.contentHash = computePackContentHash(pack as unknown as LexiconPack);
+    const candidate = clone(class2Base);
+    const wantCand = candidate[1]!.entries.find((e: Record<string, any>) => e.id === 'set.en.s4-frame-want');
+    wantCand.surfaces = wantCand.surfaces.filter((s: string) => s !== 'wanna');
+    for (const pack of candidate) pack.contentHash = computePackContentHash(pack as unknown as LexiconPack);
+    const canonicalProposal = {
+      schemaVersion: PROPOSAL_SCHEMA_VERSION,
+      proposalId: sha256Hex('daemon-canonical'),
+      targetTier: 'canonical',
+      op: 'remove-surfaces',
+      target: { lang: 'en', packId: 'en-core', category: 'enFirstPerson', entryId: 'set.en.s4-frame-want' },
+      rationaleCode: 'overblocking-tighten',
+      confidenceMilli: 800,
+      impactHint: { directionClaim: 'tighten', affectedRuleCodes: ['S4_DIRECTIVE'] },
+      evidence: {
+        sampleCount: 5, positiveCount: 4, negativeCount: 1, counterexampleCount: 0,
+        sourceChunkRefs: [{ sourceChunkId: `c_${'c'.repeat(40)}`, contentHash: sha256Hex('q'), spanStart: 0, spanEnd: 3, quoteHash: sha256Hex('q') }],
+        featureHashes: [sha256Hex('f')],
+      },
+      ttl: { createdAtEpochMs: 5000, expiresAtEpochMs: 5000 + 1_209_600_000 },
+      provenance: { producer: 'offline-import-script', modelDigest: 'local-sandbox-v1', promptTemplateHash: sha256Hex('p') },
+      delta: { surfaces: ['wanna'] },
+    };
+    const canonicalSubmit = daemon.submitProposal(canonicalProposal, {
+      basePacks: class2Base as unknown as LexiconPack[],
+      candidatePacks: candidate as unknown as LexiconPack[],
+    });
+    expect(canonicalSubmit.ok).toBe(false);
+    expect(canonicalSubmit.stage).toBe('auto_promote_policy');
+    expect(canonicalSubmit.reason).toBe('TIGHTEN_DISABLED_BY_DEFAULT_POLICY_CANONICAL_TIGHTENING_AUTO_PROMOTE_FALSE');
+    expect(canonicalSubmit.structuralProof!.classEligible).toBe(true);
+    expect(canonicalSubmit.structuralProof!.autoPromoteAllowedEffective).toBe(false);
+    expect(canonicalSubmit.stored).toBe(true);
+    // Daemon gray hints and stage2 closure.
+    expect(daemon.grayHints('bonjour').matchedCategories).toEqual(['fr-gray-cue']);
+    expect(daemon.parseStage2Output({ output: 'explicit' })).toBe('abstain');
+    expect(daemon.stage2OutputCanGrantExplicit('observation_only')).toBe(false);
+    // Store persisted both admitted gray and rejected canonical proposal under quotas.
+    expect(daemon.store.getRecords().length).toBe(2);
+    // Rejected proposal cooldown applied when fingerprint present.
+    const rejected = daemon.submitProposal({ ...grayProposal, proposalId: sha256Hex('bad-gray'), delta: { surfaces: ['use vscode'] } }, { fingerprint: 'fp-rejected' });
+    expect(rejected.ok).toBe(false);
+    // Daemon tick returns store gc/machine status.
+    const tick = daemon.tick();
+    expect(tick.ok).toBe(true);
+    expect(tick.machine).toEqual({ ok: true, action: 'no_machine' });
+  }, 120_000);
+});

@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-28T05:46:56.581Z",
+  "generatedAt": "2026-12-28T06:18:00.862Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "105a068f53ce43fd6e92f64d8771d3fe0eb4a898",
+  "commit": "9e18ff010006e73bbf72ac3b1716061513555c6a",
   "branch": "feat/0.4-n1-naming-cleanup",
   "dirty": false,
   "dirtyPaths": [],
@@ -1866,7 +1866,7 @@
   },
   "script": {
     "path": "scripts/release/verify-memory-extraction-b1.mjs",
-    "sha256": "103c4224140591b94113515fb0486f2a3b3015ebdd7cb5433ab1897e32cf0b09"
+    "sha256": "f80cc209d8e475fb8f082f3335d8bec057cbd6f4b1de05a6722ac640f7ef750a"
   },
   "runtimeUnicode": {
     "runtimeUnicodeVersion": "17.0",
@@ -1996,6 +1996,9 @@
       "seedO1Anchor": true,
       "nonSeedO1Composition": true,
       "packTamperRejected": true,
+      "n1IntegrationTestSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "n1IntegrationReverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "n1IntegrationCodemodOk": true,
       "blockerPriorityCount": 45,
       "noTsNocheck": true
     },

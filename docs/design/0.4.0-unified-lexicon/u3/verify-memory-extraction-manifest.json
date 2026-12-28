@@ -1,0 +1,2331 @@
+{
+  "schema": 1,
+  "kind": "memory-extraction-b1-development-manifest",
+  "stage": "PR-1",
+  "stages": [
+    "PR-1",
+    "PR-2"
+  ],
+  "pr2": {
+    "scope": [
+      "evidence-authority",
+      "role-policy",
+      "supersede-policy",
+      "trust-score",
+      "provenance-attestation",
+      "detail-provenance",
+      "recall-projection"
+    ],
+    "gateDormantByDefault": true,
+    "sidecarVersionDeclaresB1": false,
+    "capabilityAttestation": "independent-256bit-secret-fixed-file",
+    "fixtureBindingsUnchanged": true
+  },
+  "generatedAt": "2026-12-28T22:45:31.607Z",
+  "designContract": {
+    "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
+    "verifiedFromFile": false
+  },
+  "unifiedLexiconContract": {
+    "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+    "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+    "verified": true
+  },
+  "commit": "fbbd9593a96c605ab8abb80278cbc40c00a289d9",
+  "branch": "feat/0.4-u3-self-learning-loop",
+  "dirty": false,
+  "dirtyPaths": [],
+  "dirtySourceHash": "8468fa3fb18d4cbe3ce68c413b9266d8cc7ff0c698b18c39b771c1a6ee6433cd",
+  "node": {
+    "version": "v26.8.1",
+    "unicode": "17.0",
+    "icu": "78.3"
+  },
+  "commands": [
+    {
+      "name": "git-commit",
+      "command": "git rev-parse HEAD",
+      "exitCode": 0
+    },
+    {
+      "name": "git-branch",
+      "command": "git rev-parse --abbrev-ref HEAD",
+      "exitCode": 0
+    },
+    {
+      "name": "git-status",
+      "command": "git status --porcelain --untracked-files=all",
+      "exitCode": 0
+    },
+    {
+      "name": "sidecar-current-source-compile",
+      "command": "node node_modules/typescript/bin/tsc -p packages/memory-runtime/tsconfig.json --outDir <tmp>",
+      "exitCode": 0
+    },
+    {
+      "name": "negative-control-assertion-failure",
+      "command": "node scripts/release/verify-memory-extraction-b1.mjs --assert-negative-control",
+      "exitCode": 1,
+      "expectedFailure": true
+    }
+  ],
+  "compileCommand": {
+    "name": "sidecar-current-source-compile",
+    "command": "node node_modules/typescript/bin/tsc -p packages/memory-runtime/tsconfig.json --outDir <tmp>",
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "exitCode": 0,
+  "buildHash": "5ce3082eefd9e0f15690c0f0802e721e456f6b1438ca47661b66d546d054a6d0",
+  "sourceBuild": {
+    "sourceHash": "bffdc8dbc2c445bc4514f836bdb39480dcc833d07679f285d973a16e486dc11c",
+    "distHash": "34e4dc1e115e3901f1eeabc6ef9e1a6f54e130d98deae96feb0c346e40378a1f",
+    "buildHash": "5ce3082eefd9e0f15690c0f0802e721e456f6b1438ca47661b66d546d054a6d0",
+    "consistent": true,
+    "fileScope": "all dist/sidecar files (js + d.ts + d.ts.map + js.map; map sources normalized to src/ paths)",
+    "expectedFiles": 111,
+    "expectedJsFiles": 111,
+    "expectedAllFiles": 444,
+    "filesetsEqual": true,
+    "comparedFiles": 111,
+    "comparedAllFiles": 444,
+    "method": "tsc-temp-compile-vs-repo-dist-byte-compare-exact-set",
+    "sourceFiles": [
+      {
+        "path": "packages/opencode-plugin/index.js",
+        "sha256": "e88f65f6df66f87663666a517b421d37e5ed0e40ff5909f349f6c5065c9bebd9"
+      },
+      {
+        "path": "packages/opencode-plugin/redaction.js",
+        "sha256": "ecef2ff8a3034bf0df4f8881df12042a4c3d3909c1ec71e3f8e22ac3eb4c2d22"
+      },
+      {
+        "path": "packages/opencode-plugin/extraction-mode.js",
+        "sha256": "d5c545d9073340fa434bca006983680fd480138aaa1d93931d42df9540552aeb"
+      },
+      {
+        "path": "packages/opencode-plugin/host-extract-parser.js",
+        "sha256": "9bc5a5c2bf6ee5cfc15b50311b1f3751c10f6eaba7b51fb7f33a38e879a76356"
+      },
+      {
+        "path": "packages/opencode-plugin/generation-isolation.js",
+        "sha256": "c0b6d2538f1e7b8254b9313b886264be0ee42910b912fb79539bb56a8438c5e2"
+      },
+      {
+        "path": "packages/opencode-plugin/internal-generation-coordinator.js",
+        "sha256": "8d259aed1ff021616663173f2d441d217e32d2a562857e06827878cf70d88260"
+      },
+      {
+        "path": "packages/opencode-plugin/session-extraction-scheduler.js",
+        "sha256": "66357d347cc1bbcb3fb27f4651b02b4d86371468b03bc1972d9f3aaaffd0741f"
+      },
+      {
+        "path": "packages/opencode-plugin/extraction-spool.js",
+        "sha256": "ef31bdf5951e81714e159a767c0ebb3ff907e0ddcd1d6c8bbe7ff6a9e0a4ad8b"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/redaction.ts",
+        "sha256": "337acdcb037943109f3b7ebc67d81666b6679afe6ba78c75e96b181b447c6354"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+        "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+        "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/hmac-canonical.ts",
+        "sha256": "4c204599dbdd47cb725282adf7a52b58a8feffa2836cb607492ceb9f6f3b3478"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+        "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+        "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/types.ts",
+        "sha256": "799678eb974a957e02feb9e155c006ed1e87c77035e8f4b231e8fe5166fe542e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/grammar.ts",
+        "sha256": "be943558538e0e1740bc6544c411a4d6a76e52212999935bb084c920c74e3485"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+        "sha256": "771f928141816576b5bae8902bf14a299f4fac705266ee863f6ef57a068f8332"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/structure.ts",
+        "sha256": "8beb85d28a959411d47c11eca64f55352e3533b14242d8451cc5e7d7f698139e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/blockers.ts",
+        "sha256": "6f6e97b541b166f9a6fa614c63b1840122f20e11fb55cf62eac6aedfb071de3e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/rules.ts",
+        "sha256": "5f304dfce56c53151e0278e989451077dce710322d2464114d7c7107386ee94f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/decision.ts",
+        "sha256": "5bd4f058818f5d9031b3e682cedcfe0f7626854b470104bf7e7b3cbdb374b56c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence.ts",
+        "sha256": "ea72b1486d8e8d3f591b8a2d87a2fc49f3a18b3a349469fa4246211b171f8e49"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+        "sha256": "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+        "sha256": "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+        "sha256": "890a207ac262b3b51e62d73f6d41dfc0ec259871c60f3bb7e26bb4d37ce7886b"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+        "sha256": "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+        "sha256": "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+        "sha256": "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+        "sha256": "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+        "sha256": "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+        "sha256": "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+        "sha256": "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+        "sha256": "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+        "sha256": "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+        "sha256": "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+        "sha256": "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+        "sha256": "6b457736c39ba80db2f7b1a2528646ce7e9284392a37b6b14cea3e4a7beecca2"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+        "sha256": "7a7482cebe4a8a9539c9a761ec62065934d62d50942b06ccd79015e758ebbef5"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+        "sha256": "cbcb7199ad154a8fd6194fcc4ded7bd795f5429077c9c5fe68c9b3edfa1b9315"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+        "sha256": "7b31936865ddae40b92e89ee9153a30d278d673d8080d1f350f44d5e750350e9"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+        "sha256": "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+        "sha256": "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+        "sha256": "a32dd3b842fa863ea8848252eee805019f89aa44693a9b4fa0f011986af5e80d"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+        "sha256": "95c1770ffdcdde9ffaf8ab56a337e212f175079bcbfe4a637f78c39d31de3ea6"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+        "sha256": "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+        "sha256": "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+        "sha256": "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+        "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+        "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+        "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/b1-ingest.ts",
+        "sha256": "f0a08708d635fc17dc70bd7063ba341d888d4d15d2120f907abca7feff5fe5ab"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/candidates.ts",
+        "sha256": "d93aec0daf55a289171eae2871a325a0cd244fcffa5a1faf7c3e7b46e5b09b6c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/capability-client.ts",
+        "sha256": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/ingest.ts",
+        "sha256": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/recall.ts",
+        "sha256": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/runtime/startup.ts",
+        "sha256": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/server.ts",
+        "sha256": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/index.ts",
+        "sha256": "088d792222e6887ad6d7c71329a19b2f3beb32c916b825e2215ef2e771ce3837"
+      }
+    ],
+    "distFiles": [
+      {
+        "file": "sidecar/atomic-json.d.ts",
+        "sha256": "5958c89bcba5172524716fe9662b276e6aba8625246b54c7b39385a44fe5fc76"
+      },
+      {
+        "file": "sidecar/atomic-json.d.ts.map",
+        "sha256": "8418ab90a0292bb7fdc7f191f8f9073c4055655744ce10aaee2aaa5286083237"
+      },
+      {
+        "file": "sidecar/atomic-json.js",
+        "sha256": "ed6508bedaf98413dfeb3338eb377704f3e5af6c304ca87e90e539ae8ed0eba0"
+      },
+      {
+        "file": "sidecar/atomic-json.js.map",
+        "sha256": "6d011c1f9167f9b31396511cd4ba55638cb37bbb421e0d870026f137817c2629"
+      },
+      {
+        "file": "sidecar/b1-ingest.d.ts",
+        "sha256": "899602aa413995b2fa0d79213d5605f021fb0513561737866778d2dcb850bce1"
+      },
+      {
+        "file": "sidecar/b1-ingest.d.ts.map",
+        "sha256": "e97575772eb3b5936f2370416b2cb3512828623d42d83b270528eac8d5beb503"
+      },
+      {
+        "file": "sidecar/b1-ingest.js",
+        "sha256": "f0b3dd71e787dab60fb3a86d6aabbe29793a994c322be0b9ad9a36bcbfbbe8ac"
+      },
+      {
+        "file": "sidecar/b1-ingest.js.map",
+        "sha256": "b5454303be62ec8dc61298eb75888f051e93f716b93c17212d777437ec3ff9e4"
+      },
+      {
+        "file": "sidecar/b1-release-gate.d.ts",
+        "sha256": "21a8bbb7d1b1c68c31befba4ccba661afa6c9d0ac17493e1c4d027c7d179e610"
+      },
+      {
+        "file": "sidecar/b1-release-gate.d.ts.map",
+        "sha256": "f48e1fe56feccf9b9d2459f18a6bb984694f98caf398665593368b9d184f63af"
+      },
+      {
+        "file": "sidecar/b1-release-gate.js",
+        "sha256": "d54221fcf607f5dade019a835935fc4334d6f2976882a0ff7bbc3aa411ae1ce4"
+      },
+      {
+        "file": "sidecar/b1-release-gate.js.map",
+        "sha256": "ff1bc47e7bd4ba589155b6472fe89133ae59fa2fdb62af9a8c7fd256d7892176"
+      },
+      {
+        "file": "sidecar/candidates.d.ts",
+        "sha256": "64708e35ab02ac90172b3f0b8887b35087109cad374161033617b7f4ea1b813a"
+      },
+      {
+        "file": "sidecar/candidates.d.ts.map",
+        "sha256": "9c89f590951e51dc5bdb3587e1cb44a00a490dc9ae42a13df7c8ae119766cddd"
+      },
+      {
+        "file": "sidecar/candidates.js",
+        "sha256": "cc7528c1c268cb42d4e7f917829ec8dd787a9ccf2428d5a09fbd8d5e1e48c095"
+      },
+      {
+        "file": "sidecar/candidates.js.map",
+        "sha256": "8bd10e1c680be946abc759890215724db8028967b1d8269ea9376225a3d62832"
+      },
+      {
+        "file": "sidecar/capability-client.d.ts",
+        "sha256": "ccf66d991dd8bcffe937e8d660d173be5ba6d5850fe28782c0fc57df498a2599"
+      },
+      {
+        "file": "sidecar/capability-client.d.ts.map",
+        "sha256": "b262e49e76e1eb1731b4f30d1e1dc3b7879f4abb8b9e31b964c7ecb17f190bf9"
+      },
+      {
+        "file": "sidecar/capability-client.js",
+        "sha256": "145913468e8270b9ac022664ed0a2c92e2bd1546f9a2af59fcb01255dd103592"
+      },
+      {
+        "file": "sidecar/capability-client.js.map",
+        "sha256": "f3a3dd1619921ddbbfc2223b3029923f5267899e746dd0ebfc30fc7de3bcef99"
+      },
+      {
+        "file": "sidecar/config.d.ts",
+        "sha256": "5f407f48ed162cb05d2a96b1e55cbba40e5b03d7d50563ebf54d7478dcf06502"
+      },
+      {
+        "file": "sidecar/config.d.ts.map",
+        "sha256": "c5418df3a4a133339268a46e8c91b94a72ee3f89a8f4a851893b9ecce27fefe8"
+      },
+      {
+        "file": "sidecar/config.js",
+        "sha256": "911d77770d68f1c0c75520ed89efa3b1494c22859051ddd5b236c828d7310f31"
+      },
+      {
+        "file": "sidecar/config.js.map",
+        "sha256": "71e5209ed6c6429e3a881d5e7585e46d2b856b6bc5d436ff9da4e4b8361e57af"
+      },
+      {
+        "file": "sidecar/cue.d.ts",
+        "sha256": "bacbdea00f78b3757ee19d1380bbed6c4036e20a23a650fe617a29518ac95cdf"
+      },
+      {
+        "file": "sidecar/cue.d.ts.map",
+        "sha256": "26b87cd40a4654833e930d06925e49da26538ca9a6eec46f9127807b1f6c6d03"
+      },
+      {
+        "file": "sidecar/cue.js",
+        "sha256": "a383740b13fa523180ced2ca1d5307e17806eaf0884a628d4e88c65b9720e981"
+      },
+      {
+        "file": "sidecar/cue.js.map",
+        "sha256": "70eb02da0064d03f9deb0199aafd48d7655b0a17cb72cf8f059b007debda6b4b"
+      },
+      {
+        "file": "sidecar/deadline.d.ts",
+        "sha256": "0a8e0c4744f597f99370bddc91e7d714f98666c46e324afe5dd856361c4b19e7"
+      },
+      {
+        "file": "sidecar/deadline.d.ts.map",
+        "sha256": "191c636d9cd50c72325c2798fb501f0b04e62cbed0174eee6b2afdb8a3d5367e"
+      },
+      {
+        "file": "sidecar/deadline.js",
+        "sha256": "b9b82fa3f75ffb53ea1b8f6af2ae58ec807bacb593ff11ab08886eea1f3d33e1"
+      },
+      {
+        "file": "sidecar/deadline.js.map",
+        "sha256": "64f2f04a9dc33dfab2ccd3c67b767d51e4c28f309193b087b6e8dc96ccaf3171"
+      },
+      {
+        "file": "sidecar/diagnostic-log.d.ts",
+        "sha256": "3e6367c6d6ba96a11c3cb8274b027dea878e0549f18c88c3667dd9d4f6ecc773"
+      },
+      {
+        "file": "sidecar/diagnostic-log.d.ts.map",
+        "sha256": "efc28dce10222b29a5598d87d0941ba90826663ea9e19238cb39620e37b4a0dd"
+      },
+      {
+        "file": "sidecar/diagnostic-log.js",
+        "sha256": "a2ceb6eb75fd91dc30b91abdb927c1c0b39d20d29754b2acae6fe3fd7b29cb7f"
+      },
+      {
+        "file": "sidecar/diagnostic-log.js.map",
+        "sha256": "6fc439b12821ffca926ebd8c7eaedfab2851a50224e75f1bdae8c42f8a7863f4"
+      },
+      {
+        "file": "sidecar/discovery.d.ts",
+        "sha256": "f4aaf4bdcea1d16011dcba467de765f98219d6cca6cb1f580e0dadee7d29e819"
+      },
+      {
+        "file": "sidecar/discovery.d.ts.map",
+        "sha256": "336bf00664a3cb227138a5cc81380550672d549ddf2877ef23dea81c6d4ea0fa"
+      },
+      {
+        "file": "sidecar/discovery.js",
+        "sha256": "bea6285aa4ec829aa92c7a4ad1ead63673b46fcbb98c51b4965c68a8d105783e"
+      },
+      {
+        "file": "sidecar/discovery.js.map",
+        "sha256": "10efb768d1882557511d8aa39f6acfabd437af50f644a28202abfe3b263e60fb"
+      },
+      {
+        "file": "sidecar/domains.d.ts",
+        "sha256": "1d11156ed4167322f883cb3ad5d06e35a8d4f98442b7f246f5ba596d8b0e8f98"
+      },
+      {
+        "file": "sidecar/domains.d.ts.map",
+        "sha256": "c3f776d6a93fb9e49ec07ee2899d10f6a56737490b996573885174fa44480547"
+      },
+      {
+        "file": "sidecar/domains.js",
+        "sha256": "cf25e16e54b1bcf0a19f45d373ce3f7efdaf9b5c6bdd496c3fbf0cbd87d80881"
+      },
+      {
+        "file": "sidecar/domains.js.map",
+        "sha256": "a3ebaa59b2739ab15227fb02ab9c52c9c6aa5fe31d3eecc5f84f886b2d907f0b"
+      },
+      {
+        "file": "sidecar/effective.d.ts",
+        "sha256": "21549e95f15e497b20e9daf648f90f639a68c9b11e584f84fd97bdb4aea0a187"
+      },
+      {
+        "file": "sidecar/effective.d.ts.map",
+        "sha256": "d6cb4a2e8250f5d9a73286b6113e42f49fb180878bed2637a52ad6d10ce79906"
+      },
+      {
+        "file": "sidecar/effective.js",
+        "sha256": "06665f06d0a7476bbbdaa00edf0baee8f07125f6328847f8570636d03516d2ee"
+      },
+      {
+        "file": "sidecar/effective.js.map",
+        "sha256": "7f0d060fd8e124ed335c20b545e26f585ec263db5909946a2846f9f437470c23"
+      },
+      {
+        "file": "sidecar/errors.d.ts",
+        "sha256": "c81b73701e3ce52663af4865ac18bff697c33cfd5e62edd2945c79453dcc9fe6"
+      },
+      {
+        "file": "sidecar/errors.d.ts.map",
+        "sha256": "3bf4788ecfaf237f7dcd9148b93f29c51e0bff3c5b51a74f1519d180480c54e0"
+      },
+      {
+        "file": "sidecar/errors.js",
+        "sha256": "021574e4e75b4db3dec2763b9ab6eec8324a3899cbad3ce284ab3dff6dffd75f"
+      },
+      {
+        "file": "sidecar/errors.js.map",
+        "sha256": "c59b96f9b397edb4879b96e027d60b67cf4d64f36da53f2914e3f1276575dc2e"
+      },
+      {
+        "file": "sidecar/evidence.d.ts",
+        "sha256": "de8c339573a0f64c5008000bc077f53758cd6a3ff8a6f3efb63b530748851b18"
+      },
+      {
+        "file": "sidecar/evidence.d.ts.map",
+        "sha256": "c86c0e02677e9093787650cf6fb0210b6e6a14f5b2258c3cee3d0d2396bf8a12"
+      },
+      {
+        "file": "sidecar/evidence.js",
+        "sha256": "592042d0d74cde18099d88f2bd1ba5a7fb470660a65136ab783128fe996f76d0"
+      },
+      {
+        "file": "sidecar/evidence.js.map",
+        "sha256": "8fb77c5a008fe55a39eb98041e3d7f6846c9aecad6fe4f2aa8f9dafc995c8256"
+      },
+      {
+        "file": "sidecar/evidence/blockers.d.ts",
+        "sha256": "a03358c6f3bd086e5fdf9f660383432cd08923b42faa480cdaccca33d712c8a0"
+      },
+      {
+        "file": "sidecar/evidence/blockers.d.ts.map",
+        "sha256": "58e72f088365d8cb706dc2fdd5f4fe4e87e5505460d482cc1472beca0c287e10"
+      },
+      {
+        "file": "sidecar/evidence/blockers.js",
+        "sha256": "1c51d2585e47761a0411214ce54154caa8bc210fe0d1679d3885e93de36df6a8"
+      },
+      {
+        "file": "sidecar/evidence/blockers.js.map",
+        "sha256": "7a794e3c71d85ddef67d5c046768a70cc870aa1c98190e27bed88bfdde554c16"
+      },
+      {
+        "file": "sidecar/evidence/decision.d.ts",
+        "sha256": "d2c2db898cb530339d071f12a975c83e407a3e33fec86a6e608289aad8ab3a2f"
+      },
+      {
+        "file": "sidecar/evidence/decision.d.ts.map",
+        "sha256": "d25717294da70d7e77b6a7f91bed87a6b8953f8cd33dc79a1bead20b887f04a1"
+      },
+      {
+        "file": "sidecar/evidence/decision.js",
+        "sha256": "499bd4f7d3228f95460dedb7170579ce72905e9cc73f64419603859bf4e04ac4"
+      },
+      {
+        "file": "sidecar/evidence/decision.js.map",
+        "sha256": "42afe28b29c5d18b6445034fc753521c6a7d864cf6479128fac10682ee4ecfbe"
+      },
+      {
+        "file": "sidecar/evidence/grammar.d.ts",
+        "sha256": "ed59b7540890de6188ab4adc56833cebe0f9fdcbf6c016defdcc340682af865e"
+      },
+      {
+        "file": "sidecar/evidence/grammar.d.ts.map",
+        "sha256": "d2cd2ba12c969f130198c3f2c15c3e8f032c937636e6c9b1f6a91d5daf3802c6"
+      },
+      {
+        "file": "sidecar/evidence/grammar.js",
+        "sha256": "0e08595839c8bdc0b83d5281605df002c21215b7c7b0be137b4801d9a4fd9779"
+      },
+      {
+        "file": "sidecar/evidence/grammar.js.map",
+        "sha256": "e0d0edc67949fedc06a403f91e587e3f99e3cf02cc71fec71aae87a421c9b654"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/blockers-core.d.ts",
+        "sha256": "75487d79c8206071d729c061545c219c9e281d85c4e642c2a4b1948d2a0738ef"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/blockers-core.d.ts.map",
+        "sha256": "b123e7edd4157e35e9208328e24937cb0637afb0265ef511e3208722c4b1aba9"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/blockers-core.js",
+        "sha256": "79d1304207bb175d3004f5afbc5a3eb6da0df887c6c004a8482b59e1f4c5b0a9"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/blockers-core.js.map",
+        "sha256": "024a50bab425c3581696cff42b967e2dfdf070937fa1580581317b5f2cb5a6e2"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/decision-core.d.ts",
+        "sha256": "da23329a0544333e6ef7892895438bfd4cc6f7e00a40764582d7856d933313e1"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/decision-core.d.ts.map",
+        "sha256": "beb4eb870fe31dd0403394897e953021f5681d815a4eab0e7871dcbcac0070de"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/decision-core.js",
+        "sha256": "6372fd125d127281ec21a8f8693976d295ab3ecce995fb1f5f7b42e8c6e218cc"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/decision-core.js.map",
+        "sha256": "8137ef47677ebc71e0c96594f98f4b963f81f265e74b9ab25f3eeba96fc12f59"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/direction-classifier.d.ts",
+        "sha256": "82705e34352a6679b9bedfd917cc40743a2e1d83399f6b12d9bd784be30ab59d"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/direction-classifier.d.ts.map",
+        "sha256": "79ba4b38665c578a75bfc3340d632728150495959b1ba024d3cb543e1b83d1a1"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/direction-classifier.js",
+        "sha256": "2d51047643c4cf808578cce3562bbcd485242e586aab495370302344e4676412"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/direction-classifier.js.map",
+        "sha256": "0e5f7a7a0f09b207bf842f69e5c85e3a7600a9f58fb561344d4ecea4dd3c6973"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/engine-singleton.d.ts",
+        "sha256": "ce712ea3bfc88a6939eae304ad9727a55d833961777a2a38b118b7f8d63c8207"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/engine-singleton.d.ts.map",
+        "sha256": "d44c8b454d4e269579a7fe5b77bb40162021c3820bb22e152b93b33e5150fcdb"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/engine-singleton.js",
+        "sha256": "118ed5bb5c8b8f3a4d81821647b14db64b7bb9576d744aa46b686145847fd6ba"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/engine-singleton.js.map",
+        "sha256": "49b6742a0a315dfbfdf0a2d2ba0ae6086c03f90309976d3debed5bd217e4cbaa"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/grammar-view-helpers.d.ts",
+        "sha256": "3d000098d734d6f6a4104016346f1d3d34c3c7eb31b160e221369448755a73c6"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/grammar-view-helpers.d.ts.map",
+        "sha256": "e6b5c879a22c3810abcfbd6723c59fcb7027c2385a216872ee15e38f821ced50"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/grammar-view-helpers.js",
+        "sha256": "70a22947eab461ae606147f6f390a9d8c841deac723c6065ab906ee9d656ea3c"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/grammar-view-helpers.js.map",
+        "sha256": "348223f6a4ad2781d5e1e44b81bb95e2dbae4779fe657363a7e5fdd11267c493"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-core.d.ts",
+        "sha256": "b79c85692cb446d582b5cb300419d324b0066632ab75efc2821c666d5e62137a"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-core.d.ts.map",
+        "sha256": "a409c6b3c7b5690d0419b602d0efc823eebdb270082fc95adcaaa1be390a596b"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-core.js",
+        "sha256": "74c2932d0b69f1415c467a8178736d72de91ae91fc23ce4d6d257b9552561a03"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-core.js.map",
+        "sha256": "d7bd160df53090b19e76f4649d21eec9f3f5cf339295abde018592d45257b15f"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-governance.d.ts",
+        "sha256": "90f92ed7db3805d990f7f6c076b14836a20aa3af5d1ed277bfa54eb0eb5e9f4f"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-governance.d.ts.map",
+        "sha256": "20c8448c760671bedc3e9a43a422846612c09cf3f6fde6d07c6fc4009d069811"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-governance.js",
+        "sha256": "bb29ee26ace979582b11b3b129e8648c2b64bdbdcd415d77ef1289495f4975dc"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/gray-governance.js.map",
+        "sha256": "6dbf1c6430ce3f4fa73c3ace350a6a6ff751824d473cda347729ff9d895d0f4f"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hard-limits.d.ts",
+        "sha256": "0f506eb762fecc2171bf95d47f97194ba92e22554cbf71d8d40082d5d69f548e"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hard-limits.d.ts.map",
+        "sha256": "5052aeeba359d2c6d6dc5bc2cdad35a3fc610fdb4ef6f2c5c590dc0a977c9daf"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hard-limits.js",
+        "sha256": "76dc1c1922b7211e93479057985cdd868c94f216581805fde6b8cc452d0f15c9"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hard-limits.js.map",
+        "sha256": "86e9118f86c1f851c1481f82bd0453c1d62e4a6869950a60a1e29eeacc9e803e"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hash-arena.d.ts",
+        "sha256": "6330600f9a356441512cc513d7bee5f59233de04765cb428138bab043fe39847"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hash-arena.d.ts.map",
+        "sha256": "adfd83a04a685fa3950f0f64d17e1d186a693f8aa1d627acf9372c7a0e4733c3"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hash-arena.js",
+        "sha256": "5857d7b5988bad7774f16af836cc3edd22166d6e2ff2f5d22db90f03995a59e4"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/hash-arena.js.map",
+        "sha256": "2b230bfb0cbf7107d14cd5c412fa976e736740eeea4fa14589fe006fe13547ca"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/index.d.ts",
+        "sha256": "4cd9dadb54187f4d67104f1565a40dd39645f322c60b1331c7e467cb978878f3"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/index.d.ts.map",
+        "sha256": "aa44b544b2876abc86cc1b53a2e09f79029b9ccc0af93171586f49a645788c12"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/index.js",
+        "sha256": "5b1bc2a9443d153f3caa0fa3f39a61613cf0b6f037f919dde91bc15a33ce6591"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/index.js.map",
+        "sha256": "737920a73a623ee823dcc4c0d3d4ef99cccf4f4c55565bd863b85e0ca2507e67"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/integrity-credential.d.ts",
+        "sha256": "fbda036fc215ce4290ee4967a102e98c839898bc28d75b3682ed18804ec5c7c8"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/integrity-credential.d.ts.map",
+        "sha256": "4ea131fdccf90421a7722c6c00b87c2ae3f55628ee3a7842f237d3df37a00be6"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/integrity-credential.js",
+        "sha256": "001ba04241d62c8e658cdb07d37c566282bc442fd572cf7b2ed4802defc6750a"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/integrity-credential.js.map",
+        "sha256": "a06c42a7efb6a9703ee14145bd84e4e738b4c0a1562cb85be2fda773e69ca175"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lexicon-view.d.ts",
+        "sha256": "be3c6d86bbb924059f1612c9b6a11cd6b6977461335fd9ec88417a72a7c27553"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lexicon-view.d.ts.map",
+        "sha256": "7ea4c871f5d21d214efe1cd0880e436ce5e54b4eac83010ec11f0ab6bc4466bd"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lexicon-view.js",
+        "sha256": "c52e6b7380d57b770f716e4b40d22d00198bd0978a9ed542d1e6643fd5039f52"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lexicon-view.js.map",
+        "sha256": "d1a6adb534904fff5e9a8a555134a2ccebf4e9a41085bf162c20e1338470390b"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lru-and-budget.d.ts",
+        "sha256": "db4ee8fd00fbfd797acd049821ad084cab1ad2680e177c56ca89be784d25081a"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lru-and-budget.d.ts.map",
+        "sha256": "86367cf6c5163d9aa822afaaf17837ab02b3679e98c880b760b1fe00f2eb7812"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lru-and-budget.js",
+        "sha256": "8d110220e7be5c880dd6d70c942249e49b358bb9aeb866eaffc78076a8e6d049"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/lru-and-budget.js.map",
+        "sha256": "7b4935e82682d3513912783e8a276f9345838f5b6f9449fd2f75e11968f8404d"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-registry-loader.d.ts",
+        "sha256": "23f93292da48e5bff345f2b038ef203d6deed56a418e555306044006add0e867"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-registry-loader.d.ts.map",
+        "sha256": "07d24f90fb7dc9da1d7cf0953213708339f7932fa5ba018175bc5f9ad20645d3"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-registry-loader.js",
+        "sha256": "9aa04c767b956330d85f4d2eb51ab73fd847e53ce3bab6eade8cc18a0c3853ec"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-registry-loader.js.map",
+        "sha256": "69f74d0fb02bcc7bd4fcda496e94ffed204779e6b470fdaf647edbc1b0617b25"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-validator.d.ts",
+        "sha256": "fe82d29161585fef604b32d40c69a6ae06a9a25ee002928711aa50b2b3ae54ae"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-validator.d.ts.map",
+        "sha256": "7a3b9c6ea99d7d5647c9e8178996d8e8570c16ab2b8bc3c4acdb43ea6162649f"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-validator.js",
+        "sha256": "756ec4658451d41fa80b0430e6074f4ce8eae115970b47e4ba5396d473ea1039"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/pack-validator.js.map",
+        "sha256": "1738af357aa1d359d185a4a07ed4a525fb6fbf2028fc595feabf9a1a878e8a4d"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-gate.d.ts",
+        "sha256": "17958499ed196a378ec552ee2b615b212e6154037055fad0182d820c538ed665"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-gate.d.ts.map",
+        "sha256": "4f074fdc76ed5d2e98ec08d0fd255c4a042d13a8e93767023a965345139ab6f2"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-gate.js",
+        "sha256": "8d26dc4f83367bafda6f21b725020bcf9e5f03b374b2ed4366ad9a10af50f2e0"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-gate.js.map",
+        "sha256": "281764f7ebbce773c12e30957bcb41e2373a1961fb3def803b0eefe1dd27687b"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-store.d.ts",
+        "sha256": "80fd750f346d17bb75457ced5d15c23e64a2b2495691386ecaabb4b7797e3907"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-store.d.ts.map",
+        "sha256": "4107477277b1a0ca19475f02dac895c1366f2d053c64501828862d8d43ed9562"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-store.js",
+        "sha256": "1676278d52196f19bce69736d788d3134df6be4a89991982c1ab6ef492a4074d"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/proposal-store.js.map",
+        "sha256": "6bacba0a644fe6ee5a9874c40064c815686f74ac027dd811ac11b50bf9c03675"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rollout-state-machine.d.ts",
+        "sha256": "5a2c40f674e44567f69af34e04aa5c2a939e6fa9aa6026dd54328a8ef7ed06df"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rollout-state-machine.d.ts.map",
+        "sha256": "b8085118f090e13b6486903c2db2ce2069412931fa473c75cdd43b4c4abdd627"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rollout-state-machine.js",
+        "sha256": "4b604b67ad13381aff9a274416b6d7679d391237ee6dddc35dd8c94734504b17"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rollout-state-machine.js.map",
+        "sha256": "12e3f3d19ccd79fba09eddb1c26c3fe0087f99b32a79e4f63f4d15324e0e82ea"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rules-core.d.ts",
+        "sha256": "86bc83fb4cb9c5415f9136ffee117ac2811313f7c51c71906dbbeaab039be901"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rules-core.d.ts.map",
+        "sha256": "076d80feff0546885b3b3fb35a8bb3e613fd5d6e3d63f04585b06f779500a374"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rules-core.js",
+        "sha256": "3d6271deb2e083d61b11d1645fbb4ab8faa16855ac444b5d3be1e796b304cbb3"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/rules-core.js.map",
+        "sha256": "018b8ee8b00c25daceb31b9ea013afd93dca8fb3203e762c8533084724ada181"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/seed-packs.d.ts",
+        "sha256": "6f2413d7b1196392013b4dd0c440d9222fed5b6415fedb02fc97532cd7d119bc"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/seed-packs.d.ts.map",
+        "sha256": "0b13c1e9c25173590fd6ac787ad509001b9bd639204aff96196ab95fc9d32987"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/seed-packs.js",
+        "sha256": "7407c54d2a3219d7867a8658453ba9bbf66da1ea7144c55c10d6080c8e245b48"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/seed-packs.js.map",
+        "sha256": "53d5465088cf64a7e29267f74fa8a2ee4439f4f5ccabb8edb0388aa4358e3592"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-daemon.d.ts",
+        "sha256": "f00336af2952a05dc792e516dfba2dba1699ea394d4ef1e2536a84a2de14411b"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-daemon.d.ts.map",
+        "sha256": "a97324923b5e87d0f6aa5427135573d3f9e678720a42a1d700f7d229c4579bc7"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-daemon.js",
+        "sha256": "895e5afc0fcd80c5d3866c1af04130984c2439b4c830d8e057f3dffc1ad8687a"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-daemon.js.map",
+        "sha256": "e0e753de4531f814b68209317af8b071747b7b723f440c49bcb3027d57697038"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-proposer.d.ts",
+        "sha256": "f9de7de518679b54c9c6f7851f68f25c79d32365bb99931ea89e9d90fbc3b750"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-proposer.d.ts.map",
+        "sha256": "db811eccbe38d122fa6bbf578582e57c2c9213b75c7599b109651992ec9e1107"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-proposer.js",
+        "sha256": "1318f035991f82144e01f6a7935c154a85fc8c9c13f5d17d2d861042edac34ae"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/self-learning-proposer.js.map",
+        "sha256": "49e97d5f6540b262827620920a767c9997d2709556e2c2bb803df28f06747063"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/step-budget.d.ts",
+        "sha256": "0020ab478104807ace7380768bd7f856ec306d2670aa918f0b021ddeb280c51e"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/step-budget.d.ts.map",
+        "sha256": "2d99d3cf0480f3241ef0fd32c726d34f75d15fe013dc9d29c3087dcc8ac2debc"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/step-budget.js",
+        "sha256": "509282302b2471842bce6d30a125ecf4c022dcd6dd2c7ab315077c426b10b349"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/step-budget.js.map",
+        "sha256": "823c6a0294d98f7efb69df5ea8731c1b5b0b4eebb9df7bb18562c10e96a46283"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/structure-core.d.ts",
+        "sha256": "fd23674b238a44a8d8efe1c12930932cdb12ab4801837f5edb531b310d2eabc8"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/structure-core.d.ts.map",
+        "sha256": "2cda2edbfbf6a7f304d3eea0da7da516d77ed6d4485e62d52f0bbc550480aa8f"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/structure-core.js",
+        "sha256": "e17f446a2c9e7c544e3cab58607de40284508bdf857679bfb5934d1d57d10880"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/structure-core.js.map",
+        "sha256": "520864953e3e5819aa7301f07c8cf77f99bf38777c65e3afd55b53a14dad6951"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/tokenizer-core.d.ts",
+        "sha256": "c1e06af87ed705e1015ce3de50255123cf0673b296a6d9298d17d33713becc0e"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/tokenizer-core.d.ts.map",
+        "sha256": "d16315b2fb4341ffba9f71f9c45a6054214b32c435e756feea0dc5cc17f56379"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/tokenizer-core.js",
+        "sha256": "322aff1e4a1f74aac041080f79a1bfb71cc6a7e7657306adb13bd184984eccdb"
+      },
+      {
+        "file": "sidecar/evidence/lexicon/tokenizer-core.js.map",
+        "sha256": "7b2317344979ef0829bf390ac76def735507d0912d3b03ed2d1fa3db34bc752f"
+      },
+      {
+        "file": "sidecar/evidence/rules.d.ts",
+        "sha256": "de06756bc7447e7f72bae73d652c0cc2baa7939d7e1e524492204ac27a2608b9"
+      },
+      {
+        "file": "sidecar/evidence/rules.d.ts.map",
+        "sha256": "9400f2de80ae7dd3866bb5b5e2a74f76ac0b2a95b828948e23625d2fa8682999"
+      },
+      {
+        "file": "sidecar/evidence/rules.js",
+        "sha256": "fdbe74820269dcf217f5d310c614f66ef33630d5cddee9dfdead5871d11048e4"
+      },
+      {
+        "file": "sidecar/evidence/rules.js.map",
+        "sha256": "c8f85cab9a7a8a28f3cbba5377efe9f18bc190e57ccdbfb7864e307d56f106c3"
+      },
+      {
+        "file": "sidecar/evidence/structure.d.ts",
+        "sha256": "942d82a4ac9a5883dcf345902b49e19872112f1688b348a5d01a59a3ca8bda6b"
+      },
+      {
+        "file": "sidecar/evidence/structure.d.ts.map",
+        "sha256": "158aa065d7b0fdb7f1f0f1b096aafa6929fcd5af122f606b43462e90fade1465"
+      },
+      {
+        "file": "sidecar/evidence/structure.js",
+        "sha256": "86cd7ba14bbe058d98c233edb38ac440471838af65521dc99ca7034ce21acde8"
+      },
+      {
+        "file": "sidecar/evidence/structure.js.map",
+        "sha256": "158c77e17e00abefc8d5ca35943466eb032ef328875509b0b3fc97d71ac6ad0e"
+      },
+      {
+        "file": "sidecar/evidence/tokenizer.d.ts",
+        "sha256": "9737463d75e30e2f1c29f6fde8839575c340242ef88c81f2c20808da246b0a14"
+      },
+      {
+        "file": "sidecar/evidence/tokenizer.d.ts.map",
+        "sha256": "df4071d5239f676d70af8fe9595da0417a6e14c83973f798dd7d84ceaa51d57b"
+      },
+      {
+        "file": "sidecar/evidence/tokenizer.js",
+        "sha256": "f426227c66feaf2277da491d6c50b6bd21f7551f90ba5f0228a5f24133b619fd"
+      },
+      {
+        "file": "sidecar/evidence/tokenizer.js.map",
+        "sha256": "642d8d5dddad924aaef47abf8996aca3d53b110fd1f546d9eea3970e998896ae"
+      },
+      {
+        "file": "sidecar/evidence/types.d.ts",
+        "sha256": "590eede90bc4bfa5da4996edc35d5074be28794616fc41ff5d80ee5a331f7a9c"
+      },
+      {
+        "file": "sidecar/evidence/types.d.ts.map",
+        "sha256": "5ad7152aee6d629cbe632d8cfd0bec5ee406bc5cb9c808fd05d0e30fd88021e5"
+      },
+      {
+        "file": "sidecar/evidence/types.js",
+        "sha256": "44531e6baabd7b0dd8375d595d49ab9f1c78aa759b98842aa90ace60718f91cd"
+      },
+      {
+        "file": "sidecar/evidence/types.js.map",
+        "sha256": "0d2c5208792eef245e251194b19afdbbe981e5311f8460a7de24740a32e3b421"
+      },
+      {
+        "file": "sidecar/heuristic.d.ts",
+        "sha256": "fc00fd2212cfa752f3a52974259a0b10967ae5cb709f8c481f9d353c11862477"
+      },
+      {
+        "file": "sidecar/heuristic.d.ts.map",
+        "sha256": "d296e0804844b28fbba2020b270ed4877f610afd475814d46c47da245489cbdd"
+      },
+      {
+        "file": "sidecar/heuristic.js",
+        "sha256": "be2c180bf3e7a02c44426c5863315d9fc046305c57635f894326b395dce58a1c"
+      },
+      {
+        "file": "sidecar/heuristic.js.map",
+        "sha256": "fffebbf1722c3b3d49b1aeeca7359d449e5e68ad1bae19932f6acc41c724afff"
+      },
+      {
+        "file": "sidecar/hmac-canonical.d.ts",
+        "sha256": "f8d9f1f8cb2491b118722244893981e86dcb93a019a346557f2132f352f5e9e8"
+      },
+      {
+        "file": "sidecar/hmac-canonical.d.ts.map",
+        "sha256": "1656ff7bb462a7835975b4389440a27ed8e8316ed3d4352264311ec916eaef16"
+      },
+      {
+        "file": "sidecar/hmac-canonical.js",
+        "sha256": "5616886df049aef836c8d8af745f403c69b4c89aeef570f52d86b09699025ff1"
+      },
+      {
+        "file": "sidecar/hmac-canonical.js.map",
+        "sha256": "7158b0dd37f210748f9732d1531f1401171871d4e686a96d0156faf5addc3230"
+      },
+      {
+        "file": "sidecar/host-plan.d.ts",
+        "sha256": "9cbcadcfedbfe4e9b263c5316d9f0a752fa60678a8279446638c8c3312ab61cf"
+      },
+      {
+        "file": "sidecar/host-plan.d.ts.map",
+        "sha256": "bcef08c17dba05c04612190ff0196a5c0929a9c3202965f761a739904a6eec7f"
+      },
+      {
+        "file": "sidecar/host-plan.js",
+        "sha256": "32a9c2abee461d45b53c2aa9c5b3d6aaf8863f4b1c1f30636e616bc9b0dc07ce"
+      },
+      {
+        "file": "sidecar/host-plan.js.map",
+        "sha256": "59b76a99aefe6aef8e7371d0650c1c8cba238628065b5e137db9e7443c5294fb"
+      },
+      {
+        "file": "sidecar/index.d.ts",
+        "sha256": "7081834727d628ad7b74b318760f542c7b40134f3982c6b2f8d804e49b1f56a0"
+      },
+      {
+        "file": "sidecar/index.d.ts.map",
+        "sha256": "47711568312dcb4f63fd7e15352dea761a54658e22e08c700e3d7fa41e264340"
+      },
+      {
+        "file": "sidecar/index.js",
+        "sha256": "012dfa3194792c48160552764203a372457046a2f111e9541a1ed93d43cef6e6"
+      },
+      {
+        "file": "sidecar/index.js.map",
+        "sha256": "404adca05feb8de634c277d1d845b328c138d5ef671f78e2626124bad2abb3b9"
+      },
+      {
+        "file": "sidecar/inference-provider.d.ts",
+        "sha256": "54eafaa5d2aca2a0a15a40aef2b1d132b574e664852489d39b5a15d1baf27cc1"
+      },
+      {
+        "file": "sidecar/inference-provider.d.ts.map",
+        "sha256": "b204d89dd4c559e92ecb82422da136429f6ee1ecb88dc877136db88371eed26d"
+      },
+      {
+        "file": "sidecar/inference-provider.js",
+        "sha256": "7d86576ef2b7515b835eec31bca936f01545f68fd156ff27d340767db1a99381"
+      },
+      {
+        "file": "sidecar/inference-provider.js.map",
+        "sha256": "cbeb07eac07b45c5ff1125e9c1000417e8d0895adad9f0f59ecffbdf2e52d24c"
+      },
+      {
+        "file": "sidecar/inference/engine-installer.d.ts",
+        "sha256": "ea5b1f84d7985b8d3245fd0b0c9af7db0f04a3ca59db51140364e378413720a1"
+      },
+      {
+        "file": "sidecar/inference/engine-installer.d.ts.map",
+        "sha256": "f27bb8cfbff2f6e4bb78260433b63cf4605430329a4dfecaa598f9b0881a2b80"
+      },
+      {
+        "file": "sidecar/inference/engine-installer.js",
+        "sha256": "904f6ab25033c9c2bc7eee06e7e74483f5e91583b43ebfbbed9f038b6c607e7b"
+      },
+      {
+        "file": "sidecar/inference/engine-installer.js.map",
+        "sha256": "b17bf1271fb080ffc632811ef2e5c8b01cdb4a7f3ed7df2bf8d4f0c048d4a19c"
+      },
+      {
+        "file": "sidecar/inference/engine.d.ts",
+        "sha256": "3f18162d0b800481b208aa2c401d202739411560aa09677e1217d1c9dce1d993"
+      },
+      {
+        "file": "sidecar/inference/engine.d.ts.map",
+        "sha256": "8dbaa872d9180ef193a0e9391d820d874bebfe1ec320011b98d48dc982abbb4a"
+      },
+      {
+        "file": "sidecar/inference/engine.js",
+        "sha256": "09b0f4797cef55a737c2ab9e93d202219377df93a7080650cb8beaf408d4d803"
+      },
+      {
+        "file": "sidecar/inference/engine.js.map",
+        "sha256": "17deea96e2db40c53f15558ce6d87f5b93de7c799ba8f06ddf072b2804500f54"
+      },
+      {
+        "file": "sidecar/inference/index.d.ts",
+        "sha256": "a6c8fc6f76228ed2e8ca699cfcf68e7d9296ec42bd4b0539ff52a343bb096774"
+      },
+      {
+        "file": "sidecar/inference/index.d.ts.map",
+        "sha256": "86d2b8ef74d3a03077373fbd4cb4d080e3d58a6cdce0ccc8ae868df7462a292a"
+      },
+      {
+        "file": "sidecar/inference/index.js",
+        "sha256": "ed380ceb9fc367999da2b804db5d50e2de271e9d63b3b1d25c3d688afd7192a6"
+      },
+      {
+        "file": "sidecar/inference/index.js.map",
+        "sha256": "aad92f98c94328338c603aef642842618bf104726df34e0e28727aa242592056"
+      },
+      {
+        "file": "sidecar/inference/manifest.d.ts",
+        "sha256": "eb8a739dda57734a164389c548922675c8b90cf1ea43aac111dc36611ad39d78"
+      },
+      {
+        "file": "sidecar/inference/manifest.d.ts.map",
+        "sha256": "bf5e16fa21d965c81df49fa21219d1de9de38dcdd88fe54e0efef0197e6013be"
+      },
+      {
+        "file": "sidecar/inference/manifest.js",
+        "sha256": "3ee4dd9d4c52dae3ab0b007d183f6bf658c1e823d1586026798c1d581a20bc19"
+      },
+      {
+        "file": "sidecar/inference/manifest.js.map",
+        "sha256": "54ac6176cc867c62f441dca1f795ac73a8c6a3fffa733ad277b2ca4abec023a3"
+      },
+      {
+        "file": "sidecar/inference/model-installer.d.ts",
+        "sha256": "7cb7579275bddc3f6e71890e1b66f9db3f299d903f50a425e6b765caccbf028a"
+      },
+      {
+        "file": "sidecar/inference/model-installer.d.ts.map",
+        "sha256": "3a231d28b1c41e8b0e4facd2cb6dbe68037d0f81404f3a244a363314100c8457"
+      },
+      {
+        "file": "sidecar/inference/model-installer.js",
+        "sha256": "f0fbd143ce52ee9a0520062f05700dda8ea34f4970c8a826f00baada97861fbb"
+      },
+      {
+        "file": "sidecar/inference/model-installer.js.map",
+        "sha256": "1b824a196555b658f1b358b554cacedf453f043890c6cd5ec41c324c3bdbb031"
+      },
+      {
+        "file": "sidecar/inference/service.d.ts",
+        "sha256": "a51625543a3a1dcf51e56da96500a368d407e8eeca4abf52929b146e8c089a85"
+      },
+      {
+        "file": "sidecar/inference/service.d.ts.map",
+        "sha256": "3a839abb43e1019a77639b526b129e312785b41d22a04308a6378e619a4ca17d"
+      },
+      {
+        "file": "sidecar/inference/service.js",
+        "sha256": "7c75d2592a47b5c350bc153f2525b9b7337cd69f78bdcf9340227d4185017c24"
+      },
+      {
+        "file": "sidecar/inference/service.js.map",
+        "sha256": "eeb4a7572a10d0d6a06c15df1b3c8787dd3673e75219c304941efd00be72aebf"
+      },
+      {
+        "file": "sidecar/inference/types.d.ts",
+        "sha256": "339d92069c628d4494ce638f1c6a5e00222f87386bdc8c822ca35d556fa86ae7"
+      },
+      {
+        "file": "sidecar/inference/types.d.ts.map",
+        "sha256": "926f8183ed76adeeb913e037702e0772c2a1467df8ca202503e5041fe5d5a36b"
+      },
+      {
+        "file": "sidecar/inference/types.js",
+        "sha256": "63b80ee771da9793695d7dacacff10ce05cc0247e919c0b0e4cf7392f3dec2c1"
+      },
+      {
+        "file": "sidecar/inference/types.js.map",
+        "sha256": "c02d6e829b58b58ba4e60bbdf8c82c53ba1d869c258c3f5b3c340efe9bfb3e4b"
+      },
+      {
+        "file": "sidecar/ingest.d.ts",
+        "sha256": "e303d0f7d38e1534e4d13e11dfc7dd4fa6dfb71661c0ce29275c3a87cc1bf298"
+      },
+      {
+        "file": "sidecar/ingest.d.ts.map",
+        "sha256": "a646f169241262601c8e1a2d6dd5bd9137d17fae0067c6645c9c2560ec31ca1a"
+      },
+      {
+        "file": "sidecar/ingest.js",
+        "sha256": "be63f5b99fcd4b7ec1e72831bcfe0a95b0e3bd4e52731b34932a4cb8380e270c"
+      },
+      {
+        "file": "sidecar/ingest.js.map",
+        "sha256": "69fc8155ec4db6bbbb029d74e5ee2afffc49b3c7d28c26dd83081a238bb8ba6a"
+      },
+      {
+        "file": "sidecar/internal-objects.d.ts",
+        "sha256": "0aadc56e70ec811c5e3116a47a38955e8a72f490961ad86eac1225ea387851f6"
+      },
+      {
+        "file": "sidecar/internal-objects.d.ts.map",
+        "sha256": "91b79b3aaad5f4e49e2b39170c9789ee2fe6765ea570c508e3e0a1bf6ab3cfa9"
+      },
+      {
+        "file": "sidecar/internal-objects.js",
+        "sha256": "891241d49ee03a6d24f739e463476637762003cb0257af83cb1c89cb08173d1f"
+      },
+      {
+        "file": "sidecar/internal-objects.js.map",
+        "sha256": "00e439f1eb540628fbe92008571c898bd76116f671867a525eef4d32d756fc66"
+      },
+      {
+        "file": "sidecar/intervention-prefetch.d.ts",
+        "sha256": "8a1bd75d1d4c01fcd3bd83b88b89ca511b868b1d03990b572b7590a16de43fe8"
+      },
+      {
+        "file": "sidecar/intervention-prefetch.d.ts.map",
+        "sha256": "ed75647bc4c7fe82c9a7582c5b7958693c2c222e51dc4ae0a21c05215e2676b3"
+      },
+      {
+        "file": "sidecar/intervention-prefetch.js",
+        "sha256": "9eb6c542f21d9ab5f515f999880caa1e7d5667af90151fe31e8ca392133a3d7e"
+      },
+      {
+        "file": "sidecar/intervention-prefetch.js.map",
+        "sha256": "7c5c95412d6b64ca52c721cdc10b4b68d068e0c4045ac13ad2945104bc2d7b45"
+      },
+      {
+        "file": "sidecar/intervention-queue.d.ts",
+        "sha256": "b6d265ea07e2a570b9702b708974753db844eaea4052e47256aab5c40d74a5eb"
+      },
+      {
+        "file": "sidecar/intervention-queue.d.ts.map",
+        "sha256": "48c25514fe015dec9e1e87e34a366bc7415c2c1bb2d40f0f1437126715eac966"
+      },
+      {
+        "file": "sidecar/intervention-queue.js",
+        "sha256": "d06c472ad8824fa5c515bd8918a509ca2218ea2331e00830e22882a7acead99e"
+      },
+      {
+        "file": "sidecar/intervention-queue.js.map",
+        "sha256": "bf44822a768f3463b4bd446da508a3541f3796e6dbd4edeade0634f96e5ac60c"
+      },
+      {
+        "file": "sidecar/intervention.d.ts",
+        "sha256": "71062954becbcae373bf1476f58e6049bc6d7bb27861e4e9a61172b4d8207f4f"
+      },
+      {
+        "file": "sidecar/intervention.d.ts.map",
+        "sha256": "6d92ec009d1fa6b21e5a8d69e62c1d2f8917c447bfb3f63cc04cbf636fddc9d4"
+      },
+      {
+        "file": "sidecar/intervention.js",
+        "sha256": "dd453230fa4e8236b6fb65748d5936f5506139aa9c06c30c11fee7c746d38b7c"
+      },
+      {
+        "file": "sidecar/intervention.js.map",
+        "sha256": "380bd27522c4f51cb3363dd95666aa769f840f1e93472fc0066c5aaff69b01a8"
+      },
+      {
+        "file": "sidecar/lifecycle-gate.d.ts",
+        "sha256": "eb896aa59df33895b5bd2559963a73f8074d9a8c6505262027ad0f3061c473ed"
+      },
+      {
+        "file": "sidecar/lifecycle-gate.d.ts.map",
+        "sha256": "7f1dc7d86e2308d25ccfbbe957eba9cb5306b984c4375eb8358ca36d4bbf9de3"
+      },
+      {
+        "file": "sidecar/lifecycle-gate.js",
+        "sha256": "ecb97caa639b41a558df4662022b2ee3afbb431ad59ae9b929dacf5624278ab3"
+      },
+      {
+        "file": "sidecar/lifecycle-gate.js.map",
+        "sha256": "ebaa85ed5ac8a1ccac3d5504bc342e2548f0f2fcc629aa0e514c51cb00b44776"
+      },
+      {
+        "file": "sidecar/local-layer.d.ts",
+        "sha256": "230a3a9248de68433827ad8fd9fa46ea1184dd0b6881811cbe6d75c14d52a4e0"
+      },
+      {
+        "file": "sidecar/local-layer.d.ts.map",
+        "sha256": "3ea8c80bc6f64c5a70be51763e9a1265dea8c0b17b73a05eb1447b70de91f98e"
+      },
+      {
+        "file": "sidecar/local-layer.js",
+        "sha256": "1c08520a77117978ea2129c7e1d34ba0505e11b1e2d73f53b4d705cb599331d2"
+      },
+      {
+        "file": "sidecar/local-layer.js.map",
+        "sha256": "71eb3016c60d3b9526ee88df5723bdb8969a6c364787c69e0b8c1e6794df98b4"
+      },
+      {
+        "file": "sidecar/main.d.ts",
+        "sha256": "f8ce777d65707a405a9aa8d2c471269b4a49354b0f87869da096f761ebe9a2cb"
+      },
+      {
+        "file": "sidecar/main.d.ts.map",
+        "sha256": "93782da5261a59d2391781822c00b64c78e45cf4835f4e462a903bf5e518b39a"
+      },
+      {
+        "file": "sidecar/main.js",
+        "sha256": "380d38865870181654c6d45720011afbcc19dc22aed36966c9d19835400ea266"
+      },
+      {
+        "file": "sidecar/main.js.map",
+        "sha256": "42f1518e880545929ba9cf1abc53adf7fb0c3f6ad15a272ec28c1587fa4a9709"
+      },
+      {
+        "file": "sidecar/model-tuple.d.ts",
+        "sha256": "c4608d82ce0338a046570d62cde8990c5025396352da842df7948d768156733b"
+      },
+      {
+        "file": "sidecar/model-tuple.d.ts.map",
+        "sha256": "f97e830506074ef6e4bdeb8f5c0ed0773979fef4108bc018ba33f6a3661cc253"
+      },
+      {
+        "file": "sidecar/model-tuple.js",
+        "sha256": "8a31afd0a648b11293de4b5c95d344ec9428204a54e94eba24b409bd0d712502"
+      },
+      {
+        "file": "sidecar/model-tuple.js.map",
+        "sha256": "7c40b2126f992257a5c4c502836973c3482c021f116b7c23d92fb7134328ab5a"
+      },
+      {
+        "file": "sidecar/normalization.d.ts",
+        "sha256": "ec287cff1d6003529c7931ce2847358021a8e2c61787b4721933edfcb456d562"
+      },
+      {
+        "file": "sidecar/normalization.d.ts.map",
+        "sha256": "e1392b82b820c78b720443d55f28a2946d940014fb5fd0f0ac281609c72fec2e"
+      },
+      {
+        "file": "sidecar/normalization.js",
+        "sha256": "2742657f9a25c190cea45bb85b4968052ff19e4154251b5ada123652871f6df4"
+      },
+      {
+        "file": "sidecar/normalization.js.map",
+        "sha256": "da88166fad69cc71b134d601b521d530f6f4d58842b48c39b32c3df91db825f9"
+      },
+      {
+        "file": "sidecar/outbox-replayer.d.ts",
+        "sha256": "5baa977120967a2e6c5ee942e02fb23a1bab907ac7fc9af11df0a504077cb687"
+      },
+      {
+        "file": "sidecar/outbox-replayer.d.ts.map",
+        "sha256": "364243d6da4c31e41a89584346d017869ce928e0a88158b033d1e3f3666bc5c0"
+      },
+      {
+        "file": "sidecar/outbox-replayer.js",
+        "sha256": "3869c8a8733a0db796fa8eb128f54fcfe147826a7a5e45c281c89010df083c26"
+      },
+      {
+        "file": "sidecar/outbox-replayer.js.map",
+        "sha256": "9f32d4c7d7aa737d5c89dae20962f9f93de38e940510c040f7f18d5d3477c3a2"
+      },
+      {
+        "file": "sidecar/outbox-rotation.d.ts",
+        "sha256": "01912bb2c41d824bc96dd6749d9f9f39b6b594700a15e871bf4bcc7bd2aa003b"
+      },
+      {
+        "file": "sidecar/outbox-rotation.d.ts.map",
+        "sha256": "0b826cb22326d82299058799bcf8ec0deabd0cba84d7ad93db5e3c2145f2f097"
+      },
+      {
+        "file": "sidecar/outbox-rotation.js",
+        "sha256": "405f0f356dec5ffc6c15bda10461c651438eeb0756a2ddf15c0ab28c44ecee74"
+      },
+      {
+        "file": "sidecar/outbox-rotation.js.map",
+        "sha256": "393cafb8db6dcc360415ebf75856d3a2ebcb97f52a6ec4853a8300ffff7dfbf8"
+      },
+      {
+        "file": "sidecar/outbox/async-utils.d.ts",
+        "sha256": "85a9d95eac2e829ffc11c9ef289463f6ab652e29e2d5fa15ca33a8177f037a19"
+      },
+      {
+        "file": "sidecar/outbox/async-utils.d.ts.map",
+        "sha256": "b085fcd0d52677f1b81281aa48fe6360762bbc3f4bd1db949c7f22ba3b04653d"
+      },
+      {
+        "file": "sidecar/outbox/async-utils.js",
+        "sha256": "f42be6a24e7b078a9f5ef79b2986cac4e5f19213a3834264d3c6522c88bafba8"
+      },
+      {
+        "file": "sidecar/outbox/async-utils.js.map",
+        "sha256": "11cd4e4b770ea253d10424c74e8a7789c822b268a654a8d99864fffbbb685a42"
+      },
+      {
+        "file": "sidecar/outbox/codec.d.ts",
+        "sha256": "fbd1adb02afd3670d2eb29c115ac6227c7dd1ecc41e2f51c360a6751cc77b4ba"
+      },
+      {
+        "file": "sidecar/outbox/codec.d.ts.map",
+        "sha256": "b32fcffa37bfab91d010454fe79496b954d308a78e555f66be57a46cb052dde6"
+      },
+      {
+        "file": "sidecar/outbox/codec.js",
+        "sha256": "0cfd2bbe9bf540edb2cf886a7a7bb50407e1323faf5866039cc7e6073433b6b6"
+      },
+      {
+        "file": "sidecar/outbox/codec.js.map",
+        "sha256": "3170f7d0a68b05442939e50c8ae35147c968e96955be000b79d26c85b491bf4b"
+      },
+      {
+        "file": "sidecar/outbox/durable-write.d.ts",
+        "sha256": "0d6fcaade8c0c55990ee5670e3173ca4ba82248460a7537c6498a832dbcbe7aa"
+      },
+      {
+        "file": "sidecar/outbox/durable-write.d.ts.map",
+        "sha256": "3577bdd9e2792ada81cf4fd3739782d2815c54f11f95b35b8d0ab44f43f56692"
+      },
+      {
+        "file": "sidecar/outbox/durable-write.js",
+        "sha256": "99917c094d99baa048d3192174f092f1e2903e90253a3fbd7969fd6ab8f596a7"
+      },
+      {
+        "file": "sidecar/outbox/durable-write.js.map",
+        "sha256": "77a396bdcd5de794ced6dcffe1339eec11d9ae9166be7d3c335bc89ed602526f"
+      },
+      {
+        "file": "sidecar/outbox/host.d.ts",
+        "sha256": "1da747322b7997e9791d791e2c69998398fcfd939eb43ce39070c82b6e5ff4b8"
+      },
+      {
+        "file": "sidecar/outbox/host.d.ts.map",
+        "sha256": "2e862f4fb9ea439cf5b69c1ac1705e1ed7a4e44e732961d7af08d9015f21967b"
+      },
+      {
+        "file": "sidecar/outbox/host.js",
+        "sha256": "8b6a0881e5bcefd46025c325c053bc7b2b266299e14d90dc24e48b75f93212ed"
+      },
+      {
+        "file": "sidecar/outbox/host.js.map",
+        "sha256": "63ebd9faa3c6d7df7d6ad0229de147c66a0a6c821d9a903b1bfb60770176d290"
+      },
+      {
+        "file": "sidecar/outbox/intents-replacement.d.ts",
+        "sha256": "880a4f52bc9c6a4822c857ac4add0a8fd8ab48fd136d3681b56f034ca7d3314c"
+      },
+      {
+        "file": "sidecar/outbox/intents-replacement.d.ts.map",
+        "sha256": "0fa2878925162a9acc6ea8dfe246230f3d00baa36d5e9c05ac30b683b106bdb9"
+      },
+      {
+        "file": "sidecar/outbox/intents-replacement.js",
+        "sha256": "ed6f061c97acf4a3295b7461a625a427c8ffbc924433a3591afff43e7bf1d968"
+      },
+      {
+        "file": "sidecar/outbox/intents-replacement.js.map",
+        "sha256": "7b5b30feccbaadcf2793bf86eb42908c7944c03ebb39e8f67ad49439579ee519"
+      },
+      {
+        "file": "sidecar/outbox/intents-revival.d.ts",
+        "sha256": "3873ff6d67ca115d215dbbe623cd3b701f6d52edbc3c40bc6650b47be50ff1fc"
+      },
+      {
+        "file": "sidecar/outbox/intents-revival.d.ts.map",
+        "sha256": "b5696169eedb4bb83bec19932ba8a8e19884346726ed9e8c1d4fdb0161780e93"
+      },
+      {
+        "file": "sidecar/outbox/intents-revival.js",
+        "sha256": "62f75a4065fbde23506f68ecee709fc99eb24e80bb28f0d47cabec359ef76f46"
+      },
+      {
+        "file": "sidecar/outbox/intents-revival.js.map",
+        "sha256": "6e4f62337d7f5198871e09cb2b198bc593f9e20ee9e5c711a0261c72c185f6bf"
+      },
+      {
+        "file": "sidecar/outbox/intents-rotation.d.ts",
+        "sha256": "c783ad4811ce4ab926d01a26bd1f589d1a5f1739e738e9ee9e7741962e9c07c9"
+      },
+      {
+        "file": "sidecar/outbox/intents-rotation.d.ts.map",
+        "sha256": "1d8b2ce263806dc66bd0499808e75e2bd2cdfbafe9b073f88875e4c12b040ca9"
+      },
+      {
+        "file": "sidecar/outbox/intents-rotation.js",
+        "sha256": "e9ee8da03c1903051c9b5fd976639760dcef0d19b9fee40dfed7302aaaa795f8"
+      },
+      {
+        "file": "sidecar/outbox/intents-rotation.js.map",
+        "sha256": "90e0888cb80373920f25a51a00495500b8c8e1383fb16c2c3fc72997c85d1f4e"
+      },
+      {
+        "file": "sidecar/outbox/items.d.ts",
+        "sha256": "917de9d8949985a058062a678de720446a42f4b3e4ec0974ed9369cfbbc644ea"
+      },
+      {
+        "file": "sidecar/outbox/items.d.ts.map",
+        "sha256": "538cfe21945a06510373f65ed689096f325432902a502ff51f74a5a9cdffaa80"
+      },
+      {
+        "file": "sidecar/outbox/items.js",
+        "sha256": "b903bd447252ed4c3e7e961a63ba2dd2342a4f51ca3cb15364253989f78b0262"
+      },
+      {
+        "file": "sidecar/outbox/items.js.map",
+        "sha256": "7c71ce5c02bf9cc538c005837ca68beb156e5620b5548e3ac31086a4bc8d3044"
+      },
+      {
+        "file": "sidecar/outbox/lineage-ops.d.ts",
+        "sha256": "539b180124cf8e5d71a6fde7b1099c6a44fd3a32b74fd3268ba853af40b28549"
+      },
+      {
+        "file": "sidecar/outbox/lineage-ops.d.ts.map",
+        "sha256": "c9a7d4efddafbe10b119a2873c6f717d4200708e54c990122692349deefc688c"
+      },
+      {
+        "file": "sidecar/outbox/lineage-ops.js",
+        "sha256": "ab04b9c50a1255a51c5901ce851f641b1b7e111e578eaf6ed019e0b67cb4525c"
+      },
+      {
+        "file": "sidecar/outbox/lineage-ops.js.map",
+        "sha256": "e807a32f3fc4da87db0acfb5cd3dc1ec668ccb0089c823a2e63150b9cd19c290"
+      },
+      {
+        "file": "sidecar/outbox/lineage.d.ts",
+        "sha256": "8ee3da0200bba46d6f024335ddcc316ec7aceb889964be8bd72c9867010fb21a"
+      },
+      {
+        "file": "sidecar/outbox/lineage.d.ts.map",
+        "sha256": "bfd228f5000b7d5984958b580bc03f9d6a46bdaf28ae5b1fe0bb2a0d37cb7c71"
+      },
+      {
+        "file": "sidecar/outbox/lineage.js",
+        "sha256": "452fa308d29e6479e54dddcc46e2e5d6e87cc830ff05021fde448030dffe512b"
+      },
+      {
+        "file": "sidecar/outbox/lineage.js.map",
+        "sha256": "a76e7d650d14e1abb28163396c6e08f4989bb4c132962dc002839c35dd41f7b6"
+      },
+      {
+        "file": "sidecar/outbox/locks.d.ts",
+        "sha256": "a0cdaad803b4b11bc65a147aa1dff98c9e98fe8ed94ec143f609018a5bc32b05"
+      },
+      {
+        "file": "sidecar/outbox/locks.d.ts.map",
+        "sha256": "4547698e6a9d6cc3efb83d4d0191921de6052c4e229f6b54ad7a05a85470308d"
+      },
+      {
+        "file": "sidecar/outbox/locks.js",
+        "sha256": "d2069e2c47b5446df86003dcfc1fad17f69c21545d2d9534884774d8b6905001"
+      },
+      {
+        "file": "sidecar/outbox/locks.js.map",
+        "sha256": "52fd54a3abda7d2489fd7ca6b7955ac1efe6af66fa43c633ecbead176b342736"
+      },
+      {
+        "file": "sidecar/outbox/mutations.d.ts",
+        "sha256": "c2bf3831421154255f006c854e4dbaa38c538f777ea4591bb3cd8c7d020df899"
+      },
+      {
+        "file": "sidecar/outbox/mutations.d.ts.map",
+        "sha256": "e93d462023127b6635c28db182d661c9420a6ce9681f523cc1b25bd493e00bf7"
+      },
+      {
+        "file": "sidecar/outbox/mutations.js",
+        "sha256": "1060bfaff8feef2f33bbea89057653f61cb594ec4739de8417727e3df14640f6"
+      },
+      {
+        "file": "sidecar/outbox/mutations.js.map",
+        "sha256": "22701cb120a96c9e27fb785564c32b7c1bf747421ad2d180348c35d3dc3cca1a"
+      },
+      {
+        "file": "sidecar/outbox/normalize-journal.d.ts",
+        "sha256": "3a5c3caae1624fa3e264988a025a044a9847307c82a1913a7efc3104c1f83877"
+      },
+      {
+        "file": "sidecar/outbox/normalize-journal.d.ts.map",
+        "sha256": "db5394c1ee1b0b964a02daf4dd5dc8c7568aadda80008883ca84404188ca7ba2"
+      },
+      {
+        "file": "sidecar/outbox/normalize-journal.js",
+        "sha256": "23ce12e6d9fa97dc4d747fa84bd16ca4b89b9aae1f739a9f69a70ad2216cb007"
+      },
+      {
+        "file": "sidecar/outbox/normalize-journal.js.map",
+        "sha256": "b2740fbf5aa815ae940fda9089a223c2dfde9bd7afde26c1021cac667a9dc70f"
+      },
+      {
+        "file": "sidecar/outbox/paths.d.ts",
+        "sha256": "cfde380ceeb638e5f408fe7b0614026d574325f967bbc9975825251968de7d41"
+      },
+      {
+        "file": "sidecar/outbox/paths.d.ts.map",
+        "sha256": "d68c948b205e4f28382a7777c449206928e187d9c86d73d738a25713082bcbec"
+      },
+      {
+        "file": "sidecar/outbox/paths.js",
+        "sha256": "d86eb21ac586640bddb1e9cbf0f430f50c9d42cb72e3a5592cd8ffc456963915"
+      },
+      {
+        "file": "sidecar/outbox/paths.js.map",
+        "sha256": "1686235049a419765b97e037ecd2e4aca82a8f0c7b97c82adb1cd5c3866160a4"
+      },
+      {
+        "file": "sidecar/outbox/quiesce-runner.d.ts",
+        "sha256": "67b876a7d8611fed8d85423dd92a00255d1b44cbd03b51f1ba2b0d502d383cc2"
+      },
+      {
+        "file": "sidecar/outbox/quiesce-runner.d.ts.map",
+        "sha256": "d34791069bad5ee2726abc52a0f5ec97ddf2ab633680aa4315b11d9900f0663d"
+      },
+      {
+        "file": "sidecar/outbox/quiesce-runner.js",
+        "sha256": "362ce8354ceac1caa3d04cef30d6db4b48aa5db798bc89652c09e8c78956115d"
+      },
+      {
+        "file": "sidecar/outbox/quiesce-runner.js.map",
+        "sha256": "36c910dbc9bb3d805dd9400a525e90941b2ed866efb2c99cd38b205bf7e00784"
+      },
+      {
+        "file": "sidecar/outbox/readers.d.ts",
+        "sha256": "d97465d57e48bf01d10def56644ae79adf53fce28b42b1a052f3b7d6bc23be28"
+      },
+      {
+        "file": "sidecar/outbox/readers.d.ts.map",
+        "sha256": "eb2cdf29c7b59a6f0f26a045aa0c54836ebc806fad72bd099f5e5f3371965616"
+      },
+      {
+        "file": "sidecar/outbox/readers.js",
+        "sha256": "ddf30bf9a36f755eafa7f38ea8d5b867efb7430f1c87f50eaf1b31742dcad37e"
+      },
+      {
+        "file": "sidecar/outbox/readers.js.map",
+        "sha256": "3349ad105e0b823ea05827f2cf867d875f7c6e7b1bde2a6dca19fddf7b6dde1a"
+      },
+      {
+        "file": "sidecar/outbox/reconcile-hold.d.ts",
+        "sha256": "ba8c49ef0a2708ac4db45d8e1d4df5c40f2406368916712b0a99b6714a255e18"
+      },
+      {
+        "file": "sidecar/outbox/reconcile-hold.d.ts.map",
+        "sha256": "cc45efe76b05f6526ee180d3f99453e5e43d7caa0d608f2e604d057e04407579"
+      },
+      {
+        "file": "sidecar/outbox/reconcile-hold.js",
+        "sha256": "4298349bd85d41cc8fcf7b40fe83e68ad7d83544602fb4214d0440d8ce0f9db2"
+      },
+      {
+        "file": "sidecar/outbox/reconcile-hold.js.map",
+        "sha256": "69dd6ae64056f4d48f8ff76a37f9ab98d16122179c81c13a4235cc93120a8f28"
+      },
+      {
+        "file": "sidecar/outbox/reintent.d.ts",
+        "sha256": "2d13afd3378cb69908deba96b8304391ef3f58937839eaa38953b6fc9daa7dfa"
+      },
+      {
+        "file": "sidecar/outbox/reintent.d.ts.map",
+        "sha256": "f8dce0150b721ac700806569d898a4448b322d6703109e038a0911af37855ad6"
+      },
+      {
+        "file": "sidecar/outbox/reintent.js",
+        "sha256": "c7c682665c0373956c0ef9df65bf6d4cc31f30b914c0d896cb2be64833d53b13"
+      },
+      {
+        "file": "sidecar/outbox/reintent.js.map",
+        "sha256": "fc399a1db6e91bb1ae0df6b572327c4c4401bcf3ae0da79440a05f246da7a4ba"
+      },
+      {
+        "file": "sidecar/outbox/replay.d.ts",
+        "sha256": "401a091c7c31670aefbfe95aae6e1b3d9a65ddd590285591b16bdc8c28a7228f"
+      },
+      {
+        "file": "sidecar/outbox/replay.d.ts.map",
+        "sha256": "8ddeef46fc5951ba37424bb00b68e7546115fa58f561c004620ddb8f75e85833"
+      },
+      {
+        "file": "sidecar/outbox/replay.js",
+        "sha256": "8a61dd787ac7766bec6bf729931d18a7fbbbcd8005bad9b0b58b06f879202692"
+      },
+      {
+        "file": "sidecar/outbox/replay.js.map",
+        "sha256": "b235460e8d08e6efc3609b7c1d6a2492e784e1c5f7e41a98a9ac43e9ab63f485"
+      },
+      {
+        "file": "sidecar/outbox/state-index.d.ts",
+        "sha256": "a27c80a8889d190478d92ec7c7c7e33f1009e3e92e98cda08f280ba6700e4bb4"
+      },
+      {
+        "file": "sidecar/outbox/state-index.d.ts.map",
+        "sha256": "5c9a872ecf0a7a62c8d855f859939bcf29aca4a54ced2b9c48a4fe26bf7d4aa6"
+      },
+      {
+        "file": "sidecar/outbox/state-index.js",
+        "sha256": "11d71ff0e681dbca4b60a10be6b02c6f1ccdd34817c5e5a662275827ba18f07f"
+      },
+      {
+        "file": "sidecar/outbox/state-index.js.map",
+        "sha256": "5e9a143e066cc61ce33fb137d8b1c8073b4487918f4114d5088db3895556dd50"
+      },
+      {
+        "file": "sidecar/outbox/types.d.ts",
+        "sha256": "c9579aae2e003d0dfc627eec64d4e9d617b91703cc2326fb1dfb0515bb7af5b3"
+      },
+      {
+        "file": "sidecar/outbox/types.d.ts.map",
+        "sha256": "75d6d0c6ba4045d218fd4638859be6befdbc03871b7bebdb872ee80cada2b9e3"
+      },
+      {
+        "file": "sidecar/outbox/types.js",
+        "sha256": "7c60acc5bd81d5848448a8ef0951d058b45ad122b83251551945d128db08fabe"
+      },
+      {
+        "file": "sidecar/outbox/types.js.map",
+        "sha256": "8b1a9c1ac554f0cf1174f9e65d92282bb1b47be4f62fb94ac379e73ea00c68af"
+      },
+      {
+        "file": "sidecar/outbox/worker-host.d.ts",
+        "sha256": "84fc3dbc92134a5b0fbdb2cd81fba84b88e80dba4b89f75b3212257db6aee0e7"
+      },
+      {
+        "file": "sidecar/outbox/worker-host.d.ts.map",
+        "sha256": "9207113b4846729ad0fa6a93f098e7f5488944d389fa2f81bc25ffbaf8296f94"
+      },
+      {
+        "file": "sidecar/outbox/worker-host.js",
+        "sha256": "fd3cdc2e573ef151ae0e1f286fa94424451fb32dba8fdf4ce1149b5c9cad0044"
+      },
+      {
+        "file": "sidecar/outbox/worker-host.js.map",
+        "sha256": "d926b7fce621cf33fa392b92648905a0daa2bfeff8484e546d8dc90523426450"
+      },
+      {
+        "file": "sidecar/outcome-token.d.ts",
+        "sha256": "448a106e611725f20d31198f5b15dba0b3461ca9238c2cd4661dee8d543ba1d7"
+      },
+      {
+        "file": "sidecar/outcome-token.d.ts.map",
+        "sha256": "fcf302b00b075488c56938c22fb61efa160717743c730d63f7349ab71b86c1ee"
+      },
+      {
+        "file": "sidecar/outcome-token.js",
+        "sha256": "d72a802e336c2f7b400b965d514f93311592af194aa9709a7642b79f2ad263e7"
+      },
+      {
+        "file": "sidecar/outcome-token.js.map",
+        "sha256": "f057025e4841ed4d027776e608f0a4c28d26ba373d22d3f315cf1dcf5e511109"
+      },
+      {
+        "file": "sidecar/policy-store.d.ts",
+        "sha256": "99983d0af4b147c3d1edc155af80005e4c38b58576171b1ccf76bc81ad727fc8"
+      },
+      {
+        "file": "sidecar/policy-store.d.ts.map",
+        "sha256": "12463e7daac5396a8fa40e0c073be0dee305719bf0a7ae2081533ce61774bd91"
+      },
+      {
+        "file": "sidecar/policy-store.js",
+        "sha256": "758d44b0d4563d25a3acce9f9b12251d2d5d4b664ef978e22e8cc11a69d74759"
+      },
+      {
+        "file": "sidecar/policy-store.js.map",
+        "sha256": "b3a1b136e5900dd01c2c884c9b8ea8f8fc358a4a61f0c712358fe52babbc9c9b"
+      },
+      {
+        "file": "sidecar/provenance-attestation.d.ts",
+        "sha256": "be280a85800151a51d59a8a4558cc4328f83add52cf0277bc0c64f151dc09aeb"
+      },
+      {
+        "file": "sidecar/provenance-attestation.d.ts.map",
+        "sha256": "75bd52e561732b5a6260609d2b569a059907b47b8f1f0b427ecdc5c98d8090b1"
+      },
+      {
+        "file": "sidecar/provenance-attestation.js",
+        "sha256": "30bb6b4bc76141b84bdf88853ac31a6b5be23da83ce36084d443efc0a77faa29"
+      },
+      {
+        "file": "sidecar/provenance-attestation.js.map",
+        "sha256": "76a134bddb3dc8f3ea5baa13f7b1521f53fffcc53c50d675312a4f8f19883a1e"
+      },
+      {
+        "file": "sidecar/recall.d.ts",
+        "sha256": "7268e11283e117a320dc7f27ccb7bd06d77057df5ada621c8e2e2e315bc0afec"
+      },
+      {
+        "file": "sidecar/recall.d.ts.map",
+        "sha256": "cae2c234ba3c780a28d66e48a8a0d4335de3370cb47a578b436c9114b7c7fa0c"
+      },
+      {
+        "file": "sidecar/recall.js",
+        "sha256": "19a46563367cad5cf70be9acb09648f9f6b548f95acf5f982f6776709778407d"
+      },
+      {
+        "file": "sidecar/recall.js.map",
+        "sha256": "980b4a1a6f369508b465727bc1d7ec7ea53e122e5ec5b4e4c6659f15755542db"
+      },
+      {
+        "file": "sidecar/redaction.d.ts",
+        "sha256": "3c6930216b2b7d93e8eea8946b23159ec94c1446bd58f0b0c1e782b6047da8f6"
+      },
+      {
+        "file": "sidecar/redaction.d.ts.map",
+        "sha256": "e9758c5ad41e2a893c8a13ca419dec2fe4853a78ed437859f89c3cc2b030dcbf"
+      },
+      {
+        "file": "sidecar/redaction.js",
+        "sha256": "49ae20b685c47757d1ba12103a5700fab149610611fb0124c0dc3576386201ea"
+      },
+      {
+        "file": "sidecar/redaction.js.map",
+        "sha256": "649f963144634cd272e78dc0c3506a065a83f18a434b9a45b2fbccf270fadda7"
+      },
+      {
+        "file": "sidecar/role-policy.d.ts",
+        "sha256": "43c011c50fbb2cc6a980bbd1a804349b6af2e8eb8d37c075bbe463dfd4bb0939"
+      },
+      {
+        "file": "sidecar/role-policy.d.ts.map",
+        "sha256": "f91762b52ed9316428c134766004fe2e1e5d9f5edc0ffcc5ec97f3f844a8deb3"
+      },
+      {
+        "file": "sidecar/role-policy.js",
+        "sha256": "92ba2b56c2521d35d28d16b782b7f72368bde2dd7d908bd7b1b81065841814c6"
+      },
+      {
+        "file": "sidecar/role-policy.js.map",
+        "sha256": "8338f86659cc18b375ed483e8c944776857ea380686d1a2254e3dbd967aafc5f"
+      },
+      {
+        "file": "sidecar/runtime/capability-probe.d.ts",
+        "sha256": "de2ea814dd32d8896436088cfcdaafb32082aac73b14160c026d25486eaa8cc2"
+      },
+      {
+        "file": "sidecar/runtime/capability-probe.d.ts.map",
+        "sha256": "81df66b2694faae77beb625e1cfcb99570b5aef6fb84adf01af5cf6a69e26923"
+      },
+      {
+        "file": "sidecar/runtime/capability-probe.js",
+        "sha256": "dbeb19404d2b24df9dc6da5028281ff71cc7b9ab692d724bd8dceeb17d7b094a"
+      },
+      {
+        "file": "sidecar/runtime/capability-probe.js.map",
+        "sha256": "cfddf5cf36c859887b1b94bc50a2dbb5437820bd4a74cd1455d0fb9acf2a2281"
+      },
+      {
+        "file": "sidecar/runtime/discovery.d.ts",
+        "sha256": "e224d268f7ecec3d56967dfa11f6f174a8950114d4d2d0547e76ebb1ed617b55"
+      },
+      {
+        "file": "sidecar/runtime/discovery.d.ts.map",
+        "sha256": "fa92ae7bf7f5c185433fc611fd774fd87f2d50faa0e3b8c697ea3931b81bdb71"
+      },
+      {
+        "file": "sidecar/runtime/discovery.js",
+        "sha256": "41cc6bfe835619f7e209d27da046b87e4d5800724fd81069472ce05d67fa6f41"
+      },
+      {
+        "file": "sidecar/runtime/discovery.js.map",
+        "sha256": "6b5a47a39cd03d8b8cac09192e98d0bf7122dc6ff891d377c3325c53ace0e1cd"
+      },
+      {
+        "file": "sidecar/runtime/errors.d.ts",
+        "sha256": "bd7050e8f3cc5a1d34310ea833a9b83b4055ab3caad540662f1f13b76023890d"
+      },
+      {
+        "file": "sidecar/runtime/errors.d.ts.map",
+        "sha256": "aa3b6191eb8b643b2fad382238e38a30aff47cf646834f02732eded7896e6556"
+      },
+      {
+        "file": "sidecar/runtime/errors.js",
+        "sha256": "636c285a7f3ed5a16c847f5bc4fd9311fc0f28bda00160ff2727a301c71dfd16"
+      },
+      {
+        "file": "sidecar/runtime/errors.js.map",
+        "sha256": "c3873f3089fc0d45bc0c905c1cc0c76f4bbbb5a3b61849c9aaa686e49ce39ec9"
+      },
+      {
+        "file": "sidecar/runtime/startup.d.ts",
+        "sha256": "b75b564e241c4b22dda1d39f74f3bba2d9b0b93b107d9795b958fc6d0a1c3b91"
+      },
+      {
+        "file": "sidecar/runtime/startup.d.ts.map",
+        "sha256": "5446d5a09cc13a6a0902ffc9c57b497072afbc9e226963d157b919f4edb6f207"
+      },
+      {
+        "file": "sidecar/runtime/startup.js",
+        "sha256": "2aad58daea722e7d375a8ecab19d5312558f9c5811875687303035f2ffc80191"
+      },
+      {
+        "file": "sidecar/runtime/startup.js.map",
+        "sha256": "8ba453557eaf7fc973748404bbcae92e7b79744f9e22caaf67d36a6ccdab75fc"
+      },
+      {
+        "file": "sidecar/runtime/types.d.ts",
+        "sha256": "f699b9b2fc5b7c89e4e5fcef0fbe2c979e21a04da54a0272e5974e0ed3daac32"
+      },
+      {
+        "file": "sidecar/runtime/types.d.ts.map",
+        "sha256": "cebd6c074b31999048bd3661eae9e7c9f5fd42414128c49d132d33099c09e3e1"
+      },
+      {
+        "file": "sidecar/runtime/types.js",
+        "sha256": "533177036816bbe0fc529cb72570fdec3dd4d6900a351ea85619f0bd3a4992cf"
+      },
+      {
+        "file": "sidecar/runtime/types.js.map",
+        "sha256": "f3da6ef5c2e945b22b358425eec51d5bf3c8797eda7eaffd103ab8ca82a5484c"
+      },
+      {
+        "file": "sidecar/safe-lock.d.ts",
+        "sha256": "482354d6c69c7e91541970f62940d25631089244ec95ebc75365f90120ede7c6"
+      },
+      {
+        "file": "sidecar/safe-lock.d.ts.map",
+        "sha256": "a5fd715e857a6c4c694d9c1d1f37822304d85f6494cfa409baba391647de1604"
+      },
+      {
+        "file": "sidecar/safe-lock.js",
+        "sha256": "13d0c7ecdd8d1d6716d2d7aab1639a764a4afac8055a8c2f4178c843754623d3"
+      },
+      {
+        "file": "sidecar/safe-lock.js.map",
+        "sha256": "ba6e20fee9cbac34813081c420e00b77c18fdfb43609464f2fb8bc90de636eb9"
+      },
+      {
+        "file": "sidecar/server.d.ts",
+        "sha256": "9a75ae7ac60099cfc18be917539e2703601cb21b01d1f8e73888e68ab2ee6f94"
+      },
+      {
+        "file": "sidecar/server.d.ts.map",
+        "sha256": "ed6193d4051e0e5f91a60097a913419bc95f6f7151579d43e595cf4b808d468b"
+      },
+      {
+        "file": "sidecar/server.js",
+        "sha256": "7d386196f1456eb9a77be70a17666fc56e54fc3785271c1129ced56fc2b890b4"
+      },
+      {
+        "file": "sidecar/server.js.map",
+        "sha256": "7804d3bc1ead5aeea17b351d357c42058ee31e4c30e5da5c951a432d7f3a0b2f"
+      },
+      {
+        "file": "sidecar/settlement.d.ts",
+        "sha256": "8fcebb3cc621a2516172155c5902d18c04503fac6a34ba313c8773dcc5b363aa"
+      },
+      {
+        "file": "sidecar/settlement.d.ts.map",
+        "sha256": "c44878ce097f8858473ec266f32768c076afeb3432a6060e4421ac1d8e0a9cff"
+      },
+      {
+        "file": "sidecar/settlement.js",
+        "sha256": "aa495ad2494cb759666c55bc93927dd47dac4c1e920daef4c237c850292ff0ef"
+      },
+      {
+        "file": "sidecar/settlement.js.map",
+        "sha256": "3e338c47a0cee9bdbc94e1b8d9582bd88b4ab137eb85df199e486d775d42b539"
+      },
+      {
+        "file": "sidecar/start-lock.d.ts",
+        "sha256": "c8be7892093d87b17de9570e5949a747b0ab31a2319d46f749766c279a86c38f"
+      },
+      {
+        "file": "sidecar/start-lock.d.ts.map",
+        "sha256": "f53e897d84eb1a433525a2ab5b8650144c7a92afcbf4f7fed70bccb07fe4b569"
+      },
+      {
+        "file": "sidecar/start-lock.js",
+        "sha256": "ca2750699a41c3657d5e4e3f900cdabdb52e469005e2963517b6d1cd7d377670"
+      },
+      {
+        "file": "sidecar/start-lock.js.map",
+        "sha256": "4b002ea871c908ad5acd7f6e10ca5e0c669667f66d76ce05fcf5eaf18548f93f"
+      },
+      {
+        "file": "sidecar/supersede-policy.d.ts",
+        "sha256": "09e744445515f90d44dae826347368b41631df866368c8d31e8661995bf5a5e2"
+      },
+      {
+        "file": "sidecar/supersede-policy.d.ts.map",
+        "sha256": "e5a3fa0af4d6b42c9e1322f688aded38228534004d49aa82d3ef56f390de6b66"
+      },
+      {
+        "file": "sidecar/supersede-policy.js",
+        "sha256": "d46e004d415ee575a54280ae4547ce900d9befd0e50a14eb81fcdfac22354792"
+      },
+      {
+        "file": "sidecar/supersede-policy.js.map",
+        "sha256": "42b43defddba31a51f9b1d189678080dd7f03091be554d601dbeca90261a7b2a"
+      },
+      {
+        "file": "sidecar/text.d.ts",
+        "sha256": "04da204ad8a40f30e3a69fb6d7b5886d98bb941d3e9001e0da309769a1b2ca92"
+      },
+      {
+        "file": "sidecar/text.d.ts.map",
+        "sha256": "55ae17f35d47c9025daf109705daf03be3324689e39d1b364bcc03a2460be702"
+      },
+      {
+        "file": "sidecar/text.js",
+        "sha256": "334006baa2cef9efe2c1531bd6ddf40663e99f10721ba84a0b66aeaede6ba4e9"
+      },
+      {
+        "file": "sidecar/text.js.map",
+        "sha256": "8bb7c5dec0394b92ccfcf9651424bc29bf34d4adeaf511afcef1892843abfcdf"
+      },
+      {
+        "file": "sidecar/token.d.ts",
+        "sha256": "6236b36cba44037bd974c0ad0139b9dcc09c50c1d5e51cb70259ba005121fd45"
+      },
+      {
+        "file": "sidecar/token.d.ts.map",
+        "sha256": "c18a2df62904358e0f954e1e56c5a8dde14921cabcfb073f41a778c9f6704ef3"
+      },
+      {
+        "file": "sidecar/token.js",
+        "sha256": "e97e2ea792087fe2f3c2a1b10cb62475fbabab8e2d38448bcd557a462708850e"
+      },
+      {
+        "file": "sidecar/token.js.map",
+        "sha256": "c069c7f292098ce18a11b78c43604484623ebfc2918b0c41af5c2e26a825b5d1"
+      },
+      {
+        "file": "sidecar/trust-score.d.ts",
+        "sha256": "246bfb2ce8c2d05d6df549fac40c37f18d98569d414b7edb8deaa09425ba0f8b"
+      },
+      {
+        "file": "sidecar/trust-score.d.ts.map",
+        "sha256": "ba59e82e6854e3f7f77db5013b2862a66b993f0d476f2638bb67f3465b3b121a"
+      },
+      {
+        "file": "sidecar/trust-score.js",
+        "sha256": "069b097e76810ef055f2d6519acc29383f1353a6f8c3878a1b5f1040f5b42d75"
+      },
+      {
+        "file": "sidecar/trust-score.js.map",
+        "sha256": "cb4f5ff2b45fc964f1e92210dbbb9f5a7ac0dcddd32a3d4119d79aa4593ced7f"
+      }
+    ]
+  },
+  "script": {
+    "path": "scripts/release/verify-memory-extraction-b1.mjs",
+    "sha256": "b3b736edf687a70f9201b9e36cb91099cf5273d24341a84c8f6ac8881038e6f6"
+  },
+  "runtimeUnicode": {
+    "runtimeUnicodeVersion": "17.0",
+    "requiredUnicodeVersion": "15.1.0",
+    "supported": false,
+    "hostActivationBlockedWhenUnsupported": true
+  },
+  "fixtures": [
+    {
+      "name": "b1-r12-redaction-b1-rules-1.json",
+      "sha256": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "bytes": 24245,
+      "expectedSha256": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "matched": true
+    },
+    {
+      "name": "b1-r10-tuple-allowlist-v1.json",
+      "sha256": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "bytes": 3857,
+      "expectedSha256": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "matched": true
+    },
+    {
+      "name": "b1-r10-normalization-vectors.json",
+      "sha256": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "bytes": 1283,
+      "expectedSha256": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "matched": true
+    },
+    {
+      "name": "b1-r10-hmac-canonical-vectors.json",
+      "sha256": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "bytes": 7652,
+      "expectedSha256": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "matched": true
+    }
+  ],
+  "checks": [
+    {
+      "name": "fixture-sha:b1-r12-redaction-b1-rules-1.json",
+      "sha256": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "bytes": 24245,
+      "matched": true
+    },
+    {
+      "name": "fixture-sha:b1-r10-tuple-allowlist-v1.json",
+      "sha256": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "bytes": 3857,
+      "matched": true
+    },
+    {
+      "name": "fixture-sha:b1-r10-normalization-vectors.json",
+      "sha256": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "bytes": 1283,
+      "matched": true
+    },
+    {
+      "name": "fixture-sha:b1-r10-hmac-canonical-vectors.json",
+      "sha256": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "bytes": 7652,
+      "matched": true
+    },
+    {
+      "name": "plugin-release-gate-false",
+      "selectedSource": "heuristic"
+    },
+    {
+      "name": "sidecar-version-no-b1-contract",
+      "capabilities": {}
+    },
+    {
+      "name": "redaction-r12-fixture",
+      "vectors": 112,
+      "pluginAndSidecarBytesEqual": true,
+      "fixedPoint": true
+    },
+    {
+      "name": "tuple-allowlist-fixture",
+      "positives": 4,
+      "negatives": 10,
+      "multiSlot": 2,
+      "heuristicUnchanged": true
+    },
+    {
+      "name": "normalization-runtime-support",
+      "runtimeUnicode": "17.0",
+      "requiredUnicodeVersion": "15.1.0",
+      "supported": false,
+      "canonicalizationChecks": true,
+      "hangulComposition": true
+    },
+    {
+      "name": "normalization-fixture",
+      "vectors": 5
+    },
+    {
+      "name": "hmac-canonical-fixture",
+      "canonicalBytesMatch": true,
+      "provenanceDigest": "b7dc8fdcabb4c099bc90386189c0b629d7b22efd7d68b7388a565c297df9ac08",
+      "evidenceDigest": "2659428889a57994e2e12e31c468d79ce4875a98b9f64f46e46a6b866c7411cf",
+      "hmacMatch": true
+    },
+    {
+      "name": "plugin-parser-and-spool-codec",
+      "parserEmptyValid": true,
+      "spoolStates": 19,
+      "candidatesCodec": true,
+      "gzipFixedVectorMatch": true,
+      "gzipOsByte": 255
+    },
+    {
+      "name": "pr2-evidence-role-trust-supersede",
+      "sourceChunkIdFormula": true,
+      "utf16SpanHashVersions": true,
+      "runtimeUnicodeFailClosed": true,
+      "modelFieldsStripped": true,
+      "trustVectors": 12,
+      "autoSupersedeDisabled": true,
+      "explicitGovernancePreserved": true
+    },
+    {
+      "name": "u1-unified-lexicon-v4",
+      "contractSha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "lexiconModuleCountK": 25,
+      "sidecarRootNewTsCount": 0,
+      "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+      "seedO1Anchor": true,
+      "nonSeedO1Composition": true,
+      "packTamperRejected": true,
+      "n1IntegrationTestSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "n1IntegrationReverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "n1IntegrationCodemodOk": true,
+      "memoryRuntimePackageJsonSha256": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699",
+      "memoryRuntimePackageJsonPinOk": true,
+      "packageLockSha256": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c",
+      "packageLockPinOk": true,
+      "rolePolicyCurrentSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "rolePolicyBaseSha256": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+      "rolePolicyPinOk": true,
+      "rolePolicyBaseOk": true,
+      "protectedLedgerSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+      "protectedLedgerPinOk": true,
+      "protectedLedgerCount": 10,
+      "protectedFilesPinOk": true,
+      "blockerPriorityCount": 45,
+      "noTsNocheck": true
+    },
+    {
+      "name": "pr3-evidence-engine",
+      "grammarVersion": "evidence-grammar-v4",
+      "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+      "grammarEntries": 220,
+      "grammarBytes": 3122,
+      "grammarRules": 5,
+      "grammarImmutable": true,
+      "grammarMetaHash": "ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0",
+      "grammarMetaPinned": true,
+      "triState": [
+        "direct",
+        "not_direct",
+        "undecided"
+      ],
+      "directRules": [
+        "S1_FIRST_PERSON_ASSERTION",
+        "S2_SELF_POSSESSIVE",
+        "S3_VALUE_FIRST_RELATIVE",
+        "S4_DIRECTIVE",
+        "S6_SELF_HEDGE"
+      ],
+      "legacyCompat": true,
+      "stage2Guard": true,
+      "undecidedFailClosed": true,
+      "valueGuardCore": true,
+      "rolePolicyDirectAuthorized": true,
+      "rolePolicyPastedRejected": true,
+      "rolePolicySkillBinding": true,
+      "rolePolicyStructuralValueRejected": true,
+      "fenceIsolation": true,
+      "summaryOnlyRejected": true,
+      "contextInputCap": true,
+      "q4MultiBlockerPriorityAndSingleReason": true,
+      "q6LegacyAssertionProfile": true,
+      "q7CapPrecedenceExact": true,
+      "q11NormalizationFileAndVersionPin": true,
+      "q11RuntimeUnicodeExplicitOverride": true,
+      "w1V3SingleGroupPredicateOnly": true,
+      "w1Rev8ScopeBoundaryIntact": true,
+      "seedO1Anchor": true,
+      "nonSeedO1Composition": true,
+      "packTamperRejected": true,
+      "blockerPriorityCount": 45
+    },
+    {
+      "name": "pr2-provenance-attestation-canonical",
+      "canonicalItemsMatchFixture": true,
+      "provenanceDigest": "6b5805b8759c8eca2fa73e2e3feda5fb1672bc2c6157345ec937d851552901e5",
+      "evidenceDigest": "2ba90d414c04feea36b248500610608b09b7630d005b1943619bb1baa55b7062",
+      "headerShapeV2": true,
+      "secretFileFixed": true,
+      "hiddenGateContext": true
+    }
+  ],
+  "negativeControl": {
+    "command": "node scripts/release/verify-memory-extraction-b1.mjs --assert-negative-control",
+    "expectedExit": "nonzero",
+    "actualExit": 1,
+    "passed": true
+  },
+  "releaseBindings": {
+    "requiredFor": "PR-4/release-manifest",
+    "realModelEval": "not-required-in-PR-1",
+    "realCapabilityAcceptance": "not-required-in-PR-1",
+    "authorizedWriteCanary": "not-required-in-PR-1",
+    "releaseGateTrueProof": "not-required-in-PR-1",
+    "chiefApproval": "not-required-in-PR-1"
+  },
+  "gate": {
+    "B1_CAPABILITY_RELEASE_GATE": false,
+    "sidecarDeclaresB1Contract": false,
+    "extractionSafeCompatDeclared": false
+  }
+}

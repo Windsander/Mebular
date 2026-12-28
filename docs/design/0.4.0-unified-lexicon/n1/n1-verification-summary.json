@@ -116,7 +116,7 @@
       "failedChecks": 0,
       "scannedSourceFileCount": 26,
       "scannedTestFileCount": 61,
-      "scannedFilesManifestHash": "7d88dbcecae654f3e2143aedfb958effeeefe3c67fdae78227fb75c436a7f2ed"
+      "scannedFilesManifestHash": "edc8c58985e13672ed15abd20b8e1d93e628e28dfae11c28b0b942ce17296880"
     },
     "protectedGolden": {
       "pass": true,
@@ -445,6 +445,6 @@
     "sidecarAllTsCount": 104,
     "sidecarDistAllFileCount": 416,
     "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T11:29:58.067Z"
+    "refreshedAt": "2026-12-28T13:20:13.113Z"
   }
 }

@@ -120,6 +120,7 @@ const N1_VERIFICATION_FILES = Object.freeze([
 const U2_VERIFICATION_FILES = Object.freeze([
   'docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json',
   'docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/chief-decision-windows-posix-mode-20261228.md',
   'docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json',
   'docs/design/0.4.0-unified-lexicon/u2/credential-verification.json',
   'docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json',
@@ -141,7 +142,7 @@ const U2_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/u2-verify-differential.mjs',
 ]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
-const U1_CI_WORKFLOW_SHA256 = '66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f';
+const U1_CI_WORKFLOW_SHA256 = '16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7';
 const U1_CI_SCOPE_FILES = Object.freeze([
   U1_CI_WORKFLOW_REL,
 ]);

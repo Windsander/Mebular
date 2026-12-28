@@ -2,12 +2,12 @@
   "schemaVersion": "u2-dco-mit-policy-verification-v1",
   "pass": true,
   "ciWorkflowPath": ".github/workflows/ci.yml",
-  "ciWorkflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f",
+  "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
   "ciJobPresent": true,
   "selfTest": {
     "exitCode": 0,
-    "caseCount": 20,
-    "passedCases": 20,
+    "caseCount": 32,
+    "passedCases": 32,
     "pass": true,
     "cases": [
       {
@@ -166,6 +166,57 @@
         "errors": []
       },
       {
+        "name": "external-omitted-branch-rejects-missing-signoff",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-omitted-branch-all-signed-passes",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "external-github-pr-branch-rejects-missing-signoff",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-github-pr-branch-all-signed-passes",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "unknown-branch-rejects-missing-signoff",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "UNKNOWN_EXTERNAL_PACK_BRANCH_KIND:weird-branch",
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "unknown-branch-explicitly-rejected",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "UNKNOWN_EXTERNAL_PACK_BRANCH_KIND:weird-branch"
+        ]
+      },
+      {
         "name": "local-derived-cannot-claim-mit",
         "expectedOk": false,
         "actualOk": false,
@@ -198,25 +249,77 @@
           "COMMUNITY_EXTERNAL_PACK_LICENSE_MUST_BE_MIT:zz-community-ext:external-declared",
           "EXTERNAL_PACK_LICENSE_MUST_BE_MIT:zz-community-ext:external-declared"
         ]
+      },
+      {
+        "name": "malformed-json-file-fail-closed",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "INVALID_JSON_FILE:bad.json:Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+        ]
+      },
+      {
+        "name": "wrong-schema-version-json-fail-closed",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "INVALID_PACK_SCHEMA_VERSION:wrong.json[0]:unified-lexicon-v0"
+        ]
+      },
+      {
+        "name": "valid-pack-json-inspection-passes",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "cli-invalid-base-ref-fails-closed",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "fatal: Needed a single revision\nverify-external-pack-release-policy-ci: GIT_COMMAND_FAILED:git rev-parse --verify deadbeefdeadbeefdeadbeefdeadbeefdeadbeef^{commit}:fatal: Needed a single revision\n"
+        ]
+      },
+      {
+        "name": "cli-empty-base-fails-closed",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "verify-external-pack-release-policy-ci: PACK_POLICY_BASE_MISSING: --base is required (fail-closed; base empty must not skip checks)\n"
+        ]
+      },
+      {
+        "name": "cli-malformed-and-wrong-schema-changed-json-fails-closed",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"d9cc0591a68d3205cc1c2cf50280c50fd602f372\",\n  \"head\": \"ff109ef2634af34be8737d438ce831205a929958\",\n  \"mergeBase\": \"d9cc0591a68d3205cc1c2cf50280c50fd602f372\",\n  \"changedFileCount\": 3,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": true,\n  \"fileErrors\": [\n    \"INVALID_JSON_FILE:bad-pack.json:Expect"
+        ]
       }
     ]
   },
   "checks": [
     {
-      "id": "o6-ci-job-real-dco-mit-selftest-20-cases",
+      "id": "o6-ci-job-real-dco-mit-selftest-32-cases",
       "pass": true,
       "detail": {
         "exitCode": 0,
-        "caseCount": 20,
-        "passedCases": 20
+        "caseCount": 32,
+        "passedCases": 32
       }
     },
     {
-      "id": "ci-workflow-external-pack-policy-job-present",
+      "id": "ci-workflow-external-pack-policy-job-present-fail-closed",
       "pass": true,
       "detail": {
         "jobPresent": true,
-        "workflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f"
+        "workflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7"
       }
     },
     {
@@ -229,6 +332,18 @@
           true,
           true
         ]
+      }
+    },
+    {
+      "id": "o6-branch-default-external-and-unknown-rejected",
+      "pass": true,
+      "detail": {
+        "omittedBad": true,
+        "omittedGood": true,
+        "githubPrBad": true,
+        "githubPrGood": true,
+        "unknownBad": true,
+        "unknownGood": true
       }
     },
     {

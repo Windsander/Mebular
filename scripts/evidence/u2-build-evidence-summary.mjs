@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import {
   PROTECTED_FILE_PINS, ZERO_CHANGE_PROTECTED_LEDGER_SHA256, readAndValidateProtectedLedger,
   ROLE_POLICY_N1_SHA256, INTEGRATION_TEST_N1_SHA256, INTEGRATION_TEST_BEFORE_SHA256,
@@ -11,6 +12,7 @@ import {
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 const U2 = 'docs/design/0.4.0-unified-lexicon/u2';
 const shaFile = (rel) => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, rel))).digest('hex');
+const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 
 const reportFiles = [
   'g-u2-1-pack-registry-loader.json',
@@ -59,6 +61,34 @@ for (const name of reportFiles) {
   if (!pass) allPass = false;
 }
 
+const chiefDecisionRel = 'docs/design/0.4.0-unified-lexicon/u2/chief-decision-windows-posix-mode-20261228.md';
+const chiefDecisionExists = fs.existsSync(path.join(ROOT, chiefDecisionRel));
+const chiefDecision = {
+  id: 'CD-U2-WIN32-POSIX-MODE-20261228',
+  path: chiefDecisionRel,
+  exists: chiefDecisionExists,
+  sha256: chiefDecisionExists ? shaFile(chiefDecisionRel) : null,
+  summary: 'POSIX strictly enforces key file 0600 + uid and key parent dir 0700 + uid; win32 skips POSIX mode/uid equality only, while still enforcing regular file/32-byte/keyId/Ajv/HMAC/seven-tuple/proof rerun/copy-attack rejection/seed exemption. Honest Windows threat boundary: NTFS user profile ACL (not POSIX mode bits), not TPM/remote attestation.',
+};
+const verifyManifest = readJson(`${U2}/verify-memory-extraction-manifest.json`);
+const cleanArchive = readJson(`${U2}/clean-archive-verification.json`);
+let headAtSummaryGeneration = null;
+try {
+  headAtSummaryGeneration = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+} catch { headAtSummaryGeneration = null; }
+const evidenceCommitSemantics = {
+  note: 'Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before this final evidence commit; clean-archive-verification.json commitSha is the code/evidence commit archived and tested (verify manifest commit); this summary is committed afterwards, so final branch evidence commit HEAD is reported separately by session.send and cannot embed its own commit sha without self-reference.',
+  codeCommitTestedByCleanArchive: cleanArchive?.commitSha ?? null,
+  verifyManifestCommit: verifyManifest?.commit ?? null,
+  headAtSummaryGeneration,
+  finalEvidenceCommit: 'reported separately in Chief session.send (cannot embed own commit sha without self-reference)',
+  codeHashConsistency: verifyManifest?.dirty === false
+    && cleanArchive?.pass === true
+    && verifyManifest?.sourceBuild?.expectedFiles === 104
+    && verifyManifest?.sourceBuild?.expectedAllFiles === 416
+    && verifyManifest?.checks?.some((c) => c.name === 'u1-unified-lexicon-v4' && c.lexiconModuleCountK === 18 && c.sidecarRootNewTsCount === 0),
+};
+
 const protectedLedger = readAndValidateProtectedLedger(ROOT);
 const protectedFiles = PROTECTED_FILE_PINS.map((pin) => ({
   path: pin.path,
@@ -104,8 +134,10 @@ const summary = {
     frozenDocs,
     allFrozenDocsPass: frozenDocs.every((d) => d.pass),
   },
+  chiefDecisionWindowsPosix: chiefDecision,
+  evidenceCommitSemantics,
   reports,
-  pass: allPass && protectedLedger.ok && protectedFiles.every((f) => f.pass) && frozenDocs.every((d) => d.pass),
+  pass: allPass && protectedLedger.ok && protectedFiles.every((f) => f.pass) && frozenDocs.every((d) => d.pass) && chiefDecisionExists && evidenceCommitSemantics.codeHashConsistency,
   notFinalFreeze: true,
   note: 'U2 evidence only; K=18 is temporary and final layout/counts freeze is FREEZE-LAYOUT later. No PR/merge performed by U2 author.',
 };

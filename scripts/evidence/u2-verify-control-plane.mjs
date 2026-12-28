@@ -91,6 +91,45 @@ function makeNonSeed() {
   return { packs, registry };
 }
 
+function makeStandbyPack(packId, builtAtEpochMs = 1000) {
+  const pack = clone(seed.SEED_PACKS[0]);
+  pack.packId = packId;
+  pack.provenance = { ...pack.provenance, builtAtEpochMs };
+  pack.contentHash = lv.computePackContentHash(pack);
+  return pack;
+}
+
+function proofCandidatePacksFor(registry, packs, nowEpochMs) {
+  const canonicalPacks = registry.activeCanonical
+    .map((r) => packs.find((p) => p.tier === 'canonical' && p.packId === r.packId && p.packVersion === r.packVersion && p.contentHash === r.contentHash))
+    .filter(Boolean);
+  const selection = pv.selectActiveGrayForLoad(registry, packs, nowEpochMs);
+  const keptGrayPackIds = new Set(selection.activeGray.map((r) => r.packId));
+  const grayPacks = packs.filter((p) => p.tier === 'gray' && keptGrayPackIds.has(p.packId));
+  return [...canonicalPacks, ...grayPacks];
+}
+
+function makeCredentialForRegistry(registry, packs, nowEpochMs, keyPath, proofPacks = null) {
+  const activeRecords = registry.activeCanonical.map((r) => ({ packId: r.packId, packVersion: r.packVersion, contentHash: r.contentHash }));
+  const composition = lv.computeActiveCompositionHashFromRecords(
+    activeRecords, registry.parserSemanticsHash, registry.mergeSemanticsVersion,
+  );
+  const candidatePacks = proofPacks || proofCandidatePacksFor(registry, packs, nowEpochMs);
+  return ic.createMachineIntegrityCredential({
+    keyPath,
+    issuedAtEpochMs: 1700000000000,
+    tuple: {
+      packHash: composition,
+      parentHash: registry.fallbackCanonicalCompositionHash,
+      parserSemanticsHash: registry.parserSemanticsHash,
+      budgetPolicyHash: pv.computeBudgetPolicyHash(pv.DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: pv.computeRolloutPolicyHash(pv.DEFAULT_ROLLOUT_POLICY),
+      validatorCodeVersion: pv.VALIDATOR_CODE_VERSION,
+      proofResultHash: pv.computeDeterministicStructuralProofHash(candidatePacks),
+    },
+  });
+}
+
 // ================= G-U2-1 =================
 {
   const checks = [];
@@ -189,11 +228,56 @@ function makeNonSeed() {
   check('activeGray-tampered-contentHash-evicted', badHashSel.activeGray.length === 0 && badHashSel.evicted[0]?.reason === 'GRAY_CONTENT_HASH_MISMATCH', badHashSel.evicted.map((e) => e.reason));
   check('activeGray-tampered-builtAt-evicted', badBuiltSel.activeGray.length === 0 && badBuiltSel.evicted[0]?.reason === 'GRAY_BUILT_AT_MISMATCH', badBuiltSel.evicted.map((e) => e.reason));
 
-  const keptLoaded = loader.loadLexiconRegistry({ registry: grayReg, packs: [...seed.SEED_PACKS, grayTtl], nowEpochMs: expires - 1 });
-  const expiredLoaded = loader.loadLexiconRegistry({ registry: grayReg, packs: [...seed.SEED_PACKS, grayTtl], nowEpochMs: expires });
+  // P2-3: record.lang !== pack.lang must be evicted as GRAY_LANG_MISMATCH and GC'd.
+  const zhGray = makeGrayPack({ lang: 'zh', packId: 'zh-gray', builtAtEpochMs: 5000, surface: '你好' });
+  const langMismatchReg = loader.buildFullExampleRegistry([zhGray], { ttlMs: ttl });
+  langMismatchReg.activeGray[0].lang = 'fr';
+  langMismatchReg.grayObservationLanguages = ['fr', 'zh'];
+  const langMismatchSel = pv.selectActiveGrayForLoad(langMismatchReg, [zhGray], expires - 1);
+  check('activeGray-record-lang-mismatch-evicted-and-gc', langMismatchSel.activeGray.length === 0 && langMismatchSel.evicted[0]?.reason === 'GRAY_LANG_MISMATCH', langMismatchSel.evicted.map((e) => e.reason));
+
+  const grayKey = ic.generateLocalIntegrityKey({ dir: path.join(tempDir('mebular-u2-evidence-gray-key-'), 'keys') });
+  const grayPacks = [...seed.SEED_PACKS, grayTtl];
+  let grayNoCredentialError = null;
+  try { loader.loadLexiconRegistry({ registry: grayReg, packs: grayPacks, nowEpochMs: expires - 1 }); } catch (e) { grayNoCredentialError = String(e.message); }
+  check('p1-1-seed-plus-local-gray-without-credential-fails-closed', typeof grayNoCredentialError === 'string' && grayNoCredentialError.includes('MACHINE_INTEGRITY_CREDENTIAL_REQUIRED'), { error: grayNoCredentialError });
+
+  const tamperedGrayTtl = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'salut' });
+  const tamperedGrayReg = loader.buildFullExampleRegistry([tamperedGrayTtl], { ttlMs: ttl });
+  let tamperedGrayError = null;
+  try { loader.loadLexiconRegistry({ registry: tamperedGrayReg, packs: [...seed.SEED_PACKS, tamperedGrayTtl], nowEpochMs: expires - 1 }); } catch (e) { tamperedGrayError = String(e.message); }
+  check('p1-1-tampered-gray-rehash-without-credential-fails-closed', typeof tamperedGrayError === 'string' && tamperedGrayError.includes('MACHINE_INTEGRITY_CREDENTIAL_REQUIRED')
+    && tamperedGrayTtl.contentHash !== grayTtl.contentHash, { error: tamperedGrayError, tamperedHash: tamperedGrayTtl.contentHash, originalHash: grayTtl.contentHash });
+  const oldGrayCred = makeCredentialForRegistry(grayReg, grayPacks, expires - 1, grayKey.keyPath);
+  let oldCredTamperError = null;
+  try {
+    loader.loadLexiconRegistry({
+      registry: tamperedGrayReg, packs: [...seed.SEED_PACKS, tamperedGrayTtl], nowEpochMs: expires - 1,
+      integrityCredential: oldGrayCred, keyPath: grayKey.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+    });
+  } catch (e) { oldCredTamperError = String(e.message); }
+  check('p1-1-old-gray-credential-rejects-tampered-gray', typeof oldCredTamperError === 'string' && oldCredTamperError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID'), { error: oldCredTamperError });
+
+  const grayCred = makeCredentialForRegistry(grayReg, grayPacks, expires - 1, grayKey.keyPath);
+  const keptLoaded = loader.loadLexiconRegistry({
+    registry: grayReg, packs: grayPacks, nowEpochMs: expires - 1,
+    integrityCredential: grayCred, keyPath: grayKey.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+  });
+  const expiredCred = makeCredentialForRegistry(grayReg, grayPacks, expires, grayKey.keyPath);
+  const expiredLoaded = loader.loadLexiconRegistry({
+    registry: grayReg, packs: grayPacks, nowEpochMs: expires,
+    integrityCredential: expiredCred, keyPath: grayKey.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+  });
   check('loader-activeGray-kept-vs-expired-gc-release', keptLoaded.activeGray.length === 1 && keptLoaded.compiledGray.length === 1 && keptLoaded.accountant.usage('grayCompiled') > 0
+    && keptLoaded.integrityVerification?.valid === true
     && expiredLoaded.activeGray.length === 0 && expiredLoaded.evictedGray[0]?.reason === 'GRAY_TTL_EXPIRED_OR_INVALID' && expiredLoaded.gcReleasedBytes > 0 && expiredLoaded.accountant.usage('grayCompiled') === 0, {
     keptGrayBytes: keptLoaded.accountant.usage('grayCompiled'), expiredEvicted: expiredLoaded.evictedGray.map((e) => e.reason), expiredGcReleasedBytes: expiredLoaded.gcReleasedBytes,
+  });
+  check('mixed-canonical-gray-proof-hash-binds-gray-content', pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, grayTtl]) !== pv.computeDeterministicStructuralProofHash(seed.SEED_PACKS)
+    && pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, grayTtl]) !== pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, tamperedGrayTtl]), {
+    canonicalOnly: pv.computeDeterministicStructuralProofHash(seed.SEED_PACKS),
+    canonicalPlusGray: pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, grayTtl]),
+    canonicalPlusTamperedGray: pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, tamperedGrayTtl]),
   });
   loader.releaseLoadedLexiconAccounting(keptLoaded);
   loader.releaseLoadedLexiconAccounting(expiredLoaded);
@@ -500,6 +584,76 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   loader.releaseLoadedLexiconAccounting(lifecycleOut);
   check('rollback-to-seed-primitive', lifecycleOut.seedEquivalent === true && lifecycleOut.integrityVerification === null, { seedEquivalent: lifecycleOut.seedEquivalent, integrity: lifecycleOut.integrityVerification });
 
+  // P1-2: registration cap and actual/ledger retention consistency.
+  const dupStandby = makeStandbyPack('zz-standby-dup', 123);
+  const dup500 = Array.from({ length: 500 }, () => clone(dupStandby));
+  let dupError = null; let dupElapsedMs = 0;
+  { const t = performance.now(); try { loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, ...dup500], nowEpochMs: 1000 }); } catch (e) { dupError = String(e.message); } dupElapsedMs = performance.now() - t; }
+  check('budget-p1-2-500-duplicate-standby-rejected-fast', typeof dupError === 'string' && dupError.includes('DUPLICATE_CANONICAL_PACK_REGISTRATION') && dupElapsedMs < 2000, { error: dupError, elapsedMs: Number(dupElapsedMs.toFixed(2)) });
+  const extras31 = Array.from({ length: 31 }, (_, i) => makeStandbyPack(`zz-extra-${i}`, 100 + i));
+  let capFalseError = null; let capTrueError = null;
+  try { loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, ...extras31], nowEpochMs: 1000, includeStandby: false }); } catch (e) { capFalseError = String(e.message); }
+  try { loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, ...extras31], nowEpochMs: 1000 }); } catch (e) { capTrueError = String(e.message); }
+  check('budget-p1-2-31-extra-plus-3-active-rejected-regardless-includeStandby', typeof capFalseError === 'string' && capFalseError.includes('MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED')
+    && typeof capTrueError === 'string' && capTrueError.includes('MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED'), { includeStandbyFalseError: capFalseError, includeStandbyTrueError: capTrueError });
+  const badLangStandby = makeStandbyPack('zz-bad-lang-standby', 333);
+  badLangStandby.lang = 'fr';
+  badLangStandby.contentHash = lv.computePackContentHash(badLangStandby);
+  let badLangError = null;
+  try { loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, badLangStandby], nowEpochMs: 1000 }); } catch (e) { badLangError = String(e.message); }
+  check('budget-p1-2-standby-canonical-language-whitelist-fail-closed', typeof badLangError === 'string' && badLangError.includes('UNKNOWN_CANONICAL_PACK_LANGUAGE:fr'), { error: badLangError });
+
+  const grayBase = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000 });
+  const gray225 = Array.from({ length: 225 }, (_, i) => {
+    const pack = clone(grayBase); pack.packId = `gray-${i}`; pack.provenance = { ...pack.provenance, builtAtEpochMs: 5000 + i };
+    pack.contentHash = lv.computePackContentHash(pack); return pack;
+  });
+  let grayCapError = null;
+  try { loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, ...gray225], nowEpochMs: 1000 }); } catch (e) { grayCapError = String(e.message); }
+  check('budget-p1-2-gray-registration-cap-224', typeof grayCapError === 'string' && grayCapError.includes('MAX_GRAY_PACKS_REGISTERED_EXCEEDED'), { error: grayCapError });
+
+  const standby6 = Array.from({ length: 6 }, (_, i) => makeStandbyPack(`zz-standby-${i}`, 200 + i));
+  const smallAcct = new lb.ByteAccountant({ maxCanonicalStandbyCompiledBytes: 8192, lruEvictionBatchBytes: 4096 });
+  const standbyLoaded = loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, ...standby6], nowEpochMs: 1000, accountant: smallAcct });
+  const liveEntries = standbyLoaded.accountant.listEntries();
+  let actualRetained = 0; let ledgerRetained = 0; let retainedMatchesLedger = true;
+  for (const idx of standbyLoaded.standbyCompiled) {
+    const compiledId = `${idx.packId}@${idx.packVersion}@${idx.contentHash}`;
+    const comp = liveEntries.find((e) => e.layer === 'standbyCompiled' && e.id === compiledId);
+    const str = liveEntries.find((e) => e.layer === 'stringArena' && e.id === `${compiledId}#strings`);
+    if (!comp || comp.bytes !== idx.hashArena.byteLength) retainedMatchesLedger = false;
+    if (idx.stringArenaByteLength > 0 && (!str || str.bytes !== idx.stringArenaByteLength)) retainedMatchesLedger = false;
+    actualRetained += idx.hashArena.byteLength + idx.stringArena.usedBytes;
+    ledgerRetained += (comp?.bytes || 0) + (str?.bytes || 0);
+  }
+  const standbyEvictedCount = 6 - standbyLoaded.standbyCompiled.length;
+  check('budget-p1-2-lru-eviction-releases-objects-and-ledger-matches-actual', standbyLoaded.standbyCompiled.length > 0 && standbyLoaded.standbyCompiled.length < 6
+    && standbyEvictedCount > 0 && standbyLoaded.accountant.usage('standbyCompiled') <= 8192
+    && retainedMatchesLedger && actualRetained === ledgerRetained
+    && standbyLoaded.standbyCompiled.every((idx) => liveEntries.some((e) => e.layer === 'standbyCompiled' && e.id === `${idx.packId}@${idx.packVersion}@${idx.contentHash}`)), {
+    standbyCompiledCount: standbyLoaded.standbyCompiled.length, standbyEvictedCount, actualRetained, ledgerRetained,
+    accountantUsage: standbyLoaded.accountant.getUsage(),
+  });
+  loader.releaseLoadedLexiconAccounting(standbyLoaded);
+  check('budget-p1-2-release-accounting-zero', standbyLoaded.accountant.totalBytes === 0, standbyLoaded.accountant.getUsage());
+
+  // Lifecycle with 100 duplicate standby packs must fail closed to seed quickly with bounded actual memory.
+  const dupLifecycleRoot = tempDir('mebular-u2-dup-lifecycle-');
+  const dupLexDir = path.join(dupLifecycleRoot, 'lexicon');
+  fs.mkdirSync(path.join(dupLexDir, 'packs'), { recursive: true });
+  fs.writeFileSync(path.join(dupLexDir, 'registry.json'), JSON.stringify(seed.SEED_REGISTRY));
+  fs.writeFileSync(path.join(dupLexDir, 'packs', 'seed.json'), JSON.stringify(seed.SEED_PACKS));
+  fs.writeFileSync(path.join(dupLexDir, 'packs', 'dups.json'), JSON.stringify(Array.from({ length: 100 }, () => clone(dupStandby))));
+  const dupLifecycle = loader.createLexiconRuntimeLifecycle({ dataDir: dupLexDir, nowEpochMs: 1000 });
+  const dl0 = performance.now();
+  const dupFallback = dupLifecycle.load();
+  const dupLifecycleElapsedMs = performance.now() - dl0;
+  const dupStats = dupLifecycle.getStats();
+  check('budget-p1-2-lifecycle-100-duplicate-standby-fail-closed-bounded', dupLifecycleElapsedMs < 3000 && dupFallback.seedEquivalent === true
+    && dupFallback.standbyCompiled.length === 0 && String(dupStats.fallbackReason || '').includes('DUPLICATE_CANONICAL_PACK_REGISTRATION')
+    && dupStats.residentBytes < 1024 * 1024, { elapsedMs: Number(dupLifecycleElapsedMs.toFixed(2)), standbyCompiled: dupFallback.standbyCompiled.length, fallbackReason: dupStats.fallbackReason, residentBytes: dupStats.residentBytes });
+  dupLifecycle.dispose();
+
   const report = {
     schemaVersion: 'g-u2-4-byte-accountant-lru-gc-v1', pass: checks.every((c) => c.pass), totalChecks: checks.length,
     passedChecks: checks.filter((c) => c.pass).length, failedChecks: checks.filter((c) => !c.pass), checks,
@@ -516,18 +670,35 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
 {
   const checks = [];
   const check = (id, pass, detail = null) => checks.push({ id, pass: Boolean(pass), detail });
+  const isPosix = process.platform !== 'win32';
   const keyDir = path.join(tempDir('mebular-u2-evidence-key-'), 'keys');
   const generated = ic.generateLocalIntegrityKey({ dir: keyDir });
   const keyDirMode = fs.statSync(keyDir).mode & 0o777;
   const keyFileMode = fs.statSync(generated.keyPath).mode & 0o777;
-  check('integrity-key-0700-dir-0600-file-keyid-sha256-prefix-32', keyDirMode === 0o700 && keyFileMode === 0o600 && generated.keyBytes.length === 32 && generated.keyId === ic.computeIntegrityKeyId(generated.keyBytes) && /^[0-9a-f]{32}$/.test(generated.keyId), {
+  check('integrity-key-keyid-sha256-prefix-32-and-posix-mode', generated.keyBytes.length === 32 && fs.statSync(generated.keyPath).isFile()
+    && generated.keyId === ic.computeIntegrityKeyId(generated.keyBytes) && /^[0-9a-f]{32}$/.test(generated.keyId)
+    && (!isPosix || (keyDirMode === 0o700 && keyFileMode === 0o600)), {
+    platform: process.platform, posixModeUidEnforced: isPosix,
     keyDirMode: '0' + keyDirMode.toString(8), keyFileMode: '0' + keyFileMode.toString(8), keyId: generated.keyId, keyBytes: generated.keyBytes.length,
   });
-  fs.chmodSync(generated.keyPath, 0o644);
   let modeCode = null;
-  try { ic.loadLocalIntegrityKey(generated.keyPath); } catch (e) { modeCode = e.code; }
-  fs.chmodSync(generated.keyPath, 0o600);
-  check('integrity-key-mode-not-0600-rejected', modeCode === 'INTEGRITY_KEY_MODE_NOT_0600', { code: modeCode });
+  let dirModeCode = null;
+  if (isPosix) {
+    fs.chmodSync(generated.keyPath, 0o644);
+    try { ic.loadLocalIntegrityKey(generated.keyPath); } catch (e) { modeCode = e.code; }
+    fs.chmodSync(generated.keyPath, 0o600);
+    fs.chmodSync(keyDir, 0o755);
+    try { ic.loadLocalIntegrityKey(generated.keyPath); } catch (e) { dirModeCode = e.code; }
+    fs.chmodSync(keyDir, 0o700);
+  }
+  check('integrity-key-mode-not-0600-rejected-posix-only', !isPosix || modeCode === 'INTEGRITY_KEY_MODE_NOT_0600', { platform: process.platform, code: modeCode, posixModeUidEnforced: isPosix });
+  check('integrity-key-dir-mode-not-0700-rejected-posix-only', !isPosix || dirModeCode === 'INTEGRITY_KEY_DIR_MODE_NOT_0700', { platform: process.platform, code: dirModeCode, posixModeUidEnforced: isPosix });
+  const chiefDecisionPath = 'docs/design/0.4.0-unified-lexicon/u2/chief-decision-windows-posix-mode-20261228.md';
+  const chiefDecisionExists = fs.existsSync(path.join(ROOT, chiefDecisionPath));
+  check('windows-posix-chief-decision-recorded-and-enforced', chiefDecisionExists && fs.readFileSync(path.join(ROOT, chiefDecisionPath), 'utf8').includes('INTEGRITY_KEY_DIR_MODE_NOT_0700')
+    && fs.readFileSync(path.join(ROOT, 'packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts'), 'utf8').includes("process.platform !== 'win32'"), {
+    path: chiefDecisionPath, sha256: chiefDecisionExists ? shaFile(chiefDecisionPath) : null, platform: process.platform,
+  });
 
   const { packs, registry } = makeNonSeed();
   const records = packs.map((p) => ({ packId: p.packId, packVersion: p.packVersion, contentHash: p.contentHash }));
@@ -578,8 +749,51 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   const seedLoaded = loader.loadRollbackToSeed({ nowEpochMs: 1000 });
   check('seed-active-credential-exempt', seedLoaded.seedEquivalent === true && seedLoaded.integrityVerification === null, { seedEquivalent: seedLoaded.seedEquivalent });
   loader.releaseLoadedLexiconAccounting(seedLoaded);
+
+  // P1-1: non-seed canonical + local gray must bind both canonical and gray actual bytes into credential/proof.
+  const ttlGray = 1209600000;
+  const grayForNs = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'bonjour' });
+  const nsGrayRegistry = loader.buildFullExampleRegistry([grayForNs], { ttlMs: ttlGray });
+  nsGrayRegistry.registryVersion = registry.registryVersion;
+  nsGrayRegistry.activeCanonical = registry.activeCanonical;
+  const nsGrayPacks = [...packs, grayForNs];
+  const expiresGray = 5000 + ttlGray;
+  const canonicalOnlyCred = makeCredentialForRegistry(nsGrayRegistry, nsGrayPacks, expiresGray - 1, generated.keyPath, packs);
+  let canonicalOnlyGrayError = null;
+  try {
+    loader.loadLexiconRegistry({
+      registry: nsGrayRegistry, packs: nsGrayPacks, nowEpochMs: expiresGray - 1,
+      integrityCredential: canonicalOnlyCred, keyPath: generated.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+    });
+  } catch (e) { canonicalOnlyGrayError = String(e.message); }
+  check('p1-1-non-seed-canonical-plus-gray-requires-gray-proof-binding', typeof canonicalOnlyGrayError === 'string' && canonicalOnlyGrayError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID'), { error: canonicalOnlyGrayError });
+  const canonicalGrayCred = makeCredentialForRegistry(nsGrayRegistry, nsGrayPacks, expiresGray - 1, generated.keyPath);
+  const nsGrayLoaded = loader.loadLexiconRegistry({
+    registry: nsGrayRegistry, packs: nsGrayPacks, nowEpochMs: expiresGray - 1,
+    integrityCredential: canonicalGrayCred, keyPath: generated.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+  });
+  check('p1-1-non-seed-canonical-plus-gray-with-combined-credential-passes', nsGrayLoaded.seedEquivalent === false && nsGrayLoaded.activeGray.length === 1
+    && nsGrayLoaded.compiledGray.length === 1 && nsGrayLoaded.integrityVerification?.valid === true, {
+    seedEquivalent: nsGrayLoaded.seedEquivalent, activeGray: nsGrayLoaded.activeGray.length, compiledGray: nsGrayLoaded.compiledGray.length, integrityValid: nsGrayLoaded.integrityVerification?.valid,
+  });
+  loader.releaseLoadedLexiconAccounting(nsGrayLoaded);
+  const grayTamperedForNs = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'salut' });
+  const nsGrayTamperedRegistry = loader.buildFullExampleRegistry([grayTamperedForNs], { ttlMs: ttlGray });
+  nsGrayTamperedRegistry.registryVersion = registry.registryVersion;
+  nsGrayTamperedRegistry.activeCanonical = registry.activeCanonical;
+  let nsGrayTamperedError = null;
+  try {
+    loader.loadLexiconRegistry({
+      registry: nsGrayTamperedRegistry, packs: [...packs, grayTamperedForNs], nowEpochMs: expiresGray - 1,
+      integrityCredential: canonicalGrayCred, keyPath: generated.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+    });
+  } catch (e) { nsGrayTamperedError = String(e.message); }
+  check('p1-1-non-seed-old-gray-credential-rejects-tampered-gray', typeof nsGrayTamperedError === 'string' && nsGrayTamperedError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID'), { error: nsGrayTamperedError });
+
   writeJson('credential-verification.json', {
     schemaVersion: 'u2-credential-verification-v1', pass: checks.every((c) => c.pass),
+    platform: process.platform, posixModeUidEnforced: isPosix,
+    chiefDecisionWindowsPosix: { path: chiefDecisionPath, sha256: chiefDecisionExists ? shaFile(chiefDecisionPath) : null },
     keyDirMode: '0' + keyDirMode.toString(8), keyFileMode: '0' + keyFileMode.toString(8), keyId: generated.keyId,
     alg: credential.alg, boundTupleHash: credential.boundTupleHash, checks,
   });
@@ -590,10 +804,13 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   try { selfTestReport = JSON.parse(ciSelftest.stdout); } catch { selfTestReport = { parseError: ciSelftest.stderr }; }
   const ciSrc = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
   const ciJobPresent = ciSrc.includes('external-pack-release-policy:') && ciSrc.includes('verify-external-pack-release-policy-ci.mjs') && ciSrc.includes('PACK_POLICY_BASE_SHA');
-  check('o6-ci-job-real-dco-mit-selftest-20-cases', ciSelftest.status === 0 && selfTestReport.pass === true && selfTestReport.caseCount === 20 && selfTestReport.passedCases === 20, {
+  check('o6-ci-job-real-dco-mit-selftest-32-cases', ciSelftest.status === 0 && selfTestReport.pass === true && selfTestReport.caseCount >= 32 && selfTestReport.passedCases === selfTestReport.caseCount, {
     exitCode: ciSelftest.status, caseCount: selfTestReport.caseCount, passedCases: selfTestReport.passedCases,
   });
-  check('ci-workflow-external-pack-policy-job-present', ciJobPresent, { jobPresent: ciJobPresent, workflowSha256: shaFile('.github/workflows/ci.yml') });
+  check('ci-workflow-external-pack-policy-job-present-fail-closed', ciJobPresent && !ciSrc.includes('git fetch --no-tags origin "$PACK_POLICY_BASE_SHA" || true')
+    && ciSrc.includes('merge_group.base_sha') && ciSrc.includes('PACK_POLICY_BASE_SHA is required (fail-closed'), {
+    jobPresent: ciJobPresent, workflowSha256: shaFile('.github/workflows/ci.yml'),
+  });
   const good = 'feat: add pack\n\nSigned-off-by: Alice <alice@example.invalid>\n';
   const bad = 'feat: add pack\n';
   const dcoEvery = pv.computeDcoSignoffPresentInCommits([good, good]) && !pv.computeDcoSignoffPresentInCommits([good, bad]) && !pv.computeDcoSignoffPresentInCommits([]);
@@ -608,6 +825,15 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
     return pv.validateExternalPackReleasePolicy(p, { branch: 'external-pr', commitMessages: [good, bad] }).errors.includes('CI_DCO_SIGNED_OFF_BY_STRING_MISSING');
   });
   check('o6-dco-every-rule-missing-signoff-all-field-states-reject', dcoEvery && missingCombos.every(Boolean), { dcoEvery, missingCombos });
+  const branchDefaultChecks = {
+    omittedBad: !pv.validateExternalPackReleasePolicy(extPack, { commitMessages: [good, bad] }).ok,
+    omittedGood: pv.validateExternalPackReleasePolicy(extPack, { commitMessages: [good] }).ok,
+    githubPrBad: !pv.validateExternalPackReleasePolicy(extPack, { branch: 'github-pr', commitMessages: [good, bad] }).ok,
+    githubPrGood: pv.validateExternalPackReleasePolicy(extPack, { branch: 'github-pr', commitMessages: [good] }).ok,
+    unknownBad: !pv.validateExternalPackReleasePolicy(extPack, { branch: 'weird-branch', commitMessages: [good, bad] }).ok,
+    unknownGood: !pv.validateExternalPackReleasePolicy(extPack, { branch: 'weird-branch', commitMessages: [good] }).ok,
+  };
+  check('o6-branch-default-external-and-unknown-rejected', Object.values(branchDefaultChecks).every(Boolean), branchDefaultChecks);
   const localPack = makeGrayPack();
   const localStates = ['omitted', 'true', 'false'].map((state) => {
     const p = clone(localPack);

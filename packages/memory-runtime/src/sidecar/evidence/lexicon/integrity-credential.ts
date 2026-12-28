@@ -5,7 +5,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { canonicalJsonStrict } from './lexicon-view.js';
 import {
   MACHINE_INTEGRITY_ALG,
@@ -93,12 +93,38 @@ export function loadLocalIntegrityKey(keyPath: string): LocalIntegrityKeyMateria
   } catch (error) {
     throw new IntegrityCredentialError('INTEGRITY_KEY_MISSING', `cannot stat key file: ${String((error as Error)?.message ?? error)}`);
   }
-  const mode = stat.mode & 0o777;
-  if (mode !== INTEGRITY_KEY_FILE_MODE) {
-    throw new IntegrityCredentialError('INTEGRITY_KEY_MODE_NOT_0600', `key file mode must be 0600, got 0${mode.toString(8)}`);
+  if (!stat.isFile()) {
+    throw new IntegrityCredentialError('INTEGRITY_KEY_NOT_REGULAR_FILE', 'key path must be a regular file');
   }
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-    throw new IntegrityCredentialError('INTEGRITY_KEY_UID_MISMATCH', `key file uid ${stat.uid} !== current uid ${process.getuid()}`);
+  const keyDir = dirname(keyPath);
+  let dirStat;
+  try {
+    dirStat = statSync(keyDir);
+  } catch (error) {
+    throw new IntegrityCredentialError('INTEGRITY_KEY_DIR_MISSING', `cannot stat key directory: ${String((error as Error)?.message ?? error)}`);
+  }
+  if (!dirStat.isDirectory()) {
+    throw new IntegrityCredentialError('INTEGRITY_KEY_DIR_NOT_DIRECTORY', 'key parent path must be a directory');
+  }
+  // Chief ruling 2026-12-28: POSIX (non-win32) strictly enforces key file 0600 + uid and parent dir 0700 + uid.
+  // Windows NTFS has no POSIX mode/uid semantics: win32 skips POSIX mode/uid equality checks but still strictly
+  // enforces file existence/regular-file/32-byte key/keyId/HMAC/Ajv/tuple/proof-rerun; threat boundary is the
+  // local Windows user profile ACL rather than POSIX mode bits.
+  if (process.platform !== 'win32') {
+    const mode = stat.mode & 0o777;
+    if (mode !== INTEGRITY_KEY_FILE_MODE) {
+      throw new IntegrityCredentialError('INTEGRITY_KEY_MODE_NOT_0600', `key file mode must be 0600, got 0${mode.toString(8)}`);
+    }
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+      throw new IntegrityCredentialError('INTEGRITY_KEY_UID_MISMATCH', `key file uid ${stat.uid} !== current uid ${process.getuid()}`);
+    }
+    const dirMode = dirStat.mode & 0o777;
+    if (dirMode !== INTEGRITY_KEY_DIR_MODE) {
+      throw new IntegrityCredentialError('INTEGRITY_KEY_DIR_MODE_NOT_0700', `key directory mode must be 0700, got 0${dirMode.toString(8)}`);
+    }
+    if (typeof process.getuid === 'function' && dirStat.uid !== process.getuid()) {
+      throw new IntegrityCredentialError('INTEGRITY_KEY_DIR_UID_MISMATCH', `key directory uid ${dirStat.uid} !== current uid ${process.getuid()}`);
+    }
   }
   const keyBytes = readFileSync(keyPath);
   if (keyBytes.byteLength !== INTEGRITY_KEY_BYTES) {

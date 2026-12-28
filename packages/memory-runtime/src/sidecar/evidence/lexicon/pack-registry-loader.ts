@@ -178,29 +178,41 @@ function resolveCanonicalPackForRecord(
   return { pack: candidates[0]!, reason: `REGISTRY_PACK_VERSION_MISMATCH:${record.packId}:${record.packVersion}!=${candidates[0]!.packVersion}` };
 }
 
+function compiledAccountingId(index: CompiledPackIndex): string {
+  return `${index.packId}@${index.packVersion}@${index.contentHash}`;
+}
+
+function stringsAccountingId(index: CompiledPackIndex): string {
+  return `${compiledAccountingId(index)}#strings`;
+}
+
 function allocateCompiledIndex(
   accountant: ByteAccountant,
   layer: 'activeCompiled' | 'standbyCompiled' | 'grayCompiled',
   index: CompiledPackIndex,
   accountingEntries: Array<{ layer: 'activeCompiled' | 'standbyCompiled' | 'grayCompiled' | 'stringArena'; id: string }>,
-): void {
-  const compiledId = `${index.packId}@${index.packVersion}`;
+): { compiledId: string; stringsId: string } {
+  const compiledId = compiledAccountingId(index);
+  const stringsId = stringsAccountingId(index);
   if (index.compiledByteLength > 0) {
-    if (!accountant.listEntries(layer).some((e) => e.id === compiledId)) {
-      accountant.allocate(layer, compiledId, index.compiledByteLength);
-      accountingEntries.push({ layer, id: compiledId });
+    if (accountant.listEntries(layer).some((e) => e.id === compiledId)) {
+      throw new Error(`DUPLICATE_ACCOUNTING_ID:${layer}:${compiledId}`);
     }
+    accountant.allocate(layer, compiledId, index.compiledByteLength);
+    accountingEntries.push({ layer, id: compiledId });
   }
-  const stringsId = `${index.packId}@${index.packVersion}#strings`;
   if (index.stringArenaByteLength > 0) {
-    if (!accountant.listEntries('stringArena').some((e) => e.id === stringsId)) {
-      accountant.allocate('stringArena', stringsId, index.stringArenaByteLength);
-      accountingEntries.push({ layer: 'stringArena', id: stringsId });
+    if (accountant.listEntries('stringArena').some((e) => e.id === stringsId)) {
+      throw new Error(`DUPLICATE_ACCOUNTING_ID:stringArena:${stringsId}`);
     }
+    accountant.allocate('stringArena', stringsId, index.stringArenaByteLength);
+    accountingEntries.push({ layer: 'stringArena', id: stringsId });
   }
+  return { compiledId, stringsId };
 }
 
 export function releaseLoadedLexiconAccounting(loaded: LoadedLexiconRegistry): number {
+  loaded.accountant.setEvictionListener(null);
   let freed = 0;
   for (const entry of loaded.accountingEntries) {
     freed += loaded.accountant.free(entry.layer, entry.id);
@@ -239,6 +251,33 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
   const packs = options.packs as readonly LexiconPack[];
   if (registry.activeCanonical.length > MAX_CANONICAL_PACKS_REGISTERED) throw new Error('MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED');
   if (registry.activeGray.length > MAX_GRAY_PACKS_REGISTERED) throw new Error('MAX_GRAY_PACKS_REGISTERED_EXCEEDED');
+
+  // P1-2: registration cap applies to the FULL packs input (active + standby), independent of includeStandby.
+  // Duplicate pack identities are rejected fail-closed before any compilation/retention.
+  const canonicalPackIdentities = new Set<string>();
+  const grayPackIdentities = new Set<string>();
+  for (const pack of packs) {
+    if (!pack || typeof pack !== 'object') continue;
+    if (pack.tier !== 'canonical' && pack.tier !== 'gray') continue;
+    const identity = `${String(pack.packId)}@${String(pack.packVersion)}@${String(pack.contentHash)}`;
+    if (pack.tier === 'canonical') {
+      if (canonicalPackIdentities.has(identity)) {
+        throw new Error(`DUPLICATE_CANONICAL_PACK_REGISTRATION:${identity}`);
+      }
+      canonicalPackIdentities.add(identity);
+    } else {
+      if (grayPackIdentities.has(identity)) {
+        throw new Error(`DUPLICATE_GRAY_PACK_REGISTRATION:${identity}`);
+      }
+      grayPackIdentities.add(identity);
+    }
+  }
+  if (canonicalPackIdentities.size > MAX_CANONICAL_PACKS_REGISTERED) {
+    throw new Error(`MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED:${canonicalPackIdentities.size}>${MAX_CANONICAL_PACKS_REGISTERED}`);
+  }
+  if (grayPackIdentities.size > MAX_GRAY_PACKS_REGISTERED) {
+    throw new Error(`MAX_GRAY_PACKS_REGISTERED_EXCEEDED:${grayPackIdentities.size}>${MAX_GRAY_PACKS_REGISTERED}`);
+  }
 
   // Resolve + validate active canonical packs and hash chain.
   const activeCanonicalPacks: LexiconPack[] = [];
@@ -289,6 +328,9 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
   for (const pack of packs) {
     if (!pack || pack.tier !== 'canonical') continue;
     if (activePackIds.has(`${pack.packId}@${pack.packVersion}@${pack.contentHash}`)) continue;
+    if (typeof pack.lang !== 'string' || !registry.canonicalEnabledLanguages.includes(pack.lang)) {
+      throw new Error(`UNKNOWN_CANONICAL_PACK_LANGUAGE:${String(pack.lang)}`);
+    }
     const single = validatePack(pack, { ajv: useAjv, budgetPolicy });
     if (!single.ok) throw new Error(`STANDBY_PACK_VALIDATION_FAILED:${pack.packId}:${single.errors.join(';')}`);
     standbyPacks.push(pack);
@@ -319,12 +361,15 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
     if (!grayValidation.ok) throw new Error(`GRAY_PACK_SET_VALIDATION_FAILED:${grayValidation.errors.join(';')}`);
   }
 
-  // P1-4: non-seed active requires machine integrity credential + deterministic proof rerun.
+  // P1-4: any non-builtin local activation (non-seed canonical OR any activeGray record/pack) requires
+  // machine integrity credential + mandatory deterministic structural proof rerun over canonical+gray actual bytes.
   let integrityVerification: VerifyMachineIntegrityCredentialResult | null = null;
-  if (!seedEquivalent) {
+  const hasActiveGrayActivation = registry.activeGray.length > 0 || grayPacksKept.length > 0;
+  if (!seedEquivalent || hasActiveGrayActivation) {
     if (options.integrityCredential === undefined) {
       throw new Error('MACHINE_INTEGRITY_CREDENTIAL_REQUIRED');
     }
+    const proofCandidatePacks = [...activeCanonicalPacks, ...grayPacksKept];
     const verifyOptions: VerifyMachineIntegrityCredentialOptions = {
       credential: options.integrityCredential,
       keyBytes: options.keyBytes,
@@ -336,7 +381,7 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
       rolloutPolicyHash,
       validatorCodeVersion: options.validatorCodeVersion ?? VALIDATOR_CODE_VERSION,
       proofResultHash: options.proofResultHash,
-      candidatePacks: activeCanonicalPacks,
+      candidatePacks: proofCandidatePacks,
       context: options.context,
       recomputeProofHash: options.recomputeProofHash,
       ajvCredentialValidate: options.ajvCredentialValidate,
@@ -349,8 +394,35 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
 
   const accountant = options.accountant ?? new ByteAccountant();
   const accountingEntries: Array<{ layer: 'activeCompiled' | 'standbyCompiled' | 'grayCompiled' | 'stringArena'; id: string }> = [];
+  interface LiveIndexInfo {
+    readonly layer: 'standbyCompiled' | 'grayCompiled';
+    readonly compiledId: string;
+    readonly stringsId: string;
+    readonly index: CompiledPackIndex;
+    readonly array: CompiledPackIndex[];
+  }
+  const liveIndexInfo = new Map<string, LiveIndexInfo>();
+  const evictLiveIndex = (compiledId: string): void => {
+    const info = liveIndexInfo.get(compiledId);
+    if (!info) return;
+    liveIndexInfo.delete(compiledId);
+    const pos = info.array.indexOf(info.index);
+    if (pos >= 0) info.array.splice(pos, 1);
+    for (let i = accountingEntries.length - 1; i >= 0; i -= 1) {
+      const entry = accountingEntries[i]!;
+      if ((entry.layer === info.layer && entry.id === info.compiledId) || (entry.layer === 'stringArena' && entry.id === info.stringsId)) {
+        accountingEntries.splice(i, 1);
+      }
+    }
+    if (info.stringsId) accountant.free('stringArena', info.stringsId);
+  };
   try {
   // Compile actual pack indexes via HashArena + StringArena and register in ByteAccountant.
+  // Every retained index has a unique ledger id; LRU eviction callbacks remove strong references + string ledger together.
+  accountant.setEvictionListener((record) => {
+    if (record.layer !== 'standbyCompiled' && record.layer !== 'grayCompiled') return;
+    evictLiveIndex(record.id);
+  });
   const compiledCanonical: CompiledPackIndex[] = [];
   for (const pack of activeCanonicalPacks) {
     const index = compilePackIndex(pack);
@@ -361,15 +433,21 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
   if (options.includeStandby !== false) {
     for (const pack of standbyPacks) {
       const index = compilePackIndex(pack);
-      allocateCompiledIndex(accountant, 'standbyCompiled', index, accountingEntries);
+      const ids = allocateCompiledIndex(accountant, 'standbyCompiled', index, accountingEntries);
       standbyCompiled.push(index);
+      liveIndexInfo.set(ids.compiledId, {
+        layer: 'standbyCompiled', compiledId: ids.compiledId, stringsId: ids.stringsId, index, array: standbyCompiled,
+      });
     }
   }
   const compiledGray: CompiledPackIndex[] = [];
   for (const pack of grayPacksKept) {
     const index = compilePackIndex(pack);
-    allocateCompiledIndex(accountant, 'grayCompiled', index, accountingEntries);
+    const ids = allocateCompiledIndex(accountant, 'grayCompiled', index, accountingEntries);
     compiledGray.push(index);
+    liveIndexInfo.set(ids.compiledId, {
+      layer: 'grayCompiled', compiledId: ids.compiledId, stringsId: ids.stringsId, index, array: compiledGray,
+    });
   }
 
   // Evicted gray indexes are compiled, accounted, marked for GC and released via bounded GC cycle.
@@ -384,6 +462,9 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
         allocateCompiledIndex(accountant, 'grayCompiled', index, gcEntries);
       } catch {
         // If gray budget cannot fit evicted entry, nothing resident to release.
+        for (const e of gcEntries) {
+          try { accountant.free(e.layer, e.id); } catch { /* ignore cleanup */ }
+        }
       }
       for (const e of gcEntries) {
         if (e.layer === 'grayCompiled') accountant.markForGc('grayCompiled', e.id);
@@ -433,6 +514,7 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
   }
   return loaded;
   } catch (error) {
+    accountant.setEvictionListener(null);
     for (const entry of accountingEntries) {
       try { accountant.free(entry.layer, entry.id); } catch { /* ignore cleanup errors */ }
     }

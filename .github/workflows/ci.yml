@@ -561,12 +561,16 @@ jobs:
       - name: DCO/MIT policy synthetic self-test (negative matrix)
         run: node scripts/evidence/verify-external-pack-release-policy-ci.mjs --self-test
 
-      - name: PR commit list + changed external pack policy gate
+      - name: PR/merge_group commit list + changed external pack policy gate
         env:
-          PACK_POLICY_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PACK_POLICY_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           PACK_POLICY_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ -n "$PACK_POLICY_BASE_SHA" ]; then
-            git fetch --no-tags origin "$PACK_POLICY_BASE_SHA" || true
-            node scripts/evidence/verify-external-pack-release-policy-ci.mjs --base "$PACK_POLICY_BASE_SHA" --head "$PACK_POLICY_HEAD_SHA"
+          if [ -z "$PACK_POLICY_BASE_SHA" ]; then
+            echo "PACK_POLICY_BASE_SHA is required (fail-closed; base empty must not skip checks)" >&2
+            exit 1
           fi
+          if ! git cat-file -e "${PACK_POLICY_BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$PACK_POLICY_BASE_SHA"
+          fi
+          node scripts/evidence/verify-external-pack-release-policy-ci.mjs --base "$PACK_POLICY_BASE_SHA" --head "$PACK_POLICY_HEAD_SHA"

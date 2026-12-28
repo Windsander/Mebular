@@ -1057,8 +1057,13 @@ export function validateExternalPackReleasePolicy(
   const errors: string[] = [];
   const packs: unknown[] = Array.isArray(packOrPacks) ? packOrPacks : [packOrPacks];
   const branchRaw = typeof options.branch === 'string' ? options.branch : '';
-  const isExternal = options.isExternal === true
-    || branchRaw === 'external-pr' || branchRaw === 'community-external' || branchRaw === 'external';
+  const LOCAL_DCO_EXEMPT_BRANCHES = new Set(['local-learning', 'local-import', 'local']);
+  const KNOWN_EXTERNAL_BRANCHES = new Set(['external-pr', 'community-external', 'external', 'github-pr']);
+  const isLocalExplicit = LOCAL_DCO_EXEMPT_BRANCHES.has(branchRaw) && options.isExternal !== true;
+  const isExternal = !isLocalExplicit;
+  if (branchRaw.length > 0 && !isLocalExplicit && !KNOWN_EXTERNAL_BRANCHES.has(branchRaw)) {
+    errors.push(`UNKNOWN_EXTERNAL_PACK_BRANCH_KIND:${branchRaw}`);
+  }
   const ciDcoPresent = typeof options.ciDcoPresent === 'boolean'
     ? options.ciDcoPresent
     : computeDcoSignoffPresentInCommits(options.commitMessages);
@@ -1192,6 +1197,10 @@ export function selectActiveGrayForLoad(
     }
     const pack = resolvePack(packId);
     if (!pack) { evict('GRAY_CONTENT_HASH_MISMATCH'); continue; }
+    if (typeof record.lang !== 'string' || record.lang !== pack.lang) {
+      evict('GRAY_LANG_MISMATCH');
+      continue;
+    }
     let recomputed = '';
     try { recomputed = computePackContentHash(pack); } catch { recomputed = ''; }
     if (pack.contentHash !== record.contentHash || recomputed !== record.contentHash
@@ -1223,18 +1232,27 @@ export interface StructuralProofResult {
   readonly activeCompositionHash: string | null;
   readonly packRecords: readonly LexiconPackRecord[];
   readonly entriesDigest: string;
+  readonly grayPackRecords?: readonly LexiconPackRecord[];
+  readonly grayEntriesDigest?: string | null;
   readonly proofResultHash: string;
 }
 
 export function computeDeterministicStructuralProof(candidatePacks: unknown, context: unknown = null): StructuralProofResult {
   const packs: LexiconPack[] = Array.isArray(candidatePacks) ? candidatePacks as LexiconPack[] : [];
-  const admission = validatePackSet(packs, { ajv: false });
-  const candidateAdmissionPass = admission.ok;
+  const canonicalPacks = packs.filter((p) => p && p.tier === 'canonical');
+  const grayPacks = packs.filter((p) => p && p.tier === 'gray');
+  const otherPacks = packs.filter((p) => !p || (p.tier !== 'canonical' && p.tier !== 'gray'));
+  // Mixed canonical+gray activation is validated as two homogeneous sets (canonical/gray), then bound into one proof core.
+  const canonicalAdmission = canonicalPacks.length > 0 ? validatePackSet(canonicalPacks, { ajv: false }) : { ok: canonicalPacks.length === 0, errors: [] };
+  const grayAdmission = grayPacks.length > 0 ? validatePackSet(grayPacks, { ajv: false }) : { ok: grayPacks.length === 0, errors: [] };
+  const candidateAdmissionPass = packs.length > 0 && otherPacks.length === 0
+    && canonicalAdmission.ok && grayAdmission.ok;
   let activeCompositionHash: string | null = null;
   let packRecords: LexiconPackRecord[] = [];
   let entriesDigest = '';
+  let grayPackRecords: LexiconPackRecord[] = [];
+  let grayEntriesDigest: string | null = null;
   try {
-    const canonicalPacks = packs.filter((p) => p && p.tier === 'canonical');
     if (canonicalPacks.length > 0) {
       packRecords = activePackRecordsOf(canonicalPacks);
       const parserSemanticsHash = canonicalPacks[0]!.compatibility?.parserSemanticsHash ?? '';
@@ -1250,11 +1268,40 @@ export function computeDeterministicStructuralProof(candidatePacks: unknown, con
         .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       entriesDigest = sha256HexUtf8(canonicalJsonStrict(entries));
     }
+    if (grayPacks.length > 0) {
+      grayPackRecords = grayPacks
+        .map((p) => ({ packId: p.packId, packVersion: p.packVersion, contentHash: p.contentHash }))
+        .sort((a, b) => comparePackTuple(a, b));
+      const grayEntries = grayPacks
+        .slice()
+        .sort((a, b) => comparePackTuple(
+          { packId: a.packId, packVersion: a.packVersion, contentHash: a.contentHash },
+          { packId: b.packId, packVersion: b.packVersion, contentHash: b.contentHash },
+        ))
+        .flatMap((p) => (Array.isArray(p.entries) ? p.entries : []).map((e) => ({
+          packId: p.packId,
+          id: e.id,
+          kind: e.kind,
+          order: e.order,
+          lang: e.lang,
+          category: e.category,
+          surfaces: Array.isArray(e.surfaces) ? [...e.surfaces] : [],
+          provenance: e.provenance ?? null,
+        })))
+        .sort((a, b) => {
+          const pk = a.packId < b.packId ? -1 : a.packId > b.packId ? 1 : 0;
+          if (pk !== 0) return pk;
+          if (a.order !== b.order) return a.order - b.order;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        });
+      grayEntriesDigest = sha256HexUtf8(canonicalJsonStrict(grayEntries));
+    }
   } catch {
     activeCompositionHash = null;
     entriesDigest = '';
+    grayEntriesDigest = null;
   }
-  const proofCore = {
+  const proofCore: Record<string, unknown> = {
     proofVersion: 'evidence-structural-proof-result-v1',
     candidateAdmissionPass,
     activeCompositionHash,
@@ -1262,6 +1309,11 @@ export function computeDeterministicStructuralProof(candidatePacks: unknown, con
     entriesDigest,
     contextDigest: context === null || context === undefined ? null : sha256HexUtf8(canonicalJsonStrict(context)),
   };
+  // Preserve canonical-only proofResultHash bytes exactly; only add gray binding fields when gray packs are activated.
+  if (grayPacks.length > 0) {
+    proofCore.grayPackRecords = grayPackRecords.map((r) => ({ packId: r.packId, packVersion: r.packVersion, contentHash: r.contentHash }));
+    proofCore.grayEntriesDigest = grayEntriesDigest;
+  }
   const proofResultHash = sha256HexUtf8(`evidence-structural-proof-result-v1\n${canonicalJsonStrict(proofCore)}`);
   return {
     proofVersion: 'evidence-structural-proof-result-v1',
@@ -1269,6 +1321,8 @@ export function computeDeterministicStructuralProof(candidatePacks: unknown, con
     activeCompositionHash,
     packRecords,
     entriesDigest,
+    grayPackRecords,
+    grayEntriesDigest,
     proofResultHash,
   };
 }

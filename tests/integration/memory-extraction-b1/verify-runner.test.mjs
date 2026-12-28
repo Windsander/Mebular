@@ -167,7 +167,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.checks.some((check) => check.name === 'u1-unified-lexicon-v4'
       && check.lexiconModuleCountK === 18
       && check.sidecarRootNewTsCount === 0
-      && check.ciWorkflowSha256 === '66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f'
+      && check.ciWorkflowSha256 === '16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7'
       && check.seedO1Anchor === true
       && check.nonSeedO1Composition === true
       && check.packTamperRejected === true
@@ -321,7 +321,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('U1_CI_WORKFLOW_SHA256_MISMATCH');
-    expect(result.stderr).toContain('expected=66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f');
+    expect(result.stderr).toContain('expected=16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7');
     expect(result.stderr).toContain(`actual=${tamperedSha}`);
     expect(existsSync(manifestPath)).toBe(false);
   });

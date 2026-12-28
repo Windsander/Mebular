@@ -163,6 +163,54 @@ function makeNonSeedPacks(): { packs: Record<string, any>[]; registry: Record<st
   return { packs, registry };
 }
 
+function makeStandbyPack(packId: string, builtAtEpochMs = 1000): Record<string, any> {
+  const pack = clone(SEED_PACKS[0]) as Record<string, any>;
+  pack.packId = packId;
+  pack.packVersion = '1.0.0';
+  pack.provenance = { ...pack.provenance, builtAtEpochMs };
+  pack.contentHash = computePackContentHash(pack as never);
+  return pack;
+}
+
+function proofCandidatePacksFor(registry: Record<string, any>, packs: readonly Record<string, any>[], nowEpochMs: number): Record<string, any>[] {
+  const canonicalPacks = (registry.activeCanonical as Array<Record<string, any>>).map((r) =>
+    packs.find((p) => p.tier === 'canonical' && p.packId === r.packId && p.packVersion === r.packVersion && p.contentHash === r.contentHash),
+  ).filter((p): p is Record<string, any> => Boolean(p));
+  const selection = selectActiveGrayForLoad(registry as never, packs as never, nowEpochMs);
+  const keptGrayPackIds = new Set(selection.activeGray.map((r) => r.packId));
+  const grayPacks = packs.filter((p) => p.tier === 'gray' && keptGrayPackIds.has(p.packId));
+  return [...canonicalPacks, ...grayPacks];
+}
+
+function makeCredentialForRegistry(
+  registry: Record<string, any>,
+  packs: readonly Record<string, any>[],
+  nowEpochMs: number,
+  keyPath: string,
+  options: { proofPacks?: readonly Record<string, any>[] } = {},
+): ReturnType<typeof createMachineIntegrityCredential> {
+  const activeRecords = (registry.activeCanonical as Array<Record<string, any>>).map((r) => ({
+    packId: r.packId, packVersion: r.packVersion, contentHash: r.contentHash,
+  }));
+  const composition = computeActiveCompositionHashFromRecords(
+    activeRecords, registry.parserSemanticsHash, registry.mergeSemanticsVersion,
+  );
+  const candidatePacks = options.proofPacks ?? proofCandidatePacksFor(registry, packs, nowEpochMs);
+  return createMachineIntegrityCredential({
+    keyPath,
+    issuedAtEpochMs: 1000,
+    tuple: {
+      packHash: composition,
+      parentHash: registry.fallbackCanonicalCompositionHash,
+      parserSemanticsHash: registry.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      validatorCodeVersion: VALIDATOR_CODE_VERSION,
+      proofResultHash: computeDeterministicStructuralProofHash(candidatePacks),
+    },
+  });
+}
+
 function communityPack(): Record<string, any> {
   const pack = clone(SEED_PACKS[0]) as Record<string, any>;
   pack.packId = 'zz-community-ext';
@@ -325,16 +373,29 @@ describe('G-U2-1 pack/registry validation, canonical composition ordering and ac
     badBuiltAtReg.activeGray[0].expiresAtEpochMs = 5001 + ttl;
     expect(selectActiveGrayForLoad(badBuiltAtReg, [gray as never], expires - 1).evicted[0]!.reason).toBe('GRAY_BUILT_AT_MISMATCH');
 
-    // Loader: kept activeGray consumes grayCompiled; expired entry enters GC and releases bytes.
+    // Loader: kept activeGray requires credential + canonical+gray proof; expired entry enters GC and releases bytes.
+    const ttlKeyDir = join(tempDir('mebular-u2-gray-key-'), 'keys');
+    const ttlKey = generateLocalIntegrityKey({ dir: ttlKeyDir });
+    const grayPacksAll = [...SEED_PACKS, gray as never];
+    expect(() => loadLexiconRegistry({ registry, packs: grayPacksAll, nowEpochMs: expires - 1 }))
+      .toThrow(/MACHINE_INTEGRITY_CREDENTIAL_REQUIRED/);
+    const keptCredential = makeCredentialForRegistry(registry as Record<string, any>, grayPacksAll as Record<string, any>[], expires - 1, ttlKey.keyPath);
     const keptLoaded = loadLexiconRegistry({
-      registry, packs: [...SEED_PACKS, gray as never], nowEpochMs: expires - 1,
+      registry, packs: grayPacksAll, nowEpochMs: expires - 1,
+      integrityCredential: keptCredential, keyPath: ttlKey.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
     });
     expect(keptLoaded.activeGray).toHaveLength(1);
     expect(keptLoaded.compiledGray).toHaveLength(1);
+    expect(keptLoaded.integrityVerification?.valid).toBe(true);
     expect(keptLoaded.accountant.usage('grayCompiled')).toBeGreaterThan(0);
     releaseLoadedLexiconAccounting(keptLoaded);
+    // Any activeGray record (even when expired) requires credential; expired kept set is empty so proof binds canonical only.
+    const expiredCredential = makeCredentialForRegistry(registry as Record<string, any>, grayPacksAll as Record<string, any>[], expires, ttlKey.keyPath);
     const expiredLoaded = loadLexiconRegistry({
-      registry, packs: [...SEED_PACKS, gray as never], nowEpochMs: expires,
+      registry, packs: grayPacksAll, nowEpochMs: expires,
+      integrityCredential: expiredCredential, keyPath: ttlKey.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
     });
     expect(expiredLoaded.activeGray).toHaveLength(0);
     expect(expiredLoaded.compiledGray).toHaveLength(0);
@@ -342,6 +403,25 @@ describe('G-U2-1 pack/registry validation, canonical composition ordering and ac
     expect(expiredLoaded.gcReleasedBytes).toBeGreaterThan(0);
     expect(expiredLoaded.accountant.usage('grayCompiled')).toBe(0);
     releaseLoadedLexiconAccounting(expiredLoaded);
+    // P2-3: activeGray record.lang must match pack.lang; mismatch is evicted as GRAY_LANG_MISMATCH and GC'd.
+    const zhGray = makeGrayPack({ lang: 'zh', packId: 'zh-gray', builtAtEpochMs: 5000, surface: '你好' });
+    const langMismatchReg = buildFullExampleRegistry([zhGray as never], { ttlMs: ttl }) as Record<string, any>;
+    langMismatchReg.activeGray[0].lang = 'fr';
+    langMismatchReg.grayObservationLanguages = ['fr', 'zh'];
+    expect(validateRegistry(langMismatchReg).ok).toBe(true);
+    const langMismatchSel = selectActiveGrayForLoad(langMismatchReg, [zhGray as never], expires - 1);
+    expect(langMismatchSel.activeGray).toHaveLength(0);
+    expect(langMismatchSel.evicted[0]!.reason).toBe('GRAY_LANG_MISMATCH');
+    const langMismatchCred = makeCredentialForRegistry(langMismatchReg, [...SEED_PACKS, zhGray as never] as Record<string, any>[], expires - 1, ttlKey.keyPath);
+    const langMismatchLoaded = loadLexiconRegistry({
+      registry: langMismatchReg, packs: [...SEED_PACKS, zhGray as never], nowEpochMs: expires - 1,
+      integrityCredential: langMismatchCred, keyPath: ttlKey.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    });
+    expect(langMismatchLoaded.activeGray).toHaveLength(0);
+    expect(langMismatchLoaded.compiledGray).toHaveLength(0);
+    expect(langMismatchLoaded.evictedGray[0]!.reason).toBe('GRAY_LANG_MISMATCH');
+    releaseLoadedLexiconAccounting(langMismatchLoaded);
     // Unknown language active canonical registry fails closed.
     const unknownLangReg = clone(SEED_REGISTRY) as Record<string, any>;
     unknownLangReg.activeCanonical[0].lang = 'fr';
@@ -528,6 +608,98 @@ describe('G-U2-4 ByteAccountant 32 MiB budgets, LRU batch eviction, bounded GC a
   });
 });
 
+describe('G-U2-4 P1-2 pack registration cap and actual/ledger retention consistency', () => {
+  it('rejects duplicate/over-cap standby canonical registrations and releases actual evicted index objects with ledger parity', () => {
+    const dup = makeStandbyPack('zz-standby-dup', 123);
+    expect(() => loadLexiconRegistry({
+      registry: SEED_REGISTRY, packs: [...SEED_PACKS, dup as never, clone(dup) as never], nowEpochMs: 1000,
+    })).toThrow(/DUPLICATE_CANONICAL_PACK_REGISTRATION/);
+    const dup500 = Array.from({ length: 500 }, () => clone(dup));
+    const startDup = Date.now();
+    expect(() => loadLexiconRegistry({
+      registry: SEED_REGISTRY, packs: [...SEED_PACKS, ...dup500 as never[]], nowEpochMs: 1000,
+    })).toThrow(/DUPLICATE_CANONICAL_PACK_REGISTRATION/);
+    expect(Date.now() - startDup).toBeLessThan(2000);
+
+    const extras31 = Array.from({ length: 31 }, (_, i) => makeStandbyPack(`zz-extra-${i}`, 100 + i));
+    expect(() => loadLexiconRegistry({
+      registry: SEED_REGISTRY, packs: [...SEED_PACKS, ...extras31 as never[]], nowEpochMs: 1000, includeStandby: false,
+    })).toThrow(/MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED/);
+    expect(() => loadLexiconRegistry({
+      registry: SEED_REGISTRY, packs: [...SEED_PACKS, ...extras31 as never[]], nowEpochMs: 1000,
+    })).toThrow(/MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED/);
+
+    const badLangStandby = makeStandbyPack('zz-bad-lang-standby', 333);
+    badLangStandby.lang = 'fr';
+    badLangStandby.contentHash = computePackContentHash(badLangStandby as never);
+    expect(() => loadLexiconRegistry({
+      registry: SEED_REGISTRY, packs: [...SEED_PACKS, badLangStandby as never], nowEpochMs: 1000,
+    })).toThrow(/UNKNOWN_CANONICAL_PACK_LANGUAGE:fr/);
+
+    const grayBase = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000 });
+    const grayExtras = Array.from({ length: 225 }, (_, i) => {
+      const pack = clone(grayBase) as Record<string, any>;
+      pack.packId = `gray-${i}`;
+      pack.provenance = { ...pack.provenance, builtAtEpochMs: 5000 + i };
+      pack.contentHash = computePackContentHash(pack as never);
+      return pack;
+    });
+    expect(() => loadLexiconRegistry({
+      registry: SEED_REGISTRY, packs: [...SEED_PACKS, ...grayExtras as never[]], nowEpochMs: 1000,
+    })).toThrow(/MAX_GRAY_PACKS_REGISTERED_EXCEEDED/);
+
+    // LRU standby eviction must remove strong array references and free associated string ledger together.
+    const standbyPacks = Array.from({ length: 6 }, (_, i) => makeStandbyPack(`zz-standby-${i}`, 200 + i));
+    const smallAccountant = new ByteAccountant({ maxCanonicalStandbyCompiledBytes: 8192, lruEvictionBatchBytes: 4096 });
+    const loaded = loadLexiconRegistry({
+      registry: SEED_REGISTRY,
+      packs: [...SEED_PACKS, ...standbyPacks as never[]],
+      nowEpochMs: 1000,
+      accountant: smallAccountant,
+    });
+    expect(loaded.standbyCompiled.length).toBeGreaterThan(0);
+    expect(loaded.standbyCompiled.length).toBeLessThan(6);
+    expect(loaded.accountant.usage('standbyCompiled')).toBeLessThanOrEqual(8192);
+    const liveEntries = loaded.accountant.listEntries();
+    let actualBytes = 0;
+    let ledgerBytes = 0;
+    for (const idx of loaded.standbyCompiled) {
+      const compiledId = `${idx.packId}@${idx.packVersion}@${idx.contentHash}`;
+      const comp = liveEntries.find((e) => e.layer === 'standbyCompiled' && e.id === compiledId);
+      const str = liveEntries.find((e) => e.layer === 'stringArena' && e.id === `${compiledId}#strings`);
+      expect(comp).toBeTruthy();
+      expect(comp!.bytes).toBe(idx.hashArena.byteLength);
+      expect(idx.stringArenaByteLength === 0 || Boolean(str)).toBe(true);
+      if (str) expect(str.bytes).toBe(idx.stringArenaByteLength);
+      actualBytes += idx.hashArena.byteLength + idx.stringArena.usedBytes;
+      ledgerBytes += (comp?.bytes ?? 0) + (str?.bytes ?? 0);
+    }
+    expect(actualBytes).toBe(ledgerBytes);
+    expect(loaded.standbyCompiled.every((idx) => liveEntries.some(
+      (e) => e.layer === 'standbyCompiled' && e.id === `${idx.packId}@${idx.packVersion}@${idx.contentHash}`,
+    ))).toBe(true);
+    releaseLoadedLexiconAccounting(loaded);
+    expect(loaded.accountant.totalBytes).toBe(0);
+
+    // Lifecycle with 100 duplicate standby packs fails closed quickly to seed with bounded actual memory.
+    const dataDir = tempDir('mebular-u2-dup-lifecycle-');
+    const lexDir = join(dataDir, 'lexicon');
+    mkdirSync(join(lexDir, 'packs'), { recursive: true });
+    writeFileSync(join(lexDir, 'registry.json'), JSON.stringify(SEED_REGISTRY));
+    writeFileSync(join(lexDir, 'packs', 'seed.json'), JSON.stringify(SEED_PACKS));
+    writeFileSync(join(lexDir, 'packs', 'dups.json'), JSON.stringify(Array.from({ length: 100 }, () => clone(dup))));
+    const lifecycle = createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: 1000 });
+    const start = Date.now();
+    const fallback = lifecycle.load();
+    expect(Date.now() - start).toBeLessThan(3000);
+    expect(fallback.seedEquivalent).toBe(true);
+    expect(fallback.standbyCompiled).toHaveLength(0);
+    expect(lifecycle.getStats().fallbackReason).toMatch(/DUPLICATE_CANONICAL_PACK_REGISTRATION/);
+    expect(lifecycle.getStats().residentBytes).toBeLessThan(1024 * 1024);
+    lifecycle.dispose();
+  });
+});
+
 describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration', () => {
   it('generates 0600 key, validates keyId/mode/uid, seven-field HMAC and recomputed structural proof', () => {
     const dir = tempDir('mebular-u2-key-');
@@ -535,9 +707,12 @@ describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration',
     const generated = generateLocalIntegrityKey({ dir: keyDir });
     expect(generated.keyId).toBe(computeIntegrityKeyId(generated.keyBytes));
     expect(generated.keyBytes).toHaveLength(32);
-    expect(statSync(keyDir).mode & 0o777).toBe(0o700);
-    expect(statSync(generated.keyPath).mode & 0o777).toBe(0o600);
+    expect(statSync(generated.keyPath).isFile()).toBe(true);
     expect(loadLocalIntegrityKey(generated.keyPath).keyId).toBe(generated.keyId);
+    if (process.platform !== 'win32') {
+      expect(statSync(keyDir).mode & 0o777).toBe(0o700);
+      expect(statSync(generated.keyPath).mode & 0o777).toBe(0o600);
+    }
 
     const { packs } = makeNonSeedPacks();
     const activeRecords = packs.map((p) => ({ packId: p.packId, packVersion: p.packVersion, contentHash: p.contentHash }));
@@ -600,11 +775,16 @@ describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration',
     expect(stubResult.failures).toContain('SCHEMA_INVALID');
     expect(validateMachineIntegrityCredential(badCredential, { ajvCredentialValidate: () => true }).ok).toBe(false);
 
-    // Mode 0644 key rejected with INTEGRITY_KEY_MODE_NOT_0600; wrong keyId rejected.
-    const wrongModePath = generated.keyPath;
-    chmodSync(wrongModePath, 0o644);
-    expect(() => loadLocalIntegrityKey(wrongModePath)).toThrow(/INTEGRITY_KEY_MODE_NOT_0600/);
-    chmodSync(wrongModePath, 0o600);
+    // POSIX strict mode/uid checks (win32 skips POSIX mode/uid per Chief ruling; HMAC/Ajv/proof always enforced).
+    if (process.platform !== 'win32') {
+      const wrongModePath = generated.keyPath;
+      chmodSync(wrongModePath, 0o644);
+      expect(() => loadLocalIntegrityKey(wrongModePath)).toThrow(/INTEGRITY_KEY_MODE_NOT_0600/);
+      chmodSync(wrongModePath, 0o600);
+      chmodSync(keyDir, 0o755);
+      expect(() => loadLocalIntegrityKey(wrongModePath)).toThrow(/INTEGRITY_KEY_DIR_MODE_NOT_0700/);
+      chmodSync(keyDir, 0o700);
+    }
     const otherKey = generateLocalIntegrityKey({ dir: keyDir });
     const wrongKey = verifyMachineIntegrityCredential({
       credential, keyPath: otherKey.keyPath, tuple, candidatePacks: packs,
@@ -652,6 +832,100 @@ describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration',
     releaseLoadedLexiconAccounting(seed);
   });
 
+  it('P1-1 binds canonical+gray actual activation bytes into P1-4 credential/proof and fails closed on tamper', () => {
+    const keyDir = join(tempDir('mebular-u2-gray-proof-'), 'keys');
+    const key = generateLocalIntegrityKey({ dir: keyDir });
+    const ttl = 1_209_600_000;
+    const gray = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'bonjour' });
+    const registry = buildFullExampleRegistry([gray as never], { ttlMs: ttl });
+    const expires = 5000 + ttl;
+    const packs = [...SEED_PACKS, gray as never] as Record<string, any>[];
+
+    // Seed canonical-only remains credential-exempt; canonical-only proof hash bytes are unchanged by mixed-tier support.
+    const seedOnly = loadSeedLexiconRuntime({ nowEpochMs: expires - 1 });
+    expect(seedOnly.seedEquivalent).toBe(true);
+    expect(seedOnly.integrityVerification).toBeNull();
+    releaseLoadedLexiconAccounting(seedOnly);
+    expect(computeDeterministicStructuralProofHash(packs)).not.toBe(computeDeterministicStructuralProofHash(SEED_PACKS));
+
+    // seed canonical + local activeGray WITHOUT credential/keyPath/recomputeProofHash must fail closed.
+    expect(() => loadLexiconRegistry({ registry, packs, nowEpochMs: expires - 1 }))
+      .toThrow(/MACHINE_INTEGRITY_CREDENTIAL_REQUIRED/);
+    // Tampered gray surface + recomputed contentHash/registry activeGray without credential must fail closed.
+    const tamperedGray = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'salut' });
+    expect(tamperedGray.contentHash).not.toBe(gray.contentHash);
+    const tamperedRegistry = buildFullExampleRegistry([tamperedGray as never], { ttlMs: ttl });
+    expect(() => loadLexiconRegistry({
+      registry: tamperedRegistry, packs: [...SEED_PACKS, tamperedGray as never], nowEpochMs: expires - 1,
+    })).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_REQUIRED/);
+    expect(computeDeterministicStructuralProofHash([...SEED_PACKS, tamperedGray as never]))
+      .not.toBe(computeDeterministicStructuralProofHash(packs));
+
+    // Legal credential bound to old gray proof must reject tampered gray pack/registry.
+    const oldGrayCredential = makeCredentialForRegistry(registry as Record<string, any>, packs, expires - 1, key.keyPath);
+    expect(() => loadLexiconRegistry({
+      registry: tamperedRegistry,
+      packs: [...SEED_PACKS, tamperedGray as never],
+      nowEpochMs: expires - 1,
+      integrityCredential: oldGrayCredential,
+      keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    })).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    // Legal credential covering canonical+gray bytes passes; no credential hook still fails closed.
+    const grayCredential = makeCredentialForRegistry(registry as Record<string, any>, packs, expires - 1, key.keyPath);
+    const loadedGray = loadLexiconRegistry({
+      registry, packs, nowEpochMs: expires - 1,
+      integrityCredential: grayCredential, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    });
+    expect(loadedGray.seedEquivalent).toBe(true);
+    expect(loadedGray.activeGray).toHaveLength(1);
+    expect(loadedGray.compiledGray).toHaveLength(1);
+    expect(loadedGray.integrityVerification?.valid).toBe(true);
+    expect(loadedGray.compiledGray[0]!.hasSurface('bonjour')).toBe(true);
+    expect(loadedGray.compiledGray[0]!.hasSurface('salut')).toBe(false);
+    releaseLoadedLexiconAccounting(loadedGray);
+
+    // Non-seed canonical + gray: canonical-only credential must be rejected; combined canonical+gray credential passes.
+    const { packs: nsPacks, registry: nsRegistry } = makeNonSeedPacks();
+    const nsGray = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'bonjour' });
+    const nsRegistryGray = buildFullExampleRegistry([nsGray as never], { ttlMs: ttl }) as Record<string, any>;
+    nsRegistryGray.registryVersion = nsRegistry.registryVersion;
+    nsRegistryGray.activeCanonical = nsRegistry.activeCanonical;
+    const nsPacksAll = [...nsPacks, nsGray as never] as Record<string, any>[];
+    const canonicalOnlyProof = computeDeterministicStructuralProofHash(nsPacks);
+    expect(computeDeterministicStructuralProofHash(nsPacksAll)).not.toBe(canonicalOnlyProof);
+    const canonicalOnlyCredential = makeCredentialForRegistry(
+      nsRegistryGray, nsPacksAll, expires - 1, key.keyPath, { proofPacks: nsPacks },
+    );
+    expect(() => loadLexiconRegistry({
+      registry: nsRegistryGray, packs: nsPacksAll, nowEpochMs: expires - 1,
+      integrityCredential: canonicalOnlyCredential, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    })).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    const canonicalGrayCredential = makeCredentialForRegistry(nsRegistryGray, nsPacksAll, expires - 1, key.keyPath);
+    const nsLoaded = loadLexiconRegistry({
+      registry: nsRegistryGray, packs: nsPacksAll, nowEpochMs: expires - 1,
+      integrityCredential: canonicalGrayCredential, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    });
+    expect(nsLoaded.seedEquivalent).toBe(false);
+    expect(nsLoaded.activeGray).toHaveLength(1);
+    expect(nsLoaded.compiledGray).toHaveLength(1);
+    expect(nsLoaded.integrityVerification?.valid).toBe(true);
+    releaseLoadedLexiconAccounting(nsLoaded);
+    // Tampered non-seed gray with credential bound to old full proof must reject.
+    const nsTamperedGray = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'salut' });
+    const nsTamperedReg = buildFullExampleRegistry([nsTamperedGray as never], { ttlMs: ttl }) as Record<string, any>;
+    nsTamperedReg.registryVersion = nsRegistry.registryVersion;
+    nsTamperedReg.activeCanonical = nsRegistry.activeCanonical;
+    expect(() => loadLexiconRegistry({
+      registry: nsTamperedReg, packs: [...nsPacks, nsTamperedGray as never], nowEpochMs: expires - 1,
+      integrityCredential: canonicalGrayCredential, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    })).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+  });
+
   it('O-6 DCO/MIT matrix: all commits .every, omitted/true/false cannot bypass CI, local branch exempt from DCO', () => {
     const good = 'feat: add pack\n\nSigned-off-by: Alice <alice@example.invalid>\n';
     const bad = 'feat: add pack\n';
@@ -689,6 +963,18 @@ describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration',
     // Mixed / empty commit lists always reject external; local branches do not require DCO.
     expect(validateExternalPackReleasePolicy(extPack, { branch: 'external-pr', commitMessages: [] }).errors)
       .toContain('CI_DCO_SIGNED_OFF_BY_STRING_MISSING');
+    // P2-1: omitted branch, github-pr and unknown branch are strict external (never local DCO bypass).
+    for (const opts of [
+      { commitMessages: [good, bad] },
+      { branch: 'github-pr', commitMessages: [good, bad] },
+      { branch: 'unknown-branch', commitMessages: [good, bad] },
+    ]) {
+      expect(validateExternalPackReleasePolicy(extPack, opts).errors).toContain('CI_DCO_SIGNED_OFF_BY_STRING_MISSING');
+    }
+    expect(validateExternalPackReleasePolicy(extPack, { branch: 'github-pr', commitMessages: [good] }).ok).toBe(true);
+    expect(validateExternalPackReleasePolicy(extPack, { commitMessages: [good] }).ok).toBe(true);
+    expect(validateExternalPackReleasePolicy(extPack, { branch: 'unknown-branch', commitMessages: [good] }).errors.join('\n'))
+      .toContain('UNKNOWN_EXTERNAL_PACK_BRANCH_KIND');
     for (const fieldState of ['omitted', 'true', 'false'] as const) {
       const localPack = makeGrayPack();
       const entry = localPack.entries[0] as Record<string, any>;
@@ -742,14 +1028,16 @@ describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration',
     writeFileSync(join(lexDir, 'packs', 'gray-fr.json'), JSON.stringify(gray));
     const lc2 = createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: 5000 + 1209600000 - 1 });
     const loaded2 = lc2.load();
+    // P1-1: local activeGray without machine integrity credential must fail closed (rollback to seed, not load gray).
     expect(loaded2.seedEquivalent).toBe(true);
-    expect(loaded2.activeGray).toHaveLength(1);
-    expect(loaded2.compiledGray).toHaveLength(1);
-    expect(lc2.getStats().activeGrayCount).toBe(1);
+    expect(loaded2.activeGray).toHaveLength(0);
+    expect(loaded2.compiledGray).toHaveLength(0);
+    expect(lc2.getStats().activeGrayCount).toBe(0);
+    expect(lc2.getStats().fallbackReason).toMatch(/ROLLBACK_TO_SEED:.*MACHINE_INTEGRITY_CREDENTIAL_REQUIRED/);
     expect(lc2.runGcCycle().freedBytes).toBe(0);
     const reloaded = lc2.reload(5000 + 1209600000);
     expect(reloaded.activeGray).toHaveLength(0);
-    expect(reloaded.evictedGray[0]!.reason).toBe('GRAY_TTL_EXPIRED_OR_INVALID');
+    expect(reloaded.compiledGray).toHaveLength(0);
     expect(lc2.rollbackToSeed(1000).seedEquivalent).toBe(true);
     lc2.dispose();
     expect(lc2.getStats().residentBytes).toBe(0);

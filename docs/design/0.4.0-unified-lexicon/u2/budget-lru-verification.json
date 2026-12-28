@@ -141,6 +141,74 @@
           }
         ]
       }
+    },
+    {
+      "id": "budget-p1-2-500-duplicate-standby-rejected-fast",
+      "pass": true,
+      "detail": {
+        "error": "DUPLICATE_CANONICAL_PACK_REGISTRATION:zz-standby-dup@1.0.0@97ffd239374751cdda8ea60c3c3d0e725262c87b28df55057d647d18d7298edb",
+        "elapsedMs": 0.74
+      }
+    },
+    {
+      "id": "budget-p1-2-31-extra-plus-3-active-rejected-regardless-includeStandby",
+      "pass": true,
+      "detail": {
+        "includeStandbyFalseError": "MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED:34>32",
+        "includeStandbyTrueError": "MAX_CANONICAL_PACKS_REGISTERED_EXCEEDED:34>32"
+      }
+    },
+    {
+      "id": "budget-p1-2-standby-canonical-language-whitelist-fail-closed",
+      "pass": true,
+      "detail": {
+        "error": "UNKNOWN_CANONICAL_PACK_LANGUAGE:fr"
+      }
+    },
+    {
+      "id": "budget-p1-2-gray-registration-cap-224",
+      "pass": true,
+      "detail": {
+        "error": "MAX_GRAY_PACKS_REGISTERED_EXCEEDED:225>224"
+      }
+    },
+    {
+      "id": "budget-p1-2-lru-eviction-releases-objects-and-ledger-matches-actual",
+      "pass": true,
+      "detail": {
+        "standbyCompiledCount": 2,
+        "standbyEvictedCount": 4,
+        "actualRetained": 15756,
+        "ledgerRetained": 15756,
+        "accountantUsage": {
+          "activeCompiled": 16384,
+          "standbyCompiled": 8192,
+          "grayCompiled": 0,
+          "stringArena": 23480,
+          "total": 48056
+        }
+      }
+    },
+    {
+      "id": "budget-p1-2-release-accounting-zero",
+      "pass": true,
+      "detail": {
+        "activeCompiled": 0,
+        "standbyCompiled": 0,
+        "grayCompiled": 0,
+        "stringArena": 0,
+        "total": 0
+      }
+    },
+    {
+      "id": "budget-p1-2-lifecycle-100-duplicate-standby-fail-closed-bounded",
+      "pass": true,
+      "detail": {
+        "elapsedMs": 296.01,
+        "standbyCompiled": 0,
+        "fallbackReason": "ROLLBACK_TO_SEED:DUPLICATE_CANONICAL_PACK_REGISTRATION:zz-standby-dup@1.0.0@97ffd239374751cdda8ea60c3c3d0e725262c87b28df55057d647d18d7298edb",
+        "residentBytes": 32300
+      }
     }
   ],
   "gunzipBomb": {
@@ -148,10 +216,10 @@
     "compressedBytes": 260934,
     "uncompressedBombBytes": 268435456,
     "limitErrorCode": "GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED",
-    "elapsedMs": 4.02,
-    "rssBeforeBytes": 47714304,
-    "rssAfterBytes": 49344512,
-    "rssDeltaBytes": 1630208,
-    "heapDeltaBytes": 291712
+    "elapsedMs": 5.52,
+    "rssBeforeBytes": 46923776,
+    "rssAfterBytes": 48562176,
+    "rssDeltaBytes": 1638400,
+    "heapDeltaBytes": 805800
   }
 }

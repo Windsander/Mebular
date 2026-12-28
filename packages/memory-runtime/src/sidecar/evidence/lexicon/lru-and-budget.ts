@@ -32,6 +32,8 @@ export const GLOBAL_INDEX_BUDGET: GlobalIndexBudget = Object.freeze({
   lruEvictionBatchBytes: LEXICON_LRU_EVICTION_BATCH_BYTES,
 });
 
+export type ByteAccountantEvictionListener = (record: ByteAccountantEvictionRecord) => void;
+
 export interface ByteAccountantOptions {
   readonly maxCanonicalActiveCompiledBytes?: number;
   readonly maxCanonicalStandbyCompiledBytes?: number;
@@ -39,6 +41,7 @@ export interface ByteAccountantOptions {
   readonly maxStringArenaBytes?: number;
   readonly lruEvictionBatchBytes?: number;
   readonly maxTotalBytes?: number;
+  readonly onEviction?: ByteAccountantEvictionListener;
 }
 
 export interface ByteAccountantUsage {
@@ -114,6 +117,7 @@ export class ByteAccountant {
   };
   private seqCounter = 0;
   private evictionHistory: ByteAccountantEvictionRecord[] = [];
+  private evictionListener: ByteAccountantEvictionListener | null;
 
   constructor(options: ByteAccountantOptions = {}) {
     const active = options.maxCanonicalActiveCompiledBytes ?? LEXICON_ACTIVE_COMPILED_BUDGET_BYTES;
@@ -140,6 +144,16 @@ export class ByteAccountant {
       total,
       lruEvictionBatchBytes: batch,
     });
+    this.evictionListener = options.onEviction ?? null;
+  }
+
+  setEvictionListener(listener: ByteAccountantEvictionListener | null): void {
+    this.evictionListener = listener;
+  }
+
+  private emitEviction(record: ByteAccountantEvictionRecord): void {
+    if (!this.evictionListener) return;
+    try { this.evictionListener(record); } catch { /* eviction listener must never break accounting */ }
   }
 
   private layerLimit(layer: ByteAccountantLayer): number {
@@ -256,7 +270,9 @@ export class ByteAccountant {
     const entry = map.get(oldestId)!;
     map.delete(oldestId);
     this.usageBytes[layer] -= entry.bytes;
-    this.evictionHistory.push({ layer, id: oldestId, bytes: entry.bytes, reason });
+    const record: ByteAccountantEvictionRecord = { layer, id: oldestId, bytes: entry.bytes, reason };
+    this.evictionHistory.push(record);
+    this.emitEviction(record);
     return entry.bytes;
   }
 
@@ -396,7 +412,9 @@ export class ByteAccountant {
         this.usageBytes[layer] -= entry.bytes;
         freedBytes += entry.bytes;
         releasedIds.push({ layer, id, bytes: entry.bytes });
-        this.evictionHistory.push({ layer, id, bytes: entry.bytes, reason: 'explicit-gc' });
+        const record: ByteAccountantEvictionRecord = { layer, id, bytes: entry.bytes, reason: 'explicit-gc' };
+        this.evictionHistory.push(record);
+        this.emitEviction(record);
       }
     }
     return { freedBytes, releasedIds, totalBytes: this.totalBytes };
@@ -413,7 +431,9 @@ export class ByteAccountant {
       map.delete(id);
       this.usageBytes[layer] -= entry.bytes;
       freed += entry.bytes;
-      this.evictionHistory.push({ layer, id, bytes: entry.bytes, reason: 'lru-capacity' });
+      const record: ByteAccountantEvictionRecord = { layer, id, bytes: entry.bytes, reason: 'lru-capacity' };
+      this.evictionHistory.push(record);
+      this.emitEviction(record);
     }
     return freed;
   }

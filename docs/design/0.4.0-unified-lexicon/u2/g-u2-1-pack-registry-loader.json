@@ -2,8 +2,8 @@
   "schemaVersion": "g-u2-1-pack-registry-loader-v1",
   "generatedFrom": "dist control-plane modules (pack-validator, pack-registry-loader, lexicon-view, seed-packs)",
   "pass": true,
-  "totalChecks": 23,
-  "passedChecks": 23,
+  "totalChecks": 28,
+  "passedChecks": 28,
   "failedChecks": [],
   "checks": [
     {
@@ -244,6 +244,36 @@
       ]
     },
     {
+      "id": "activeGray-record-lang-mismatch-evicted-and-gc",
+      "pass": true,
+      "detail": [
+        "GRAY_LANG_MISMATCH"
+      ]
+    },
+    {
+      "id": "p1-1-seed-plus-local-gray-without-credential-fails-closed",
+      "pass": true,
+      "detail": {
+        "error": "MACHINE_INTEGRITY_CREDENTIAL_REQUIRED"
+      }
+    },
+    {
+      "id": "p1-1-tampered-gray-rehash-without-credential-fails-closed",
+      "pass": true,
+      "detail": {
+        "error": "MACHINE_INTEGRITY_CREDENTIAL_REQUIRED",
+        "tamperedHash": "f24af75a17c16529fcd38d0f59bc7b4adf1119bea8909b993753cc1db36626a4",
+        "originalHash": "374f0e0546f103e6ef4663a57f637ac23c1d13a44ec599bec0fbdd9e1e59be9a"
+      }
+    },
+    {
+      "id": "p1-1-old-gray-credential-rejects-tampered-gray",
+      "pass": true,
+      "detail": {
+        "error": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:35c70a291074128b06bc349ab31d9503c43862ba08a6cf1dc2226550ca523e9f!=654a630b07b473baa44629afbe19c38b0913eb8a880c1c63cc996e63dbf7caf1"
+      }
+    },
+    {
       "id": "loader-activeGray-kept-vs-expired-gc-release",
       "pass": true,
       "detail": {
@@ -252,6 +282,15 @@
           "GRAY_TTL_EXPIRED_OR_INVALID"
         ],
         "expiredGcReleasedBytes": 128
+      }
+    },
+    {
+      "id": "mixed-canonical-gray-proof-hash-binds-gray-content",
+      "pass": true,
+      "detail": {
+        "canonicalOnly": "ec78954f06c22e683a990d6a4b0241a12bfd5b828bd3432e591ff88d7f2e5304",
+        "canonicalPlusGray": "1d99635a67683df7b2e2cab132598057f866e711dddd1b2ef7ff934db41db456",
+        "canonicalPlusTamperedGray": "d0c02a1f0adac3e0240c0a8ce05fb45e94d51451b99692414579ec48c3c42ff7"
       }
     },
     {

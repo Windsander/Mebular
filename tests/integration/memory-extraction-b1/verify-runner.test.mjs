@@ -118,8 +118,11 @@ function makeRepoWithHistoryRoot() {
   }
   symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
   runGit(dir, ['add', '-A']);
+  // In a clean checkout the clone already matches tracked working-tree files,
+  // so `git add -A` stages nothing. Keep a commit (empty allowed) so the fixture
+  // never fails with "nothing to commit" when tests run on a clean HEAD.
   runGit(dir, ['-c', 'user.name=Verify Runner Test', '-c', 'user.email=verify-runner@example.invalid',
-    'commit', '-q', '-m', 'repo history fixture']);
+    'commit', '--allow-empty', '-q', '-m', 'repo history fixture']);
   return dir;
 }
 
@@ -435,7 +438,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     const repoActual = tamperLock(repoRoot);
     const repoManifest = join(tempDir('mebular-b1-manifest-'), 'repo-lock-manifest.json');
     const repoResult = runRunnerIn(repoRoot, ['--manifest', repoManifest]);
-    expect(repoResult.status).not.toBe(0);
+    expect(repoResult.status).toBe(1);
     expect(repoResult.stderr).toContain('PACKAGE_LOCK_SHA256_MISMATCH');
     expect(repoResult.stderr).toContain(`expected=${expectedPin}`);
     expect(repoResult.stderr).toContain(`actual=${repoActual}`);
@@ -449,7 +452,7 @@ describe('PR-1 verify runner and development-manifest', () => {
       'commit', '-q', '-m', 'tamper package-lock']);
     const archiveManifest = join(archiveRoot, 'manifest.json');
     const archiveResult = runRunnerIn(archiveRoot, ['--manifest', archiveManifest]);
-    expect(archiveResult.status).not.toBe(0);
+    expect(archiveResult.status).toBe(1);
     expect(archiveResult.stderr).toContain('PACKAGE_LOCK_SHA256_MISMATCH');
     expect(archiveResult.stderr).toContain(`expected=${expectedPin}`);
     expect(archiveResult.stderr).toContain(`actual=${archiveActual}`);
@@ -477,7 +480,7 @@ describe('PR-1 verify runner and development-manifest', () => {
       'commit', '-q', '-m', 'tamper memory-runtime package']);
     const repoManifest = join(tempDir('mebular-b1-manifest-'), 'repo-package-manifest.json');
     const repoResult = runRunnerIn(repoRoot, ['--manifest', repoManifest]);
-    expect(repoResult.status).not.toBe(0);
+    expect(repoResult.status).toBe(1);
     expect(repoResult.stderr).toContain('MEMORY_RUNTIME_PACKAGE_JSON_SHA256_MISMATCH');
     expect(repoResult.stderr).toContain(`expected=${expectedPin}`);
     expect(repoResult.stderr).toContain(`actual=${repoActual}`);
@@ -491,7 +494,7 @@ describe('PR-1 verify runner and development-manifest', () => {
       'commit', '-q', '-m', 'tamper memory-runtime package']);
     const archiveManifest = join(archiveRoot, 'manifest.json');
     const archiveResult = runRunnerIn(archiveRoot, ['--manifest', archiveManifest]);
-    expect(archiveResult.status).not.toBe(0);
+    expect(archiveResult.status).toBe(1);
     expect(archiveResult.stderr).toContain('MEMORY_RUNTIME_PACKAGE_JSON_SHA256_MISMATCH');
     expect(archiveResult.stderr).toContain(`expected=${expectedPin}`);
     expect(archiveResult.stderr).toContain(`actual=${archiveActual}`);

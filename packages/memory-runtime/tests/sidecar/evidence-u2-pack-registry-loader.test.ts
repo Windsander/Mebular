@@ -49,6 +49,7 @@ import {
 } from '../../src/sidecar/evidence/lexicon/integrity-credential.js';
 import {
   buildFullExampleRegistry,
+  buildLexiconCredentialProofContext,
   compilePackIndex,
   createLexiconRuntimeLifecycle,
   loadLexiconRegistry,
@@ -187,7 +188,7 @@ function makeCredentialForRegistry(
   packs: readonly Record<string, any>[],
   nowEpochMs: number,
   keyPath: string,
-  options: { proofPacks?: readonly Record<string, any>[] } = {},
+  options: { proofPacks?: readonly Record<string, any>[]; standbyPacks?: readonly Record<string, any>[] } = {},
 ): ReturnType<typeof createMachineIntegrityCredential> {
   const activeRecords = (registry.activeCanonical as Array<Record<string, any>>).map((r) => ({
     packId: r.packId, packVersion: r.packVersion, contentHash: r.contentHash,
@@ -196,6 +197,10 @@ function makeCredentialForRegistry(
     activeRecords, registry.parserSemanticsHash, registry.mergeSemanticsVersion,
   );
   const candidatePacks = options.proofPacks ?? proofCandidatePacksFor(registry, packs, nowEpochMs);
+  const proofContext = buildLexiconCredentialProofContext(registry, {
+    callerContext: null,
+    standbyPacks: options.standbyPacks ?? [],
+  });
   return createMachineIntegrityCredential({
     keyPath,
     issuedAtEpochMs: 1000,
@@ -206,7 +211,7 @@ function makeCredentialForRegistry(
       budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
       rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
       validatorCodeVersion: VALIDATOR_CODE_VERSION,
-      proofResultHash: computeDeterministicStructuralProofHash(candidatePacks),
+      proofResultHash: computeDeterministicStructuralProofHash(candidatePacks, proofContext),
     },
   });
 }
@@ -681,6 +686,22 @@ describe('G-U2-4 P1-2 pack registration cap and actual/ledger retention consiste
     releaseLoadedLexiconAccounting(loaded);
     expect(loaded.accountant.totalBytes).toBe(0);
 
+    // P2 listener Set: multiple subscribers are independent and removable without clearing other listeners.
+    const listenerAcct = new ByteAccountant({ maxCanonicalStandbyCompiledBytes: 1024, lruEvictionBatchBytes: 1024 });
+    const seenA: string[] = [];
+    const seenB: string[] = [];
+    const offA = listenerAcct.addEvictionListener((r) => seenA.push(r.id));
+    listenerAcct.addEvictionListener((r) => seenB.push(r.id));
+    listenerAcct.allocate('standbyCompiled', 'la', 512);
+    listenerAcct.allocate('standbyCompiled', 'lb', 512);
+    listenerAcct.allocate('standbyCompiled', 'lc', 512);
+    expect(seenA).toEqual(['la']);
+    expect(seenB).toEqual(['la']);
+    offA();
+    listenerAcct.allocate('standbyCompiled', 'ld', 512);
+    expect(seenA).toEqual(['la']);
+    expect(seenB).toEqual(['la', 'lb']);
+
     // Lifecycle with 100 duplicate standby packs fails closed quickly to seed with bounded actual memory.
     const dataDir = tempDir('mebular-u2-dup-lifecycle-');
     const lexDir = join(dataDir, 'lexicon');
@@ -924,6 +945,130 @@ describe('G-U2-5 P1-4 credential, O-6 DCO/MIT policy and lifecycle integration',
       integrityCredential: canonicalGrayCredential, keyPath: key.keyPath,
       recomputeProofHash: computeDeterministicStructuralProofHash,
     })).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+  });
+
+  it('P1 delta binds activeGray registry/TTL metadata and standby records into proof context and enforces policy TTL cap', () => {
+    const keyDir = join(tempDir('mebular-u2-delta-key-'), 'keys');
+    const key = generateLocalIntegrityKey({ dir: keyDir });
+    const ttlShort = 10000;
+    const gray = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'bonjour' });
+    const registry = buildFullExampleRegistry([gray as never], { ttlMs: ttlShort }) as Record<string, any>;
+    const expires = 5000 + ttlShort;
+    const packs = [...SEED_PACKS, gray as never] as Record<string, any>[];
+    const credential = makeCredentialForRegistry(registry, packs, expires - 1, key.keyPath);
+    const loadWith = (reg: Record<string, any>, packList: Record<string, any>[], now: number, cred = credential) => loadLexiconRegistry({
+      registry: reg, packs: packList, nowEpochMs: now,
+      integrityCredential: cred, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    });
+    const baseline = loadWith(registry, packs, 6000);
+    expect(baseline.activeGray).toHaveLength(1);
+    expect(baseline.compiledGray).toHaveLength(1);
+    expect(baseline.integrityVerification?.valid).toBe(true);
+    releaseLoadedLexiconAccounting(baseline);
+
+    // Context binds activeGray TTL/records, registryVersion and grayObservationLanguages.
+    const context0 = buildLexiconCredentialProofContext(registry);
+    expect(context0).not.toBeNull();
+    expect(computeDeterministicStructuralProofHash(packs, context0))
+      .not.toBe(computeDeterministicStructuralProofHash(packs));
+    // P1-A/B original PoC variants: old credential + modified future expires (within effective TTL cap) must reject.
+    const extendedReg = clone(registry) as Record<string, any>;
+    extendedReg.activeGray[0].expiresAtEpochMs = expires + 10 * ttlShort;
+    expect(buildLexiconCredentialProofContext(extendedReg)).not.toEqual(context0);
+    expect(() => loadWith(extendedReg, packs, expires - 1)).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    expect(() => loadWith(extendedReg, packs, expires + 5)).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    // Original registry at original expiry with old credential cannot be replayed.
+    expect(() => loadWith(registry, packs, expires)).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    // registryVersion / grayObservationLanguages changes invalidate old credential.
+    const versionReg = clone(registry) as Record<string, any>;
+    versionReg.registryVersion = '9.9.9';
+    expect(() => loadWith(versionReg, packs, 6000)).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    const langsReg = clone(registry) as Record<string, any>;
+    langsReg.grayObservationLanguages = ['fr', 'en'];
+    expect(() => loadWith(langsReg, packs, 6000)).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    // Huge TTL (> policy effectiveTtlMs) is rejected even with a freshly signed credential.
+    const hugeReg = clone(registry) as Record<string, any>;
+    hugeReg.activeGray[0].expiresAtEpochMs = 999999999999;
+    expect(() => loadWith(hugeReg, packs, 6000)).toThrow(/GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL/);
+    expect(() => loadWith(hugeReg, packs, 6000, makeCredentialForRegistry(hugeReg, packs, 6000, key.keyPath)))
+      .toThrow(/GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL/);
+    const overMaxReg = clone(registry) as Record<string, any>;
+    overMaxReg.activeGray[0].expiresAtEpochMs = 5000 + 2592000001;
+    expect(() => loadWith(overMaxReg, packs, 6000)).toThrow(/GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL/);
+    // New signer context with a within-policy renewed TTL passes.
+    const renewedReg = clone(registry) as Record<string, any>;
+    renewedReg.activeGray[0].expiresAtEpochMs = expires + 1000;
+    const renewedCred = makeCredentialForRegistry(renewedReg, packs, expires + 500, key.keyPath);
+    const renewedLoaded = loadWith(renewedReg, packs, expires + 500, renewedCred);
+    expect(renewedLoaded.activeGray).toHaveLength(1);
+    expect(renewedLoaded.integrityVerification?.valid).toBe(true);
+    releaseLoadedLexiconAccounting(renewedLoaded);
+
+    // Full lifecycle disk end-to-end: modify registry.json expires after signing -> fail-closed rollback seed (no revival).
+    const diskRoot = tempDir('mebular-u2-delta-lifecycle-');
+    const lexDir = join(diskRoot, 'lexicon');
+    mkdirSync(join(lexDir, 'packs'), { recursive: true });
+    const diskKey = generateLocalIntegrityKey({ dir: join(lexDir, 'keys') });
+    const originalRegistry = buildFullExampleRegistry([gray as never], { ttlMs: ttlShort }) as Record<string, any>;
+    const diskPacks = [...SEED_PACKS, gray as never] as Record<string, any>[];
+    const diskCred = makeCredentialForRegistry(originalRegistry, diskPacks, 6000, diskKey.keyPath);
+    writeFileSync(join(lexDir, 'registry.json'), JSON.stringify(originalRegistry));
+    writeFileSync(join(lexDir, 'packs', 'seed-and-gray.json'), JSON.stringify(diskPacks));
+    writeFileSync(join(lexDir, 'integrity-credential.json'), JSON.stringify(diskCred));
+    const lcBase = createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: 6000 });
+    const lcBaseLoaded = lcBase.load();
+    expect(lcBaseLoaded.activeGray).toHaveLength(1);
+    expect(lcBaseLoaded.integrityVerification?.valid).toBe(true);
+    expect(lcBase.getStats().fallbackReason).toBeNull();
+    lcBase.dispose();
+    const diskExtended = clone(originalRegistry) as Record<string, any>;
+    diskExtended.activeGray[0].expiresAtEpochMs = expires + 10 * ttlShort;
+    writeFileSync(join(lexDir, 'registry.json'), JSON.stringify(diskExtended));
+    const lcExtended = createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: expires - 1 });
+    const lcExtendedLoaded = lcExtended.load();
+    expect(lcExtendedLoaded.activeGray).toHaveLength(0);
+    expect(lcExtendedLoaded.compiledGray).toHaveLength(0);
+    expect(lcExtended.getStats().fallbackReason).toMatch(/ROLLBACK_TO_SEED:.*MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    lcExtended.dispose();
+    const diskHuge = clone(originalRegistry) as Record<string, any>;
+    diskHuge.activeGray[0].expiresAtEpochMs = 999999999999;
+    writeFileSync(join(lexDir, 'registry.json'), JSON.stringify(diskHuge));
+    const lcHuge = createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: expires + 1 });
+    const lcHugeLoaded = lcHuge.load();
+    expect(lcHugeLoaded.activeGray).toHaveLength(0);
+    expect(lcHugeLoaded.compiledGray).toHaveLength(0);
+    expect(lcHuge.getStats().fallbackReason).toMatch(/ROLLBACK_TO_SEED:.*GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL/);
+    lcHuge.dispose();
+
+    // P2 standby binding when credential is required: non-seed + standby replacement invalidates old credential.
+    const { packs: nsPacks, registry: nsRegistry } = makeNonSeedPacks();
+    const standbyA = makeStandbyPack('zz-standby-p2', 777);
+    const standbyB = makeStandbyPack('zz-standby-p2', 888);
+    expect(standbyA.contentHash).not.toBe(standbyB.contentHash);
+    const nsWithStandbyA = [...nsPacks, standbyA as never] as Record<string, any>[];
+    const nsStandbyCred = makeCredentialForRegistry(nsRegistry, nsWithStandbyA, 1000, key.keyPath, {
+      proofPacks: nsPacks as Record<string, any>[], standbyPacks: [standbyA],
+    });
+    const nsStandbyLoaded = loadLexiconRegistry({
+      registry: nsRegistry, packs: nsWithStandbyA, nowEpochMs: 1000,
+      integrityCredential: nsStandbyCred, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    });
+    expect(nsStandbyLoaded.standbyCompiled).toHaveLength(1);
+    releaseLoadedLexiconAccounting(nsStandbyLoaded);
+    expect(() => loadLexiconRegistry({
+      registry: nsRegistry, packs: [...nsPacks, standbyB as never], nowEpochMs: 1000,
+      integrityCredential: nsStandbyCred, keyPath: key.keyPath,
+      recomputeProofHash: computeDeterministicStructuralProofHash,
+    })).toThrow(/MACHINE_INTEGRITY_CREDENTIAL_INVALID/);
+    // Accepted risk (non-blocking P2): seed canonical + standby without credential still loads; standby is not active
+    // and U2 has no standby activation path (future activation must re-verify credential+proof before use).
+    const seedStandby = loadLexiconRegistry({ registry: SEED_REGISTRY, packs: [...SEED_PACKS, standbyA as never], nowEpochMs: 1000 });
+    expect(seedStandby.seedEquivalent).toBe(true);
+    expect(seedStandby.standbyCompiled).toHaveLength(1);
+    expect(seedStandby.integrityVerification).toBeNull();
+    releaseLoadedLexiconAccounting(seedStandby);
   });
 
   it('O-6 DCO/MIT matrix: all commits .every, omitted/true/false cannot bypass CI, local branch exempt from DCO', () => {

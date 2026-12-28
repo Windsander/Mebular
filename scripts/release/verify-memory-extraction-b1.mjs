@@ -130,6 +130,7 @@ const U2_VERIFICATION_FILES = Object.freeze([
   'docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json',
   'docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json',
   'docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json',
+  'docs/design/0.4.0-unified-lexicon/u2/o6-real-branch-diff-verification.json',
   'docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json',
   'docs/design/0.4.0-unified-lexicon/u2/jest-verification-summary.json',
   'docs/design/0.4.0-unified-lexicon/u2/layout-verification.json',

@@ -2,8 +2,8 @@
   "schemaVersion": "g-u2-1-pack-registry-loader-v1",
   "generatedFrom": "dist control-plane modules (pack-validator, pack-registry-loader, lexicon-view, seed-packs)",
   "pass": true,
-  "totalChecks": 28,
-  "passedChecks": 28,
+  "totalChecks": 31,
+  "passedChecks": 31,
   "failedChecks": [],
   "checks": [
     {
@@ -270,7 +270,7 @@
       "id": "p1-1-old-gray-credential-rejects-tampered-gray",
       "pass": true,
       "detail": {
-        "error": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:35c70a291074128b06bc349ab31d9503c43862ba08a6cf1dc2226550ca523e9f!=654a630b07b473baa44629afbe19c38b0913eb8a880c1c63cc996e63dbf7caf1"
+        "error": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:7d01c990fd524ebfe8a1483891a29a6e49ba99f6dcc3e8f6efc6d3ca77e9d741!=e4fe88aa71e9110558900ca1288c79cfef046a523df7a5a3f1bdacbfe44269af"
       }
     },
     {
@@ -291,6 +291,40 @@
         "canonicalOnly": "ec78954f06c22e683a990d6a4b0241a12bfd5b828bd3432e591ff88d7f2e5304",
         "canonicalPlusGray": "1d99635a67683df7b2e2cab132598057f866e711dddd1b2ef7ff934db41db456",
         "canonicalPlusTamperedGray": "d0c02a1f0adac3e0240c0a8ce05fb45e94d51451b99692414579ec48c3c42ff7"
+      }
+    },
+    {
+      "id": "p1-delta-context-binds-activeGray-ttl-registry-version-gray-langs",
+      "pass": true,
+      "detail": {
+        "baselineOk": true,
+        "contextDigestPinned": true,
+        "extendOldCredError": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:f18bebc2af9703763b391d6d4f2195f4a5c47fc934faeec730a160cf356237ac!=94dfdc0a51971900ccbe73e2ffede6c604fa61622aebd027029c5d1d1ad8e9bf",
+        "extendAtOriginalExpiryError": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:f18bebc2af9703763b391d6d4f2195f4a5c47fc934faeec730a160cf356237ac!=94dfdc0a51971900ccbe73e2ffede6c604fa61622aebd027029c5d1d1ad8e9bf",
+        "originalExpiredReplayError": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:f18bebc2af9703763b391d6d4f2195f4a5c47fc934faeec730a160cf356237ac!=28d431dcd1db873c6f9a04d52453d2b129402872aad5d72f43c2f715197f6f72",
+        "versionOldCredError": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:f18bebc2af9703763b391d6d4f2195f4a5c47fc934faeec730a160cf356237ac!=fc5800439099e8dd450b01eb231e9fbc8a0dc13414d2be485c52b674acfb48d4",
+        "langsOldCredError": "MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:f18bebc2af9703763b391d6d4f2195f4a5c47fc934faeec730a160cf356237ac!=f2ac69ec3c696016faaa0a653d2c4065d40e1fac95881460c2313612600738fc",
+        "renewedOk": true
+      }
+    },
+    {
+      "id": "p1-delta-ttl-effective-policy-cap-fail-closed",
+      "pass": true,
+      "detail": {
+        "hugeTtlError": "GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL:fr-gray:999999994999>1209600000",
+        "overMaxTtlError": "GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL:fr-gray:2592000001>1209600000",
+        "effectiveTtlMs": 1209600000
+      }
+    },
+    {
+      "id": "p1-delta-lifecycle-disk-ttl-tamper-rejected-no-revival",
+      "pass": true,
+      "detail": {
+        "diskBaseOk": true,
+        "diskExtOk": true,
+        "lcExtReason": "ROLLBACK_TO_SEED:MACHINE_INTEGRITY_CREDENTIAL_INVALID:BOUND_TUPLE_HASH_MISMATCH:f18bebc2af9703763b391d6d4f2195f4a5c47fc934faeec730a160cf356237ac!=94dfdc0a51971900ccbe73e2ffede6c604fa61622aebd027029c5d1d1ad8e9bf",
+        "diskHugeOk": true,
+        "lcHugeReason": "ROLLBACK_TO_SEED:GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL:fr-gray:88888883888>1209600000"
       }
     },
     {

@@ -1225,6 +1225,67 @@ export function selectActiveGrayForLoad(
   };
 }
 
+export interface LexiconCredentialProofContextOptions {
+  readonly callerContext?: unknown;
+  readonly standbyPacks?: readonly LexiconPack[];
+}
+
+// Deterministic activation context bound into P1-4 proof contextDigest/boundTupleHash.
+// Canonical-only with no activeGray records and no standby packs returns callerContext/null to preserve legacy proof bytes.
+// Whenever activeGray records or standby packs exist, binds normalized activeGray records (incl. TTL
+// createdAt/expiresAt), registryVersion, grayObservationLanguages and normalized standby pack records.
+export function buildLexiconCredentialProofContext(
+  registry: unknown,
+  callerContextOrOptions: unknown = null,
+): unknown {
+  let callerContext: unknown = callerContextOrOptions;
+  let standbyPacks: readonly LexiconPack[] = [];
+  if (isRecord(callerContextOrOptions)
+    && (Object.prototype.hasOwnProperty.call(callerContextOrOptions, 'callerContext')
+      || Object.prototype.hasOwnProperty.call(callerContextOrOptions, 'standbyPacks'))) {
+    callerContext = callerContextOrOptions.callerContext ?? null;
+    const rawStandby = callerContextOrOptions.standbyPacks;
+    if (Array.isArray(rawStandby)) standbyPacks = rawStandby as readonly LexiconPack[];
+  }
+  const reg = isRecord(registry) ? registry : {};
+  const activeGrayRaw = Array.isArray(reg.activeGray) ? reg.activeGray : [];
+  const standbyRecords = standbyPacks
+    .filter((p) => p && typeof p === 'object')
+    .map((p) => ({
+      lang: typeof p.lang === 'string' ? p.lang : null,
+      packId: typeof p.packId === 'string' ? p.packId : null,
+      packVersion: typeof p.packVersion === 'string' ? p.packVersion : null,
+      contentHash: typeof p.contentHash === 'string' ? p.contentHash : null,
+    }))
+    .sort((a, b) => Buffer.compare(Buffer.from(canonicalJsonStrict(a), 'utf8'), Buffer.from(canonicalJsonStrict(b), 'utf8')));
+  if (activeGrayRaw.length === 0 && standbyRecords.length === 0) {
+    return callerContext === undefined ? null : callerContext;
+  }
+  const normalizedActiveGray = activeGrayRaw
+    .filter((r) => isRecord(r))
+    .map((r) => ({
+      lang: typeof r.lang === 'string' ? r.lang : null,
+      packId: typeof r.packId === 'string' ? r.packId : null,
+      packVersion: typeof r.packVersion === 'string' ? r.packVersion : null,
+      contentHash: typeof r.contentHash === 'string' ? r.contentHash : null,
+      createdAtEpochMs: typeof r.createdAtEpochMs === 'number' ? r.createdAtEpochMs : null,
+      expiresAtEpochMs: typeof r.expiresAtEpochMs === 'number' ? r.expiresAtEpochMs : null,
+    }))
+    .sort((a, b) => Buffer.compare(Buffer.from(canonicalJsonStrict(a), 'utf8'), Buffer.from(canonicalJsonStrict(b), 'utf8')));
+  const grayLangs = (Array.isArray(reg.grayObservationLanguages) ? reg.grayObservationLanguages : [])
+    .filter((x): x is string => typeof x === 'string')
+    .slice()
+    .sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
+  return {
+    contextVersion: 'evidence-lexicon-credential-proof-context-v1',
+    callerContext: callerContext === undefined ? null : callerContext,
+    registryVersion: typeof reg.registryVersion === 'string' ? reg.registryVersion : null,
+    grayObservationLanguages: grayLangs,
+    activeGray: normalizedActiveGray,
+    standbyRecords,
+  };
+}
+
 // Deterministic structural proof rerun over actual candidate pack bytes (P1-4).
 export interface StructuralProofResult {
   readonly proofVersion: string;

@@ -109,12 +109,21 @@ function proofCandidatePacksFor(registry, packs, nowEpochMs) {
   return [...canonicalPacks, ...grayPacks];
 }
 
-function makeCredentialForRegistry(registry, packs, nowEpochMs, keyPath, proofPacks = null) {
+function makeCredentialForRegistry(registry, packs, nowEpochMs, keyPath, proofPacksOrOptions = null) {
+  let proofPacks = null;
+  let standbyPacks = [];
+  if (Array.isArray(proofPacksOrOptions)) {
+    proofPacks = proofPacksOrOptions;
+  } else if (proofPacksOrOptions && typeof proofPacksOrOptions === 'object') {
+    proofPacks = proofPacksOrOptions.proofPacks || null;
+    standbyPacks = proofPacksOrOptions.standbyPacks || [];
+  }
   const activeRecords = registry.activeCanonical.map((r) => ({ packId: r.packId, packVersion: r.packVersion, contentHash: r.contentHash }));
   const composition = lv.computeActiveCompositionHashFromRecords(
     activeRecords, registry.parserSemanticsHash, registry.mergeSemanticsVersion,
   );
   const candidatePacks = proofPacks || proofCandidatePacksFor(registry, packs, nowEpochMs);
+  const proofContext = loader.buildLexiconCredentialProofContext(registry, { callerContext: null, standbyPacks });
   return ic.createMachineIntegrityCredential({
     keyPath,
     issuedAtEpochMs: 1700000000000,
@@ -125,7 +134,7 @@ function makeCredentialForRegistry(registry, packs, nowEpochMs, keyPath, proofPa
       budgetPolicyHash: pv.computeBudgetPolicyHash(pv.DEFAULT_BUDGET_POLICY),
       rolloutPolicyHash: pv.computeRolloutPolicyHash(pv.DEFAULT_ROLLOUT_POLICY),
       validatorCodeVersion: pv.VALIDATOR_CODE_VERSION,
-      proofResultHash: pv.computeDeterministicStructuralProofHash(candidatePacks),
+      proofResultHash: pv.computeDeterministicStructuralProofHash(candidatePacks, proofContext),
     },
   });
 }
@@ -279,6 +288,102 @@ function makeCredentialForRegistry(registry, packs, nowEpochMs, keyPath, proofPa
     canonicalPlusGray: pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, grayTtl]),
     canonicalPlusTamperedGray: pv.computeDeterministicStructuralProofHash([...seed.SEED_PACKS, tamperedGrayTtl]),
   });
+
+  // P1 delta: registry.activeGray TTL/registryVersion/grayObservationLanguages bound via context; TTL policy cap enforced.
+  {
+    const ttlShort = 10000;
+    const shortGray = makeGrayPack({ lang: 'fr', builtAtEpochMs: 5000, surface: 'bonjour' });
+    const shortReg = loader.buildFullExampleRegistry([shortGray], { ttlMs: ttlShort });
+    const shortExpires = 5000 + ttlShort;
+    const shortPacks = [...seed.SEED_PACKS, shortGray];
+    const shortCred = makeCredentialForRegistry(shortReg, shortPacks, shortExpires - 1, grayKey.keyPath);
+    const loadShort = (reg, now, cred = shortCred) => loader.loadLexiconRegistry({
+      registry: reg, packs: shortPacks, nowEpochMs: now,
+      integrityCredential: cred, keyPath: grayKey.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+    });
+    const baselineShort = loadShort(shortReg, 6000);
+    const baselineOk = baselineShort.activeGray.length === 1 && baselineShort.compiledGray.length === 1 && baselineShort.integrityVerification?.valid === true;
+    loader.releaseLoadedLexiconAccounting(baselineShort);
+    const ctx0 = loader.buildLexiconCredentialProofContext(shortReg);
+    const extendedReg = clone(shortReg);
+    extendedReg.activeGray[0].expiresAtEpochMs = shortExpires + 10 * ttlShort;
+    let extendOldCredError = null; let extendAtOriginalExpiryError = null;
+    try { loadShort(extendedReg, shortExpires - 1); } catch (e) { extendOldCredError = String(e.message); }
+    try { loadShort(extendedReg, shortExpires + 5); } catch (e) { extendAtOriginalExpiryError = String(e.message); }
+    let originalExpiredReplayError = null;
+    try { loadShort(shortReg, shortExpires); } catch (e) { originalExpiredReplayError = String(e.message); }
+    const versionReg = clone(shortReg); versionReg.registryVersion = '9.9.9';
+    let versionOldCredError = null;
+    try { loadShort(versionReg, 6000); } catch (e) { versionOldCredError = String(e.message); }
+    const langsReg = clone(shortReg); langsReg.grayObservationLanguages = ['fr', 'en'];
+    let langsOldCredError = null;
+    try { loadShort(langsReg, 6000); } catch (e) { langsOldCredError = String(e.message); }
+    const hugeReg = clone(shortReg); hugeReg.activeGray[0].expiresAtEpochMs = 999999999999;
+    let hugeTtlError = null;
+    try { loadShort(hugeReg, 6000); } catch (e) { hugeTtlError = String(e.message); }
+    const overMaxReg = clone(shortReg); overMaxReg.activeGray[0].expiresAtEpochMs = 5000 + 2592000001;
+    let overMaxTtlError = null;
+    try { loadShort(overMaxReg, 6000); } catch (e) { overMaxTtlError = String(e.message); }
+    const renewedReg = clone(shortReg); renewedReg.activeGray[0].expiresAtEpochMs = shortExpires + 1000;
+    const renewedCred = makeCredentialForRegistry(renewedReg, shortPacks, shortExpires + 500, grayKey.keyPath);
+    let renewedOk = false;
+    try {
+      const renewed = loadShort(renewedReg, shortExpires + 500, renewedCred);
+      renewedOk = renewed.activeGray.length === 1 && renewed.integrityVerification?.valid === true;
+      loader.releaseLoadedLexiconAccounting(renewed);
+    } catch { renewedOk = false; }
+    check('p1-delta-context-binds-activeGray-ttl-registry-version-gray-langs', baselineOk && ctx0 !== null
+      && typeof extendOldCredError === 'string' && extendOldCredError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID')
+      && typeof extendAtOriginalExpiryError === 'string' && extendAtOriginalExpiryError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID')
+      && typeof originalExpiredReplayError === 'string' && originalExpiredReplayError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID')
+      && typeof versionOldCredError === 'string' && versionOldCredError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID')
+      && typeof langsOldCredError === 'string' && langsOldCredError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID')
+      && renewedOk, {
+      baselineOk, contextDigestPinned: ctx0 !== null,
+      extendOldCredError, extendAtOriginalExpiryError, originalExpiredReplayError, versionOldCredError, langsOldCredError, renewedOk,
+    });
+    check('p1-delta-ttl-effective-policy-cap-fail-closed', typeof hugeTtlError === 'string' && hugeTtlError.includes('GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL')
+      && typeof overMaxTtlError === 'string' && overMaxTtlError.includes('GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL'), {
+      hugeTtlError, overMaxTtlError, effectiveTtlMs: Math.min(pv.DEFAULT_BUDGET_POLICY.proposalStoreLimits.defaultTtlMs, pv.DEFAULT_BUDGET_POLICY.proposalStoreLimits.maxTtlMs),
+    });
+
+    // Full LexiconRuntimeLifecycle disk end-to-end: modify registry.json expires TTL after signing -> no revival, rollback seed.
+    const diskRoot = tempDir('mebular-u2-delta-lifecycle-');
+    const lexDir = path.join(diskRoot, 'lexicon');
+    fs.mkdirSync(path.join(lexDir, 'packs'), { recursive: true });
+    const diskKey = ic.generateLocalIntegrityKey({ dir: path.join(lexDir, 'keys') });
+    const diskReg = loader.buildFullExampleRegistry([shortGray], { ttlMs: ttlShort });
+    const diskPacks = [...seed.SEED_PACKS, shortGray];
+    const diskCred = makeCredentialForRegistry(diskReg, diskPacks, 6000, diskKey.keyPath);
+    fs.writeFileSync(path.join(lexDir, 'registry.json'), JSON.stringify(diskReg));
+    fs.writeFileSync(path.join(lexDir, 'packs', 'seed-and-gray.json'), JSON.stringify(diskPacks));
+    fs.writeFileSync(path.join(lexDir, 'integrity-credential.json'), JSON.stringify(diskCred));
+    const lcBase = loader.createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: 6000 });
+    const lcBaseLoaded = lcBase.load();
+    const diskBaseOk = lcBaseLoaded.activeGray.length === 1 && lcBaseLoaded.integrityVerification?.valid === true && lcBase.getStats().fallbackReason === null;
+    lcBase.dispose();
+    const diskExtended = clone(diskReg);
+    diskExtended.activeGray[0].expiresAtEpochMs = shortExpires + 10 * ttlShort;
+    fs.writeFileSync(path.join(lexDir, 'registry.json'), JSON.stringify(diskExtended));
+    const lcExt = loader.createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: shortExpires + 5 });
+    const lcExtLoaded = lcExt.load();
+    const lcExtReason = String(lcExt.getStats().fallbackReason || '');
+    const diskExtOk = lcExtLoaded.activeGray.length === 0 && lcExtLoaded.compiledGray.length === 0
+      && lcExtReason.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID');
+    lcExt.dispose();
+    const diskHuge = clone(diskReg);
+    diskHuge.activeGray[0].expiresAtEpochMs = 88888888888;
+    fs.writeFileSync(path.join(lexDir, 'registry.json'), JSON.stringify(diskHuge));
+    const lcHuge = loader.createLexiconRuntimeLifecycle({ dataDir: lexDir, nowEpochMs: shortExpires + 1 });
+    const lcHugeLoaded = lcHuge.load();
+    const lcHugeReason = String(lcHuge.getStats().fallbackReason || '');
+    const diskHugeOk = lcHugeLoaded.activeGray.length === 0 && lcHugeLoaded.compiledGray.length === 0
+      && lcHugeReason.includes('GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL');
+    lcHuge.dispose();
+    check('p1-delta-lifecycle-disk-ttl-tamper-rejected-no-revival', diskBaseOk && diskExtOk && diskHugeOk, {
+      diskBaseOk, diskExtOk, lcExtReason, diskHugeOk, lcHugeReason,
+    });
+  }
   loader.releaseLoadedLexiconAccounting(keptLoaded);
   loader.releaseLoadedLexiconAccounting(expiredLoaded);
   const unknownReg = clone(seed.SEED_REGISTRY); unknownReg.activeCanonical[0].lang = 'fr';
@@ -637,6 +742,18 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   loader.releaseLoadedLexiconAccounting(standbyLoaded);
   check('budget-p1-2-release-accounting-zero', standbyLoaded.accountant.totalBytes === 0, standbyLoaded.accountant.getUsage());
 
+  // P2 delta: ByteAccountant listener Set supports multiple independent subscribers without overwriting.
+  const listenerAcct = new lb.ByteAccountant({ maxCanonicalStandbyCompiledBytes: 1024, lruEvictionBatchBytes: 1024 });
+  const seenA = []; const seenB = [];
+  const offA = listenerAcct.addEvictionListener((r) => seenA.push(r.id));
+  listenerAcct.addEvictionListener((r) => seenB.push(r.id));
+  listenerAcct.allocate('standbyCompiled', 'la', 512);
+  listenerAcct.allocate('standbyCompiled', 'lb', 512);
+  listenerAcct.allocate('standbyCompiled', 'lc', 512);
+  offA();
+  listenerAcct.allocate('standbyCompiled', 'ld', 512);
+  check('budget-p2-listener-set-multiple-subscribers-independent', seenA.join(',') === 'la' && seenB.join(',') === 'la,lb', { seenA, seenB });
+
   // Lifecycle with 100 duplicate standby packs must fail closed to seed quickly with bounded actual memory.
   const dupLifecycleRoot = tempDir('mebular-u2-dup-lifecycle-');
   const dupLexDir = path.join(dupLifecycleRoot, 'lexicon');
@@ -790,6 +907,38 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   } catch (e) { nsGrayTamperedError = String(e.message); }
   check('p1-1-non-seed-old-gray-credential-rejects-tampered-gray', typeof nsGrayTamperedError === 'string' && nsGrayTamperedError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID'), { error: nsGrayTamperedError });
 
+  // P2 delta: standby canonical packs bound in credential context when credential is required; replacement invalidates old credential.
+  const standbyA = makeStandbyPack('zz-standby-p2', 777);
+  const standbyB = makeStandbyPack('zz-standby-p2', 888);
+  const nsStandbyPacksA = [...packs, standbyA];
+  const nsStandbyCred = makeCredentialForRegistry(registry, nsStandbyPacksA, 1000, generated.keyPath, {
+    proofPacks: packs, standbyPacks: [standbyA],
+  });
+  let standbyBindOk = false; let standbyReplaceError = null;
+  try {
+    const nsStandbyLoaded = loader.loadLexiconRegistry({
+      registry, packs: nsStandbyPacksA, nowEpochMs: 1000,
+      integrityCredential: nsStandbyCred, keyPath: generated.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+    });
+    standbyBindOk = nsStandbyLoaded.standbyCompiled.length === 1 && nsStandbyLoaded.integrityVerification?.valid === true;
+    loader.releaseLoadedLexiconAccounting(nsStandbyLoaded);
+  } catch (e) { standbyBindOk = false; }
+  try {
+    loader.loadLexiconRegistry({
+      registry, packs: [...packs, standbyB], nowEpochMs: 1000,
+      integrityCredential: nsStandbyCred, keyPath: generated.keyPath, recomputeProofHash: pv.computeDeterministicStructuralProofHash,
+    });
+  } catch (e) { standbyReplaceError = String(e.message); }
+  const seedStandbyAccepted = loader.loadLexiconRegistry({ registry: seed.SEED_REGISTRY, packs: [...seed.SEED_PACKS, standbyA], nowEpochMs: 1000 });
+  const seedStandbyAcceptedOk = seedStandbyAccepted.seedEquivalent === true && seedStandbyAccepted.standbyCompiled.length === 1
+    && seedStandbyAccepted.integrityVerification === null;
+  loader.releaseLoadedLexiconAccounting(seedStandbyAccepted);
+  check('p2-standby-bound-in-credential-context-when-required', standbyBindOk
+    && typeof standbyReplaceError === 'string' && standbyReplaceError.includes('MACHINE_INTEGRITY_CREDENTIAL_INVALID')
+    && seedStandbyAcceptedOk && standbyA.contentHash !== standbyB.contentHash, {
+    standbyBindOk, standbyReplaceError, seedStandbyAcceptedRisk: 'seed canonical + local standby canonical loads without credential (standby is not active; U2 has no standby activation path; future activation must re-verify credential+proof before use)',
+  });
+
   writeJson('credential-verification.json', {
     schemaVersion: 'u2-credential-verification-v1', pass: checks.every((c) => c.pass),
     platform: process.platform, posixModeUidEnforced: isPosix,
@@ -804,7 +953,7 @@ console.log(JSON.stringify({ base, after1, after2, deltaBytes: after2 - after1, 
   try { selfTestReport = JSON.parse(ciSelftest.stdout); } catch { selfTestReport = { parseError: ciSelftest.stderr }; }
   const ciSrc = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
   const ciJobPresent = ciSrc.includes('external-pack-release-policy:') && ciSrc.includes('verify-external-pack-release-policy-ci.mjs') && ciSrc.includes('PACK_POLICY_BASE_SHA');
-  check('o6-ci-job-real-dco-mit-selftest-32-cases', ciSelftest.status === 0 && selfTestReport.pass === true && selfTestReport.caseCount >= 32 && selfTestReport.passedCases === selfTestReport.caseCount, {
+  check('o6-ci-job-real-dco-mit-selftest-34-cases', ciSelftest.status === 0 && selfTestReport.pass === true && selfTestReport.caseCount >= 34 && selfTestReport.passedCases === selfTestReport.caseCount, {
     exitCode: ciSelftest.status, caseCount: selfTestReport.caseCount, passedCases: selfTestReport.passedCases,
   });
   check('ci-workflow-external-pack-policy-job-present-fail-closed', ciJobPresent && !ciSrc.includes('git fetch --no-tags origin "$PACK_POLICY_BASE_SHA" || true')

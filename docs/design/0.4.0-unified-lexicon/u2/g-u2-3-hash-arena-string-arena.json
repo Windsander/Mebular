@@ -14,8 +14,8 @@
         "falsePositives": 0,
         "maxInsertProbes": 15,
         "maxGetProbes": 16,
-        "insertMs": 49.94,
-        "lookupMs": 22.84
+        "insertMs": 62.61,
+        "lookupMs": 26.17
       }
     },
     {

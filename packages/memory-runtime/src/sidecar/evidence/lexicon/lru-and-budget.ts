@@ -117,7 +117,7 @@ export class ByteAccountant {
   };
   private seqCounter = 0;
   private evictionHistory: ByteAccountantEvictionRecord[] = [];
-  private evictionListener: ByteAccountantEvictionListener | null;
+  private readonly evictionListeners: Set<ByteAccountantEvictionListener> = new Set();
 
   constructor(options: ByteAccountantOptions = {}) {
     const active = options.maxCanonicalActiveCompiledBytes ?? LEXICON_ACTIVE_COMPILED_BUDGET_BYTES;
@@ -144,16 +144,24 @@ export class ByteAccountant {
       total,
       lruEvictionBatchBytes: batch,
     });
-    this.evictionListener = options.onEviction ?? null;
+    if (typeof options.onEviction === 'function') this.evictionListeners.add(options.onEviction);
   }
 
+  addEvictionListener(listener: ByteAccountantEvictionListener): () => void {
+    this.evictionListeners.add(listener);
+    return () => { this.evictionListeners.delete(listener); };
+  }
+
+  // Backwards-compatible single-listener setter (replaces all existing listeners).
   setEvictionListener(listener: ByteAccountantEvictionListener | null): void {
-    this.evictionListener = listener;
+    this.evictionListeners.clear();
+    if (typeof listener === 'function') this.evictionListeners.add(listener);
   }
 
   private emitEviction(record: ByteAccountantEvictionRecord): void {
-    if (!this.evictionListener) return;
-    try { this.evictionListener(record); } catch { /* eviction listener must never break accounting */ }
+    for (const listener of [...this.evictionListeners]) {
+      try { listener(record); } catch { /* eviction listeners must never break accounting */ }
+    }
   }
 
   private layerLimit(layer: ByteAccountantLayer): number {

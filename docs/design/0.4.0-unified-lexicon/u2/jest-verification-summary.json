@@ -79,27 +79,27 @@
     },
     {
       "name": "u2-control-plane-and-perf-suites",
-      "expectedTotal": 19,
+      "expectedTotal": 20,
       "expectedSuites": 2,
-      "total": 19,
-      "passed": 19,
+      "total": 20,
+      "passed": 20,
       "failed": 0,
       "pending": 0,
       "todo": 0,
       "suites": [
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
-          "total": 18,
-          "passed": 18,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+          "total": 1,
+          "passed": 1,
           "failed": 0,
           "pending": 0,
           "todo": 0,
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
-          "total": 1,
-          "passed": 1,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+          "total": 19,
+          "passed": 19,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -164,11 +164,11 @@
   ],
   "existingU1N1Total": 211,
   "existingU1N1Passed": 211,
-  "u2Total": 19,
-  "u2Passed": 19,
-  "totalTests": 230,
-  "totalPassed": 230,
+  "u2Total": 20,
+  "u2Passed": 20,
+  "totalTests": 231,
+  "totalPassed": 231,
   "totalFailed": 0,
   "pass": true,
-  "note": "Existing U1/N1 211 Jest tests + U2 19 new tests all pass; raw --json outputs kept outside repo."
+  "note": "Existing U1/N1 211 Jest tests + U2 20 new tests all pass; raw --json outputs kept outside repo."
 }

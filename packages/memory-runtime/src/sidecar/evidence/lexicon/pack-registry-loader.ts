@@ -15,6 +15,7 @@ import {
   DEFAULT_ROLLOUT_POLICY,
   VALIDATOR_CODE_VERSION,
   computeBudgetPolicyHash,
+  buildLexiconCredentialProofContext,
   computeDeterministicStructuralProofHash,
   computeRolloutPolicyHash,
   selectActiveGrayForLoad,
@@ -44,6 +45,7 @@ import {
   type LexiconView,
 } from './lexicon-view.js';
 import { SEED_PACKS, SEED_REGISTRY } from './seed-packs.js';
+export { buildLexiconCredentialProofContext } from './pack-validator.js';
 
 export const SEED_FALLBACK_CANONICAL_COMPOSITION_HASH = SEED_REGISTRY.fallbackCanonicalCompositionHash;
 export const MAX_CANONICAL_PACKS_REGISTERED = 32;
@@ -162,6 +164,7 @@ export interface LoadedLexiconRegistry {
   readonly seedEquivalent: boolean;
   readonly accountant: ByteAccountant;
   readonly accountingEntries: readonly { layer: 'activeCompiled' | 'standbyCompiled' | 'grayCompiled' | 'stringArena'; id: string }[];
+  readonly removeAccountingListener?: () => void;
   readonly integrityVerification: VerifyMachineIntegrityCredentialResult | null;
 }
 
@@ -212,7 +215,7 @@ function allocateCompiledIndex(
 }
 
 export function releaseLoadedLexiconAccounting(loaded: LoadedLexiconRegistry): number {
-  loaded.accountant.setEvictionListener(null);
+  if (typeof loaded.removeAccountingListener === 'function') loaded.removeAccountingListener();
   let freed = 0;
   for (const entry of loaded.accountingEntries) {
     freed += loaded.accountant.free(entry.layer, entry.id);
@@ -240,6 +243,30 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
   const rolloutValidation = validateRolloutPolicy(rolloutPolicy, { ajv: useAjv });
   if (!rolloutValidation.ok) throw new Error(`ROLLOUT_POLICY_VALIDATION_FAILED:${rolloutValidation.errors.join(';')}`);
   const rolloutPolicyHash = computeRolloutPolicyHash(rolloutPolicy);
+
+  // §8.7 TTL policy bound: expiresAt - createdAt must be positive (invalid clocks handled by select)
+  // and must never exceed effectiveTtlMs = min(defaultTtlMs, maxTtlMs) from budgetPolicy.proposalStoreLimits.
+  const proposalStoreLimitsRaw = budgetPolicy.proposalStoreLimits;
+  const proposalStoreLimits = proposalStoreLimitsRaw && typeof proposalStoreLimitsRaw === 'object'
+    ? proposalStoreLimitsRaw as Record<string, unknown>
+    : null;
+  const defaultTtlMs = proposalStoreLimits?.defaultTtlMs;
+  const maxTtlMs = proposalStoreLimits?.maxTtlMs;
+  if (typeof defaultTtlMs !== 'number' || !Number.isSafeInteger(defaultTtlMs) || defaultTtlMs <= 0
+    || typeof maxTtlMs !== 'number' || !Number.isSafeInteger(maxTtlMs) || maxTtlMs <= 0) {
+    throw new Error('BUDGET_POLICY_GRAY_TTL_INVALID');
+  }
+  const effectiveGrayTtlMs = Math.min(defaultTtlMs, maxTtlMs);
+  for (const rec of registry.activeGray) {
+    const created = rec.createdAtEpochMs;
+    const expires = rec.expiresAtEpochMs;
+    if (typeof created === 'number' && typeof expires === 'number' && Number.isFinite(created) && Number.isFinite(expires)) {
+      const ttlSpan = expires - created;
+      if (ttlSpan > effectiveGrayTtlMs) {
+        throw new Error(`GRAY_TTL_EXCEEDS_POLICY_EFFECTIVE_TTL:${rec.packId}:${ttlSpan}>${effectiveGrayTtlMs}`);
+      }
+    }
+  }
 
   if (registry.mergeSemanticsVersion !== MERGE_SEMANTICS_VERSION) {
     throw new Error(`MERGE_SEMANTICS_VERSION_MISMATCH:${registry.mergeSemanticsVersion}`);
@@ -370,6 +397,10 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
       throw new Error('MACHINE_INTEGRITY_CREDENTIAL_REQUIRED');
     }
     const proofCandidatePacks = [...activeCanonicalPacks, ...grayPacksKept];
+    const proofContext = buildLexiconCredentialProofContext(registry, {
+      callerContext: options.context ?? null,
+      standbyPacks,
+    });
     const verifyOptions: VerifyMachineIntegrityCredentialOptions = {
       credential: options.integrityCredential,
       keyBytes: options.keyBytes,
@@ -382,7 +413,7 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
       validatorCodeVersion: options.validatorCodeVersion ?? VALIDATOR_CODE_VERSION,
       proofResultHash: options.proofResultHash,
       candidatePacks: proofCandidatePacks,
-      context: options.context,
+      context: proofContext,
       recomputeProofHash: options.recomputeProofHash,
       ajvCredentialValidate: options.ajvCredentialValidate,
     };
@@ -416,10 +447,11 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
     }
     if (info.stringsId) accountant.free('stringArena', info.stringsId);
   };
+  let removeAccountingListener: () => void = () => {};
   try {
   // Compile actual pack indexes via HashArena + StringArena and register in ByteAccountant.
   // Every retained index has a unique ledger id; LRU eviction callbacks remove strong references + string ledger together.
-  accountant.setEvictionListener((record) => {
+  removeAccountingListener = accountant.addEvictionListener((record) => {
     if (record.layer !== 'standbyCompiled' && record.layer !== 'grayCompiled') return;
     evictLiveIndex(record.id);
   });
@@ -501,6 +533,7 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
     seedEquivalent,
     accountant,
     accountingEntries,
+    removeAccountingListener,
     integrityVerification,
   };
   if (typeof options.verifyActivationCredential === 'function') {
@@ -514,7 +547,7 @@ export function loadLexiconRegistry(options: LoadLexiconRegistryOptions): Loaded
   }
   return loaded;
   } catch (error) {
-    accountant.setEvictionListener(null);
+    removeAccountingListener();
     for (const entry of accountingEntries) {
       try { accountant.free(entry.layer, entry.id); } catch { /* ignore cleanup errors */ }
     }

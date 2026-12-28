@@ -1,7 +1,7 @@
 {
   "schemaVersion": "u1-fast-differential-5m-v1",
   "N": 5000000,
-  "durationMs": 95036,
+  "durationMs": 98574,
   "comparisons": 5000000,
   "diffs": {
     "fold": 0,

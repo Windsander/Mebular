@@ -60,23 +60,17 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-const PACK_ENVELOPE_KEYS = new Set([
-  'schemaVersion', 'packId', 'packVersion', 'tier', 'lang', 'script', 'extendsPacks', 'compatibility',
-  'indexMode', 'budget', 'entries', 'provenance', 'contentHash',
-]);
-
+// Structural pack envelope detection only (never bare 'unified-lexicon' schemaVersion substring matching):
+// non-pack evidence/ledger JSON with schemaVersion like unified-lexicon-n1-* must NOT be treated as packs.
 function looksLikePack(obj) {
   if (!isRecord(obj)) return false;
-  const schemaVersion = obj.schemaVersion;
-  if (typeof schemaVersion === 'string' && /unified-lexicon|mebular.*pack/iu.test(schemaVersion)) return true;
-  if (typeof obj.packId === 'string'
-    && (obj.tier !== undefined || obj.entries !== undefined || obj.contentHash !== undefined || obj.provenance !== undefined)) {
-    return true;
-  }
-  if (obj.schemaVersion !== undefined && obj.entries !== undefined && obj.contentHash !== undefined) return true;
-  const keys = Object.keys(obj);
-  if (keys.includes('schemaVersion') && keys.every((k) => PACK_ENVELOPE_KEYS.has(k))) return true;
-  return false;
+  const hasPackEnvelope = typeof obj.packId === 'string'
+    && typeof obj.packVersion === 'string'
+    && (obj.tier === 'canonical' || obj.tier === 'gray')
+    && Array.isArray(obj.entries)
+    && typeof obj.contentHash === 'string';
+  if (!hasPackEnvelope) return false;
+  return true;
 }
 
 function inspectChangedJsonFile(repoRoot, rel) {
@@ -227,12 +221,15 @@ async function runSelfTest() {
     writeFileSync(join(fileTestDir, 'bad.json'), '{');
     const badInspect = inspectChangedJsonFile(fileTestDir, 'bad.json');
     record('malformed-json-file-fail-closed', badInspect.errors.length === 0, false, badInspect.errors);
-    writeFileSync(join(fileTestDir, 'wrong.json'), JSON.stringify({ schemaVersion: 'unified-lexicon-v0', packId: 'x', tier: 'canonical', entries: [] }));
+    writeFileSync(join(fileTestDir, 'wrong.json'), JSON.stringify({ schemaVersion: 'unified-lexicon-v0', packId: 'x', packVersion: '1.0.0', tier: 'canonical', entries: [], contentHash: '0'.repeat(64) }));
     const wrongInspect = inspectChangedJsonFile(fileTestDir, 'wrong.json');
     record('wrong-schema-version-json-fail-closed', wrongInspect.errors.length === 0, false, wrongInspect.errors);
     writeFileSync(join(fileTestDir, 'good.json'), JSON.stringify(ext));
     const goodInspect = inspectChangedJsonFile(fileTestDir, 'good.json');
     record('valid-pack-json-inspection-passes', goodInspect.errors.length === 0 && goodInspect.packs.length === 1, true, goodInspect.errors);
+    writeFileSync(join(fileTestDir, 'n1-summary.json'), JSON.stringify({ schemaVersion: 'unified-lexicon-n1-verification-summary-v1', pass: true }));
+    const n1Inspect = inspectChangedJsonFile(fileTestDir, 'n1-summary.json');
+    record('non-pack-unified-lexicon-json-not-misclassified', n1Inspect.errors.length === 0 && n1Inspect.packs.length === 0, true, n1Inspect.errors);
   } finally {
     rmSync(fileTestDir, { recursive: true, force: true });
   }
@@ -261,7 +258,7 @@ async function runSelfTest() {
     mkdirSync(join(tempRepo, 'packages/memory-runtime'), { recursive: true });
     symlinkSync(join(ROOT, 'packages/memory-runtime/dist'), join(tempRepo, 'packages/memory-runtime/dist'), 'dir');
     writeFileSync(join(tempRepo, 'bad-pack.json'), '{');
-    writeFileSync(join(tempRepo, 'wrong-schema-pack.json'), JSON.stringify({ schemaVersion: 'unified-lexicon-v0', packId: 'x', tier: 'canonical', entries: [] }));
+    writeFileSync(join(tempRepo, 'wrong-schema-pack.json'), JSON.stringify({ schemaVersion: 'unified-lexicon-v0', packId: 'x', packVersion: '1.0.0', tier: 'canonical', entries: [], contentHash: '0'.repeat(64) }));
     runGit(['add', '-A']);
     runGit(['commit', '-q', '-m', 'add malformed pack files\n\nSigned-off-by: Test <test@example.invalid>\n']);
     const headSha = runGit(['rev-parse', 'HEAD']);
@@ -274,6 +271,44 @@ async function runSelfTest() {
       false, [output.slice(0, 400)]);
   } finally {
     rmSync(tempRepo, { recursive: true, force: true });
+  }
+
+  // CLI positive: diff containing ONLY non-pack unified-lexicon-n1-* evidence JSON must exit 0, fileErrors=[], pass=true.
+  const nonPackRepo = mkdtempSync(join(tmpdir(), 'u2-o6-selftest-nonpack-repo-'));
+  try {
+    const runGit = (args) => execFileSync('git', args, { cwd: nonPackRepo, encoding: 'utf8' }).trim();
+    runGit(['init', '-q']);
+    runGit(['config', 'user.name', 'O6 SelfTest']);
+    runGit(['config', 'user.email', 'o6@example.invalid']);
+    writeFileSync(join(nonPackRepo, 'README.md'), 'base\n');
+    runGit(['add', '-A']);
+    runGit(['commit', '-q', '-m', 'base commit']);
+    const baseSha = runGit(['rev-parse', 'HEAD']);
+    mkdirSync(join(nonPackRepo, 'packages/memory-runtime'), { recursive: true });
+    symlinkSync(join(ROOT, 'packages/memory-runtime/dist'), join(nonPackRepo, 'packages/memory-runtime/dist'), 'dir');
+    mkdirSync(join(nonPackRepo, 'docs/design/0.4.0-unified-lexicon/n1'), { recursive: true });
+    writeFileSync(join(nonPackRepo, 'docs/design/0.4.0-unified-lexicon/n1/n1-verification-summary.json'), JSON.stringify({
+      schemaVersion: 'unified-lexicon-n1-verification-summary-v1', pass: true, evidence: {},
+    }));
+    writeFileSync(join(nonPackRepo, 'docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json'), JSON.stringify({
+      schemaVersion: 'unified-lexicon-n1-naming-migration-ledger-v1', symbolMappings: [],
+    }));
+    writeFileSync(join(nonPackRepo, 'budget-policy.json'), JSON.stringify({
+      schemaVersion: 'unified-lexicon-budget-policy-v1', maxCanonicalPacksRegistered: 32,
+    }));
+    runGit(['add', '-A']);
+    runGit(['commit', '-q', '-m', 'update non-pack unified-lexicon evidence json']);
+    const headSha = runGit(['rev-parse', 'HEAD']);
+    const nonPackRun = spawnSync(process.execPath, [SCRIPT_PATH, '--repo', nonPackRepo, '--base', baseSha, '--head', headSha], {
+      cwd: ROOT, encoding: 'utf8', timeout: 60000,
+    });
+    let parsed = null;
+    try { parsed = JSON.parse(nonPackRun.stdout || ''); } catch { parsed = null; }
+    record('cli-non-pack-unified-lexicon-json-diff-passes',
+      nonPackRun.status === 0 && Boolean(parsed) && parsed.pass === true && Array.isArray(parsed.fileErrors) && parsed.fileErrors.length === 0 && parsed.changedPackCount === 0,
+      true, [String(nonPackRun.stdout || nonPackRun.stderr || '').slice(0, 400)]);
+  } finally {
+    rmSync(nonPackRepo, { recursive: true, force: true });
   }
 
   const report = {

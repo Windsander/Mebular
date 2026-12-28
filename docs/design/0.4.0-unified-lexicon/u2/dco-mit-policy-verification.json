@@ -6,8 +6,8 @@
   "ciJobPresent": true,
   "selfTest": {
     "exitCode": 0,
-    "caseCount": 32,
-    "passedCases": 32,
+    "caseCount": 34,
+    "passedCases": 34,
     "pass": true,
     "cases": [
       {
@@ -276,6 +276,13 @@
         "errors": []
       },
       {
+        "name": "non-pack-unified-lexicon-json-not-misclassified",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
         "name": "cli-invalid-base-ref-fails-closed",
         "expectedOk": false,
         "actualOk": false,
@@ -299,19 +306,28 @@
         "actualOk": false,
         "pass": true,
         "errors": [
-          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"d9cc0591a68d3205cc1c2cf50280c50fd602f372\",\n  \"head\": \"ff109ef2634af34be8737d438ce831205a929958\",\n  \"mergeBase\": \"d9cc0591a68d3205cc1c2cf50280c50fd602f372\",\n  \"changedFileCount\": 3,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": true,\n  \"fileErrors\": [\n    \"INVALID_JSON_FILE:bad-pack.json:Expect"
+          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"6110857fc0dc9a5357e1b4267eeebe6e4171bf5e\",\n  \"head\": \"5d8e46e933c691a9bb8531b6d744dc0bfbf2e75c\",\n  \"mergeBase\": \"6110857fc0dc9a5357e1b4267eeebe6e4171bf5e\",\n  \"changedFileCount\": 3,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": true,\n  \"fileErrors\": [\n    \"INVALID_JSON_FILE:bad-pack.json:Expect"
+        ]
+      },
+      {
+        "name": "cli-non-pack-unified-lexicon-json-diff-passes",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": [
+          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"7d126253185693980c306f957e3e5609abbcdcab\",\n  \"head\": \"fa1c08d09971f605e87bc32bb41c16236dac8145\",\n  \"mergeBase\": \"7d126253185693980c306f957e3e5609abbcdcab\",\n  \"changedFileCount\": 4,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": false,\n  \"fileErrors\": [],\n  \"checks\": [],\n  \"pass\": true\n}\n"
         ]
       }
     ]
   },
   "checks": [
     {
-      "id": "o6-ci-job-real-dco-mit-selftest-32-cases",
+      "id": "o6-ci-job-real-dco-mit-selftest-34-cases",
       "pass": true,
       "detail": {
         "exitCode": 0,
-        "caseCount": 32,
-        "passedCases": 32
+        "caseCount": 34,
+        "passedCases": 34
       }
     },
     {

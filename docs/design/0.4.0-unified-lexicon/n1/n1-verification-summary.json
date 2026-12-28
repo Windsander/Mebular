@@ -280,9 +280,9 @@
     },
     "jestSummary": {
       "pass": true,
-      "totalExpectedTests": 211,
-      "totalTests": 211,
-      "totalPassed": 211,
+      "totalExpectedTests": 213,
+      "totalTests": 213,
+      "totalPassed": 213,
       "totalFailed": 0,
       "totalBlocked": 0,
       "groups": {
@@ -295,9 +295,9 @@
           "pass": true
         },
         "verify-runner": {
-          "expectedTotal": 9,
-          "total": 9,
-          "passed": 9,
+          "expectedTotal": 11,
+          "total": 11,
+          "passed": 11,
           "failed": 0,
           "blocked": 0,
           "pass": true

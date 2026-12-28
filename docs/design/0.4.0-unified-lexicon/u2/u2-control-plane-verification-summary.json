@@ -1,6 +1,6 @@
 {
   "schemaVersion": "u2-control-plane-verification-summary-v1",
-  "generatedAt": "2026-12-28T16:09:27.014Z",
+  "generatedAt": "2026-12-28T17:09:23.550Z",
   "reports": {
     "g-u2-1-pack-registry-loader.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-1-pack-registry-loader.json",
@@ -14,42 +14,42 @@
     },
     "g-u2-3-hash-arena-string-arena.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json",
-      "sha256": "abecc1d42f2cfa5b60f2f50d4523b5a8f1d4ef9ad1060c8f7471f90ef000b8f2",
+      "sha256": "9c67954e4d674eec8e1cd0c5a16d40d93e298394db955eb834c367e5821cf7c2",
       "pass": true
     },
     "g-u2-4-byte-accountant-lru-gc.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json",
-      "sha256": "7697c23a3c1076a8c6d905a471fa388c49fe9f147b041efaf47fdca374f28d4c",
+      "sha256": "6b9096e3fe247a790339dc524bc62f835441351979055c6b4057369e2b1a41bd",
       "pass": true
     },
     "g-u2-5-credential-dco-mit-purity.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json",
-      "sha256": "d3520de1bbf753b7c102409a0ec4684ad0ffdcd8016279712af7d73d76b2d22e",
+      "sha256": "e0ec651199b904fdd5868e44a6e1fe7c63f99fd10a60a72aedbdf3fe217ebe61",
       "pass": true
     },
     "gunzip-bomb-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json",
-      "sha256": "81f519eb861a4b883b649da314acbbe1e9a1314f7813ccb1f6ebc85997bb87f2",
+      "sha256": "75860e6fab0a16bc6783a28a42a8cb2fa45d83f1e7d37f1f748dad85037e0921",
       "pass": true
     },
     "64mb-heap-gate.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json",
-      "sha256": "7b3b2f83099992bf4b60ef116f7732ebf42d8caf8a1552af8a59942c62a22109",
+      "sha256": "921cf322f3d9e4cd624d2fe74895c5edd0ca59e8b93d2ceaa412e7c07af0434c",
       "pass": true
     },
     "budget-lru-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json",
-      "sha256": "c36eb2a1d651156290ad7abecd1e169ae336de58c91d3b6858a654705cdb5a33",
+      "sha256": "e3f8ca4fa3cdef767881dc901f137b2eef46cc5717a5315505a2ea32a0ebf97b",
       "pass": true
     },
     "credential-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/credential-verification.json",
-      "sha256": "2fbac9963b7235e4c6b405cf1b08dd6c99fe96e134cac2f9634593b1b825722c",
+      "sha256": "d320895b1bdf264d57f6c3ecf094935d6965aa812b02490c0c4d7f163bdf157d",
       "pass": true
     },
     "dco-mit-policy-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json",
-      "sha256": "0c67f30c1591c21d6c2f4b6e22e4d4cb7c49b705d3094c25e8f21e899a7cc842",
+      "sha256": "b96b2ea252f189cd3707865de2212ed6dd75977dc4b39a49a549e9db58fdd59c",
       "pass": true
     },
     "layout-verification.json": {

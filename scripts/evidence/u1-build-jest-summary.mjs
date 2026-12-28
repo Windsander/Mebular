@@ -7,7 +7,7 @@ import { ROOT, BASE_COMMIT, readJson, sha256Buffer, writeReport } from './u1-ver
 const rawDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/u1');
 const groups = [
   { name: 'evidence-7-suites', files: ['jest-evidence-6suites.json', 'jest-evidence-perf.json'], expectedTotal: 175, expectedSuites: 7 },
-  { name: 'verify-runner', files: ['jest-verify-runner.json'], expectedTotal: 9, expectedSuites: 1 },
+  { name: 'verify-runner', files: ['jest-verify-runner.json'], expectedTotal: 11, expectedSuites: 1 },
   { name: 'integration-memory-extraction-b1', files: ['jest-integration.json'], expectedTotal: 27, expectedSuites: 2 },
 ];
 const summaries = {};

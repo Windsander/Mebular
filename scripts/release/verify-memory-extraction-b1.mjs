@@ -215,6 +215,13 @@ const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
 // Base tree hash excluding the authorized U1 file set (including .github/workflows/ci.yml added by the 35m CI timeout fix).
 const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = 'dfd6fb77e4b64b7266b095dc7c34e199b36619800b8c503179b0c60cfeac8bca';
+// Packaging scope files added to the whitelist for the U2 ajv runtime dependency fix.
+// Whitelist path authorization alone is insufficient: both files must remain
+// byte-identical to the reviewed packaging fix in repo-clean and clean-archive paths.
+const MEMORY_RUNTIME_PACKAGE_JSON_REL = 'packages/memory-runtime/package.json';
+const MEMORY_RUNTIME_PACKAGE_JSON_SHA256 = '2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699';
+const PACKAGE_LOCK_REL = 'package-lock.json';
+const PACKAGE_LOCK_SHA256 = '3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";
@@ -435,6 +442,21 @@ function w1RevertN1IntegrationIdentifierRename(patchedText) {
 }
 
 function verifyW1ScopeStatic() {
+  // Track B P1-1: package.json/package-lock.json are whitelisted, so pin their
+  // exact bytes unconditionally before either repo or clean-archive branch.
+  const memoryRuntimePackageJsonPath = join(ROOT, MEMORY_RUNTIME_PACKAGE_JSON_REL);
+  assert(existsSync(memoryRuntimePackageJsonPath),
+    `MEMORY_RUNTIME_PACKAGE_JSON_MISSING:${MEMORY_RUNTIME_PACKAGE_JSON_REL}`);
+  const memoryRuntimePackageJsonSha256 = sha256File(memoryRuntimePackageJsonPath);
+  const memoryRuntimePackageJsonPinOk = memoryRuntimePackageJsonSha256 === MEMORY_RUNTIME_PACKAGE_JSON_SHA256;
+  assert(memoryRuntimePackageJsonPinOk,
+    `MEMORY_RUNTIME_PACKAGE_JSON_SHA256_MISMATCH:${MEMORY_RUNTIME_PACKAGE_JSON_REL} expected=${MEMORY_RUNTIME_PACKAGE_JSON_SHA256} actual=${memoryRuntimePackageJsonSha256}`);
+  const packageLockPath = join(ROOT, PACKAGE_LOCK_REL);
+  assert(existsSync(packageLockPath), `PACKAGE_LOCK_MISSING:${PACKAGE_LOCK_REL}`);
+  const packageLockSha256 = sha256File(packageLockPath);
+  const packageLockPinOk = packageLockSha256 === PACKAGE_LOCK_SHA256;
+  assert(packageLockPinOk,
+    `PACKAGE_LOCK_SHA256_MISMATCH:${PACKAGE_LOCK_REL} expected=${PACKAGE_LOCK_SHA256} actual=${packageLockSha256}`);
   const baseExists = gitRefExists(`${W1_GIT_BASE}^{commit}`);
   let changedFiles = [];
   let whitelistOk = false;
@@ -605,6 +627,12 @@ function verifyW1ScopeStatic() {
     integrationTestSha256: currentIntegSha,
     integrationProjectionSha256,
     n1IntegrationCodemodOk,
+    memoryRuntimePackageJsonRel: MEMORY_RUNTIME_PACKAGE_JSON_REL,
+    memoryRuntimePackageJsonSha256,
+    memoryRuntimePackageJsonPinOk,
+    packageLockRel: PACKAGE_LOCK_REL,
+    packageLockSha256,
+    packageLockPinOk,
     rolePolicyCurrentSha256: rolePolicyCurrentSha,
     rolePolicyBaseSha256,
     rolePolicyBeforeSha256: ROLE_POLICY_BEFORE_SHA256,
@@ -1381,6 +1409,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && w1ScopeStatic.syncOk === true
     && w1ScopeStatic.normalizationOk === true
     && w1ScopeStatic.ciWorkflowPinOk === true
+    && w1ScopeStatic.memoryRuntimePackageJsonPinOk === true
+    && w1ScopeStatic.packageLockPinOk === true
     && w1PredicateOk === true;
   assert(w1Rev8ScopeBoundaryIntact, 'W1 rev8 scope boundary + predicate intact');
 
@@ -1431,6 +1461,10 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     n1IntegrationTestSha256: w1ScopeStatic.integrationTestSha256,
     n1IntegrationReverseProjectionSha256: w1ScopeStatic.integrationProjectionSha256,
     n1IntegrationCodemodOk: w1ScopeStatic.n1IntegrationCodemodOk,
+    memoryRuntimePackageJsonSha256: w1ScopeStatic.memoryRuntimePackageJsonSha256,
+    memoryRuntimePackageJsonPinOk: w1ScopeStatic.memoryRuntimePackageJsonPinOk,
+    packageLockSha256: w1ScopeStatic.packageLockSha256,
+    packageLockPinOk: w1ScopeStatic.packageLockPinOk,
     rolePolicyCurrentSha256: w1ScopeStatic.rolePolicyCurrentSha256,
     rolePolicyBaseSha256: w1ScopeStatic.rolePolicyBaseSha256,
     rolePolicyPinOk: w1ScopeStatic.rolePolicyPinOk,

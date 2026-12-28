@@ -306,7 +306,7 @@
         "actualOk": false,
         "pass": true,
         "errors": [
-          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"c17d524b0232644e3819f83f918d59b6564cc504\",\n  \"head\": \"20b04f4c28d5078c48336164f97e4787a890330e\",\n  \"mergeBase\": \"c17d524b0232644e3819f83f918d59b6564cc504\",\n  \"changedFileCount\": 3,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": true,\n  \"fileErrors\": [\n    \"INVALID_JSON_FILE:bad-pack.json:Expect"
+          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"81ba5923ddff3e094370b12610b36b524e57fe2a\",\n  \"head\": \"1414be855173e16610714fd9c3ce783babaddbca\",\n  \"mergeBase\": \"81ba5923ddff3e094370b12610b36b524e57fe2a\",\n  \"changedFileCount\": 3,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": true,\n  \"fileErrors\": [\n    \"INVALID_JSON_FILE:bad-pack.json:Expect"
         ]
       },
       {
@@ -315,7 +315,7 @@
         "actualOk": true,
         "pass": true,
         "errors": [
-          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"1df3bddeb37c519682966c2a6aaae7f9e84de05e\",\n  \"head\": \"323006142de776c09276fd01c72cd460e4a2d6c1\",\n  \"mergeBase\": \"1df3bddeb37c519682966c2a6aaae7f9e84de05e\",\n  \"changedFileCount\": 4,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": false,\n  \"fileErrors\": [],\n  \"checks\": [],\n  \"pass\": true\n}\n"
+          "{\n  \"schemaVersion\": \"u2-external-pack-release-policy-ci-v1\",\n  \"mode\": \"ci\",\n  \"base\": \"a6561cafaa90a79914d01ade9bb018d444b2536e\",\n  \"head\": \"5949683cc1c12e3c8a6a754fe52ffe74a9358c9d\",\n  \"mergeBase\": \"a6561cafaa90a79914d01ade9bb018d444b2536e\",\n  \"changedFileCount\": 4,\n  \"changedPackCount\": 0,\n  \"commitCount\": 1,\n  \"ciDcoPresent\": false,\n  \"fileErrors\": [],\n  \"checks\": [],\n  \"pass\": true\n}\n"
         ]
       }
     ]

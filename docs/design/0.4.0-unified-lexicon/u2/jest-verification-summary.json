@@ -110,18 +110,18 @@
     },
     {
       "name": "verify-runner",
-      "expectedTotal": 9,
+      "expectedTotal": 11,
       "expectedSuites": 1,
-      "total": 9,
-      "passed": 9,
+      "total": 11,
+      "passed": 11,
       "failed": 0,
       "pending": 0,
       "todo": 0,
       "suites": [
         {
           "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
-          "total": 9,
-          "passed": 9,
+          "total": 11,
+          "passed": 11,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -162,13 +162,13 @@
       "pass": true
     }
   ],
-  "existingU1N1Total": 211,
-  "existingU1N1Passed": 211,
+  "existingU1N1Total": 213,
+  "existingU1N1Passed": 213,
   "u2Total": 20,
   "u2Passed": 20,
-  "totalTests": 231,
-  "totalPassed": 231,
+  "totalTests": 233,
+  "totalPassed": 233,
   "totalFailed": 0,
   "pass": true,
-  "note": "Existing U1/N1 211 Jest tests + U2 20 new tests all pass; raw --json outputs kept outside repo."
+  "note": "Existing U1/N1 213 Jest tests (175 evidence + 11 verify-runner + 27 integration) + U2 20 new tests all pass; raw --json outputs kept outside repo."
 }

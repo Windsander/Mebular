@@ -1,7 +1,7 @@
 {
   "schemaVersion": "u1-tokenizer-differential-verification-v1",
   "N": 300000,
-  "durationMs": 77909,
+  "durationMs": 67632,
   "rawGrammarListDiff": 0,
   "diffs": {
     "tokenize": 0,

@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "unified-lexicon-g0-formal-freeze-record-v1",
+  "freezeId": "unified-lexicon-v4-g0-freeze-20261225",
+  "freezeDate": "2026-12-25",
+  "authority": "Chief (Apex session ses_def6755c2ffePLCmuZKJ9660RV) per contract §11.4 / G0-A supersede-plan protocol",
+  "status": "FORMAL_FREEZE_EXECUTED",
+  "contract": {
+    "file": "v4/W1-evidence-unified-lexicon-contract-v4-final.md",
+    "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+    "bytes": 188621
+  },
+  "manifest": {
+    "frozenFile": "v4/W1-evidence-unified-lexicon-contract-v4.manifest.json",
+    "frozenSha256": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+    "frozenBytes": 17550,
+    "draftFile": "v4/W1-evidence-unified-lexicon-contract-v4.manifest.draft.json",
+    "draftSha256": "152673e8a993896a5d953550c64ec15d295a08cd79463b3be748dedb7f688e84",
+    "draftBytes": 16841
+  },
+  "canonicalLedger": {
+    "file": "ledgers/canonical-artifacts-ledger.json",
+    "sha256": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+    "bytes": 24100,
+    "artifactCount": 137,
+    "entriesRootSha256": "ce7eb1400a2e84f49e61fe483c77fa89489c9f349aa641c01bbf9ce3c79b43e4"
+  },
+  "reviews": [
+    {
+      "track": "Track 1",
+      "reviewer": "B (mify 1214)",
+      "round": "R2",
+      "verdict": "GO",
+      "p0": 0,
+      "p1": 0,
+      "p2": 1,
+      "reportFile": "g0-v4-review-track1-delta-r2-20261225.md",
+      "reportSha256": "17eb2bbe947adffac32d0d4620014e5aad562db6c8dd2fe351a1354920a74bca",
+      "reportBytes": 10141,
+      "scopeSha": "a844491334efa93b12bc04e8c26b21a773dd113ea42f4da1767b08982f57ea95"
+    },
+    {
+      "track": "Track 2",
+      "reviewer": "A (Kimi k3.2-flash)",
+      "round": "R2.1",
+      "verdict": "GO",
+      "p0": 0,
+      "p1": 0,
+      "p2": 0,
+      "reportFile": "g0-v4-review-track2-delta-r2-1-20261225.md",
+      "reportSha256": "f4972d82ef4dcbb57d94adb84cafd4bb317a0a36976ea2c5eb7ab3782db5b6df",
+      "reportBytes": 22497,
+      "scopeSha": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8"
+    },
+    {
+      "track": "Track 1",
+      "reviewer": "B (mify 1214)",
+      "round": "R2.1 fixed-SHA confirm",
+      "verdict": "GO",
+      "p0": 0,
+      "p1": 0,
+      "p2": 1,
+      "reportFile": "g0-v4-review-track1-delta-r2-1-20261225.md",
+      "reportSha256": "aa03ba8a617b3c0028e3eabfe2b9d0464139b671669d628d818f038206f36ce7",
+      "reportBytes": 9792,
+      "scopeSha": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8"
+    }
+  ],
+  "reviewNotes": [
+    "Track 1 R2 GO (P2 non-blocking) and Track 2 R2.1 GO (P0=P1=P2=0); Track 1 R2.1 fixed-SHA confirmation GO (P2 non-blocking doc/range mismatch entry.auto hex 16-40 vs 16-64, fail-closed false-negative only).",
+    "R0/R1/R2/R2.1 all closed items verified; regression suite 100/100; cross-consistency 65/65."
+  ],
+  "supersede": {
+    "executed": true,
+    "predecessorContract": {
+      "file": "w1-design-Sx6xMB/v3.5/W1-evidence-contract-v3.5-final.md",
+      "sha256": "2256bd729123fa8f3ee0463c597d12d2fb8ac4b8ee618cf31585820977f49450",
+      "bytes": 521758,
+      "byteUntouched": true
+    },
+    "predecessorManifest": {
+      "file": "w1-design-Sx6xMB/v3.5/W1-evidence-contract-v3.5.manifest.json",
+      "sha256": "ec348bb75cfb94431481563d071fdc12a30aef0c1525b443d7626e16c632724b",
+      "bytes": 39560,
+      "byteUntouched": true
+    },
+    "successorContractSha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+    "successorManifestSha256": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+    "effectiveOrder": "v4 supersedes v3.5 for all future 0.4.0 Unified Lexicon work",
+    "freezeCommitSha": null,
+    "freezeCommitNote": "No repository commit for G0 artifacts (repo clean at d1d42fe4; baseCommit 5f55d1d3); U1 branch must commit v4 contract/manifest and record freeze commit SHA in this ledger."
+  },
+  "repoState": {
+    "head": "d1d42fe495658e6ba44bb726fbf406bff5fa1423",
+    "clean": true,
+    "baseCommitMain": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+    "note": "G0 artifacts are in private mktemp only; no repo changes made at freeze."
+  },
+  "proceedNext": "U1 (Unified Lexicon + Generic Parser + byte-equivalence + naming cleanup N1 after U1 before layout freeze)"
+}

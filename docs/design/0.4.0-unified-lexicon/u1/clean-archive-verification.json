@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "u1-clean-archive-verification-v1",
+  "commitSha": "06281e8ed73cb30be67f63438d0f7f70989ff427",
+  "trackedFileCount": 2136,
+  "archiveBaseCommitObjectPresent": false,
+  "buildExitCode": 0,
+  "runnerExitCode": 0,
+  "runnerSummary": {
+    "exitCode": 0,
+    "dirty": false,
+    "buildHash": "3769b370afb8c87c0e72b1581305bf06a270f7ace7a67c73f6bd4cf4352f152a",
+    "sourceBuild": {
+      "consistent": true,
+      "filesetsEqual": true,
+      "expectedFiles": 99,
+      "expectedAllFiles": 396,
+      "comparedFiles": 99,
+      "comparedAllFiles": 396
+    },
+    "checkNames": [
+      "fixture-sha:b1-r12-redaction-b1-rules-1.json",
+      "fixture-sha:b1-r10-tuple-allowlist-v1.json",
+      "fixture-sha:b1-r10-normalization-vectors.json",
+      "fixture-sha:b1-r10-hmac-canonical-vectors.json",
+      "plugin-release-gate-false",
+      "sidecar-version-no-b1-contract",
+      "redaction-r12-fixture",
+      "tuple-allowlist-fixture",
+      "normalization-runtime-support",
+      "normalization-fixture",
+      "hmac-canonical-fixture",
+      "plugin-parser-and-spool-codec",
+      "pr2-evidence-role-trust-supersede",
+      "u1-unified-lexicon-v4",
+      "pr3-evidence-engine",
+      "pr2-provenance-attestation-canonical"
+    ]
+  },
+  "staticGateJestExitCode": 0,
+  "staticGateJestTotal": 4,
+  "staticGateJestPassed": 4,
+  "staticGateJestFailed": 0,
+  "pass": true
+}

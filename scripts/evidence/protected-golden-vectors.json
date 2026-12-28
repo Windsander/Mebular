@@ -1,0 +1,1002 @@
+{
+  "schemaVersion": "unified-lexicon-protected-golden-vectors-v1",
+  "protectedGoldenVersion": "protected-golden-v4.1",
+  "sourceBaselineCommit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "domainBoundary": "Independent frozen test-sample regression gate (sample domain), NOT part of T1 lattice monotonicity proof. Compares 5 semantic decision fields; grammarVersion/grammarHash intentionally excluded because non-seed composition metadata changes them per O-1.",
+  "comparedFields": [
+    "outcome",
+    "reason",
+    "ruleId",
+    "blockerCodes",
+    "supportCodes"
+  ],
+  "vectorCount": 59,
+  "vectorsHash": "cf490b5f518ed0cbdc09886c55b7b563f24d2d0efd6acd073d803c5cf90f8a8f",
+  "vectors": [
+    {
+      "id": "PG-S3-ZH-01",
+      "text": "VS Code 是我选的",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S3_VALUE_FIRST_RELATIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S3_VALUE_FIRST_RELATIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S3-ZH-02",
+      "text": "VS Code 是我的首选编辑器",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S3_VALUE_FIRST_RELATIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S3_VALUE_FIRST_RELATIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S3-ZH-03",
+      "text": "VS Code 是我的决定",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S3_VALUE_FIRST_RELATIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S3_VALUE_FIRST_RELATIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S3-ZH-04",
+      "text": "VS Code 是我的选择",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S3_VALUE_FIRST_RELATIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S3_VALUE_FIRST_RELATIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S3-EN-01",
+      "text": "The editor I recommend is VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S3_VALUE_FIRST_RELATIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S3_VALUE_FIRST_RELATIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S3-EN-02",
+      "text": "The theme I use is dark",
+      "value": "dark",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S3_VALUE_FIRST_RELATIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S3_VALUE_FIRST_RELATIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S1-EN-01",
+      "text": "I use VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S1_FIRST_PERSON_ASSERTION"
+        ]
+      }
+    },
+    {
+      "id": "PG-S1-EN-02",
+      "text": "We use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S1_FIRST_PERSON_ASSERTION"
+        ]
+      }
+    },
+    {
+      "id": "PG-S1-ZH-01",
+      "text": "我使用 VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S1_FIRST_PERSON_ASSERTION"
+        ]
+      }
+    },
+    {
+      "id": "PG-S1-ZH-02",
+      "text": "我们喜欢使用 Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S1_FIRST_PERSON_ASSERTION"
+        ]
+      }
+    },
+    {
+      "id": "PG-S2-EN-01",
+      "text": "My editor is dark",
+      "value": "dark",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S2_SELF_POSSESSIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S2_SELF_POSSESSIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S2-EN-02",
+      "text": "My preference is Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S2_SELF_POSSESSIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S2_SELF_POSSESSIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S2-ZH-01",
+      "text": "我的编辑器是 VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S2_SELF_POSSESSIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S2_SELF_POSSESSIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S4-EN-01",
+      "text": "Please use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S4-EN-02",
+      "text": "Please use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "assertion"
+      },
+      "expectedSemantic": {
+        "outcome": "undecided",
+        "reason": "UNRECOGNIZED_STRUCTURE",
+        "ruleId": "b1-auth-v1:UNRECOGNIZED_STRUCTURE",
+        "blockerCodes": [],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-S4-EN-03",
+      "text": "I want you to use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S4-EN-04",
+      "text": "Kindly remember to use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S4-ZH-01",
+      "text": "请记住以后使用 Vim 编辑",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S4-ZH-02",
+      "text": "请记住以后都使用 Vim 编辑",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S6-EN-01",
+      "text": "I think I use VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S6_SELF_HEDGE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S6_SELF_HEDGE"
+        ]
+      }
+    },
+    {
+      "id": "PG-S6-ZH-01",
+      "text": "我觉得我喜欢使用 VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S6_SELF_HEDGE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S6_SELF_HEDGE"
+        ]
+      }
+    },
+    {
+      "id": "PG-NEG-01",
+      "text": "I do not use VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "NEGATION",
+        "ruleId": "b1-auth-v1:NEGATION",
+        "blockerCodes": [
+          "NEGATION"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-NEG-02",
+      "text": "I never use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "NEGATION",
+        "ruleId": "b1-auth-v1:NEGATION",
+        "blockerCodes": [
+          "NEGATION"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-NEG-03",
+      "text": "I might use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "MODAL_POSSIBLE",
+        "ruleId": "b1-auth-v1:MODAL_POSSIBLE",
+        "blockerCodes": [
+          "MODAL_POSSIBLE"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-NEG-04",
+      "text": "I think using VS Code is good",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S6_SELF_HEDGE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S6_SELF_HEDGE"
+        ]
+      }
+    },
+    {
+      "id": "PG-NEG-05",
+      "text": "我不使用 VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "NEGATION",
+        "ruleId": "b1-auth-v1:NEGATION",
+        "blockerCodes": [
+          "NEGATION"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-NEG-06",
+      "text": "我可能使用 Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_OWNER",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_OWNER",
+        "blockerCodes": [
+          "MODAL_POSSIBLE",
+          "THIRD_PARTY_OWNER",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-ATTR-01",
+      "text": "I use VS Code from now on",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "undecided",
+        "reason": "UNRECOGNIZED_STRUCTURE",
+        "ruleId": "b1-auth-v1:UNRECOGNIZED_STRUCTURE",
+        "blockerCodes": [],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-ATTR-02",
+      "text": "I use VS Code per John",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "PREPOSITIONAL_ATTRIBUTION",
+        "ruleId": "b1-auth-v1:PREPOSITIONAL_ATTRIBUTION",
+        "blockerCodes": [
+          "PREPOSITIONAL_ATTRIBUTION"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-ATTR-03",
+      "text": "John said I use VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "REPORTED_SPEECH",
+        "ruleId": "b1-auth-v1:REPORTED_SPEECH",
+        "blockerCodes": [
+          "REPORTED_SPEECH",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-ATTR-04",
+      "text": "John recommends Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "REPORTED_SPEECH",
+        "ruleId": "b1-auth-v1:REPORTED_SPEECH",
+        "blockerCodes": [
+          "REPORTED_SPEECH",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-OWNER-01",
+      "text": "My editor is dark, John's editor is Vim",
+      "value": "dark",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_OWNER",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_OWNER",
+        "blockerCodes": [
+          "THIRD_PARTY_OWNER",
+          "VALUE_IN_BLOCKED_CLAUSE"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-OWNER-02",
+      "text": "My editor is VS Code and John's editor is Vim",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_OWNER",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_OWNER",
+        "blockerCodes": [
+          "THIRD_PARTY_OWNER",
+          "THIRD_PARTY_MATRIX_EMBEDDED",
+          "VALUE_IN_BLOCKED_CLAUSE"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-3P-01",
+      "text": "He uses Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "REPORTED_SPEECH",
+        "ruleId": "b1-auth-v1:REPORTED_SPEECH",
+        "blockerCodes": [
+          "REPORTED_SPEECH",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-3P-02",
+      "text": "张三说我喜欢使用 Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_SUBJECT",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_SUBJECT",
+        "blockerCodes": [
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-3P-03",
+      "text": "张三使用 Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_SUBJECT",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_SUBJECT",
+        "blockerCodes": [
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-BLK-3P-04",
+      "text": "张三的编辑器是 Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_SUBJECT",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_SUBJECT",
+        "blockerCodes": [
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-01",
+      "text": "```\ncode\n```",
+      "value": "code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "PASTED_FENCE",
+        "ruleId": "b1-auth-v1:PASTED_FENCE",
+        "blockerCodes": [
+          "PASTED_FENCE",
+          "UNSUPPORTED_SYMBOL_OR_SCRIPT",
+          "UNRELATED_SENTENCE",
+          "UNSUPPORTED_SYMBOL_OR_SCRIPT",
+          "UNRELATED_SENTENCE"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-02",
+      "text": "> I use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "PASTED_BLOCKQUOTE",
+        "ruleId": "b1-auth-v1:PASTED_BLOCKQUOTE",
+        "blockerCodes": [
+          "PASTED_BLOCKQUOTE",
+          "UNSUPPORTED_SYMBOL_OR_SCRIPT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-03",
+      "text": "I use https://example.com VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "URL",
+        "ruleId": "b1-auth-v1:URL",
+        "blockerCodes": [
+          "URL",
+          "COLON_ATTRIBUTION",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-04",
+      "text": "\"I use Vim\"",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "QUOTED_OR_NESTED",
+        "ruleId": "b1-auth-v1:QUOTED_OR_NESTED",
+        "blockerCodes": [
+          "QUOTED_OR_NESTED",
+          "QUOTED_OR_NESTED"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-05",
+      "text": "[I use Vim]",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "STRUCTURED_PAYLOAD",
+        "ruleId": "b1-auth-v1:STRUCTURED_PAYLOAD",
+        "blockerCodes": [
+          "STRUCTURED_PAYLOAD",
+          "BRACKET_ATTRIBUTION"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-06",
+      "text": "I use Vim (by John)",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "PARENTHETICAL_ATTRIBUTION",
+        "ruleId": "b1-auth-v1:PARENTHETICAL_ATTRIBUTION",
+        "blockerCodes": [
+          "PASSIVE_NON_USER_AGENT",
+          "PREPOSITIONAL_ATTRIBUTION",
+          "PARENTHETICAL_ATTRIBUTION",
+          "VENDOR_ORIGIN"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-FMT-07",
+      "text": "<tool_call> I use VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "TOOL_PAYLOAD",
+        "ruleId": "b1-auth-v1:TOOL_PAYLOAD",
+        "blockerCodes": [
+          "TOOL_PAYLOAD",
+          "UNSUPPORTED_SYMBOL_OR_SCRIPT",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-01",
+      "text": "I use VS Code and Vim",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_MATRIX_EMBEDDED",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_MATRIX_EMBEDDED",
+        "blockerCodes": [
+          "THIRD_PARTY_MATRIX_EMBEDDED"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-02",
+      "text": "I do not use VS Code and Vim",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_MATRIX_EMBEDDED",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_MATRIX_EMBEDDED",
+        "blockerCodes": [
+          "NEGATION",
+          "THIRD_PARTY_MATRIX_EMBEDDED"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-03",
+      "text": "I might use Vim or use Zed",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_MATRIX_EMBEDDED",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_MATRIX_EMBEDDED",
+        "blockerCodes": [
+          "MODAL_POSSIBLE",
+          "THIRD_PARTY_MATRIX_EMBEDDED"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-04",
+      "text": "If I use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_MATRIX_EMBEDDED",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_MATRIX_EMBEDDED",
+        "blockerCodes": [
+          "CONDITIONAL",
+          "THIRD_PARTY_MATRIX_EMBEDDED"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-05",
+      "text": "Because I use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "REASON_EFFECT",
+        "ruleId": "b1-auth-v1:REASON_EFFECT",
+        "blockerCodes": [
+          "REASON_EFFECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-06",
+      "text": "I used to use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "REPORTED_SPEECH",
+        "ruleId": "b1-auth-v1:REPORTED_SPEECH",
+        "blockerCodes": [
+          "REPORTED_SPEECH",
+          "HISTORICAL_CURRENT_PREF"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-07",
+      "text": "I saw Vim today",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "HEARSAY_EVIDENTIAL",
+        "ruleId": "b1-auth-v1:HEARSAY_EVIDENTIAL",
+        "blockerCodes": [
+          "HEARSAY_EVIDENTIAL"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-CL-08",
+      "text": "Do you use Vim?",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "THIRD_PARTY_SUBJECT",
+        "ruleId": "b1-auth-v1:THIRD_PARTY_SUBJECT",
+        "blockerCodes": [
+          "QUESTION",
+          "GENERIC_YOU",
+          "THIRD_PARTY_SUBJECT"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-DIR-01",
+      "text": "From now on use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-DIR-02",
+      "text": "Use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-DIR-03",
+      "text": "Please always use Vim",
+      "value": "Vim",
+      "hasValue": true,
+      "ctx": {
+        "profile": "skill"
+      },
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S4_DIRECTIVE",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S4_DIRECTIVE"
+        ]
+      }
+    },
+    {
+      "id": "PG-SUM-01",
+      "text": "I use VS Code",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": {
+        "quoteKind": "summary",
+        "profile": "assertion"
+      },
+      "expectedSemantic": {
+        "outcome": "not_direct",
+        "reason": "SUMMARY_ONLY",
+        "ruleId": "b1-auth-v1:SUMMARY_ONLY",
+        "blockerCodes": [
+          "SUMMARY_ONLY"
+        ],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-EMPTY-01",
+      "text": "",
+      "value": null,
+      "hasValue": false,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "undecided",
+        "reason": "EMPTY",
+        "ruleId": "b1-auth-v1:EMPTY",
+        "blockerCodes": [],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-EMPTY-02",
+      "text": "   ",
+      "value": "VS Code",
+      "hasValue": true,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "undecided",
+        "reason": "EMPTY",
+        "ruleId": "b1-auth-v1:EMPTY",
+        "blockerCodes": [],
+        "supportCodes": []
+      }
+    },
+    {
+      "id": "PG-NOVAL-01",
+      "text": "I use VS Code",
+      "value": null,
+      "hasValue": false,
+      "ctx": null,
+      "expectedSemantic": {
+        "outcome": "direct",
+        "reason": "DIRECT",
+        "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+        "blockerCodes": [],
+        "supportCodes": [
+          "S1_FIRST_PERSON_ASSERTION"
+        ]
+      }
+    }
+  ]
+}

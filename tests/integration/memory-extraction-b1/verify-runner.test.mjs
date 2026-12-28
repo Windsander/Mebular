@@ -6,10 +6,12 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,6 +41,66 @@ function runRunner(args) {
     encoding: 'utf8',
     timeout: 90_000,
   });
+}
+
+function runGit(cwd, args) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout;
+}
+
+// Build a fresh single-commit repo like u1-verify-clean-archive (no W1 git base object).
+// Copy tracked files from the current working tree (preserving uncommitted edits) but
+// never untracked workspace artifacts: clean-archive HEAD must match `git archive HEAD`
+// semantics, otherwise stray untracked files break W1_BASE_NON_AUTHORIZED_TREE_SHA256.
+function makeCleanArchiveRoot() {
+  const dir = tempDir('mebular-b1-clean-archive-');
+  const files = runGit(ROOT, ['ls-files', '-z', '--cached'])
+    .split('\0').filter(Boolean);
+  const copied = new Set();
+  for (const rel of files) {
+    const src = join(ROOT, rel);
+    if (!existsSync(src)) continue;
+    const dest = join(dir, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(src, dest);
+    copied.add(rel);
+  }
+  symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  runGit(dir, ['init', '-q']);
+  runGit(dir, ['add', '-A']);
+  // Windows git init defaults core.filemode=false, so git add records every file
+  // as 100644 and drops tracked 100755 executable bits, changing the
+  // non-authorized tree hash. Restore executable index modes from the source
+  // index explicitly via update-index (works without real FS exec bits).
+  const executablePaths = [];
+  for (const entry of runGit(ROOT, ['ls-files', '-s', '-z']).split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const mode = entry.slice(0, tab).split(' ')[0];
+    const rel = entry.slice(tab + 1);
+    if (mode === '100755' && copied.has(rel)) executablePaths.push(rel);
+  }
+  let batch = [];
+  let batchSize = 0;
+  const flush = () => {
+    if (batch.length === 0) return;
+    runGit(dir, ['update-index', '--chmod=+x', '--', ...batch]);
+    batch = [];
+    batchSize = 0;
+  };
+  for (const rel of executablePaths) {
+    if (batch.length > 0 && batchSize + rel.length > 6000) flush();
+    batch.push(rel);
+    batchSize += rel.length + 1;
+  }
+  flush();
+  runGit(dir, ['-c', 'user.name=Verify Runner Test', '-c', 'user.email=verify-runner@example.invalid',
+    'commit', '-q', '-m', 'clean archive fixture']);
+  return dir;
 }
 
 beforeAll(() => {
@@ -90,16 +152,27 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.consistent).toBe(true);
     expect(manifest.sourceBuild.fileScope).toContain('all dist/sidecar files');
-    expect(manifest.sourceBuild.expectedFiles).toBe(86);
-    expect(manifest.sourceBuild.expectedJsFiles).toBe(86);
-    expect(manifest.sourceBuild.expectedAllFiles).toBe(344);
+    expect(manifest.sourceBuild.expectedFiles).toBe(99);
+    expect(manifest.sourceBuild.expectedJsFiles).toBe(99);
+    expect(manifest.sourceBuild.expectedAllFiles).toBe(396);
     expect(manifest.sourceBuild.filesetsEqual).toBe(true);
-    expect(manifest.sourceBuild.comparedFiles).toBe(86);
-    expect(manifest.sourceBuild.comparedAllFiles).toBe(344);
-    expect(manifest.sourceBuild.distFiles).toHaveLength(344);
+    expect(manifest.sourceBuild.comparedFiles).toBe(99);
+    expect(manifest.sourceBuild.comparedAllFiles).toBe(396);
+    expect(manifest.sourceBuild.distFiles).toHaveLength(396);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
+    expect(manifest.unifiedLexiconContract.path).toBe('docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md');
+    expect(manifest.unifiedLexiconContract.sha256).toBe('9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8');
+    expect(manifest.checks.some((check) => check.name === 'u1-unified-lexicon-v4'
+      && check.lexiconModuleCountK === 13
+      && check.sidecarRootNewTsCount === 0
+      && check.ciWorkflowSha256 === '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2'
+      && check.seedO1Anchor === true
+      && check.nonSeedO1Composition === true
+      && check.packTamperRejected === true
+      && check.blockerPriorityCount === 45
+      && check.noTsNocheck === true)).toBe(true);
     expect(manifest.script.sha256).toBe(sha256File(RUNNER));
 
     expect(manifest.fixtures).toHaveLength(4);
@@ -225,6 +298,29 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(result2.stderr).toContain('unexpected extra file');
     expect(result2.stderr).toContain('stale-pr4-receipt.d.ts');
     expect(existsSync(join(dir, 'manifest2.json'))).toBe(false);
+  });
+
+  it('exits nonzero when committed .github/workflows/ci.yml is tampered in a clean archive (sha256 pin)', () => {
+    const archiveRoot = makeCleanArchiveRoot();
+    const gitCat = spawnSync('git', ['cat-file', '-e', '6c876a74cdcf62f6a3f6f4a4e5267d5c89931b40^{commit}'], { cwd: archiveRoot });
+    expect(gitCat.status).not.toBe(0);
+    const ciPath = join(archiveRoot, '.github', 'workflows', 'ci.yml');
+    writeFileSync(ciPath, 'name: hacked\non:\n  push:\njobs:\n  evil:\n    runs-on: ubuntu-latest\n    steps: []\n', 'utf8');
+    runGit(archiveRoot, ['add', '.github/workflows/ci.yml']);
+    runGit(archiveRoot, ['-c', 'user.name=Verify Runner Test', '-c', 'user.email=verify-runner@example.invalid',
+      'commit', '-q', '-m', 'delete CI gates']);
+    const tamperedSha = sha256File(ciPath);
+    expect(tamperedSha).not.toBe('90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2');
+    const manifestPath = join(archiveRoot, 'manifest.json');
+    const result = spawnSync(process.execPath, [
+      join(archiveRoot, 'scripts', 'release', 'verify-memory-extraction-b1.mjs'),
+      '--manifest', manifestPath,
+    ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('U1_CI_WORKFLOW_SHA256_MISMATCH');
+    expect(result.stderr).toContain('expected=90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2');
+    expect(result.stderr).toContain(`actual=${tamperedSha}`);
+    expect(existsSync(manifestPath)).toBe(false);
   });
 
   it('verifies --contract file sha when supplied and fails on wrong bytes', () => {

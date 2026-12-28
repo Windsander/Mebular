@@ -1,0 +1,184 @@
+{
+  "schemaVersion": "u1-semantic-mutation-kill-report-v1",
+  "cleanControl": {
+    "exitCode": 0,
+    "signal": null,
+    "stdout": "SURVIVED",
+    "pass": true
+  },
+  "harnessErrorCount": 0,
+  "totalMutants": 15,
+  "killedMutants": 15,
+  "survivedMutants": 0,
+  "killRatePermille": 1000,
+  "goldenVectorCount": 59,
+  "tokenVectorCount": 18,
+  "mutants": [
+    {
+      "id": "MUT-01-disable-negation-schedule-site",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "description": "01-disable-negation-schedule-site",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1138,
+      "reason": "KILLED_BY:golden-classify-mismatch:I do not use VS Code"
+    },
+    {
+      "id": "MUT-02-reverse-blocker-priority",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "description": "02-reverse-blocker-priority",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 990,
+      "reason": "KILLED_BY:golden-engine-direct-mismatch:I want you to use Vim"
+    },
+    {
+      "id": "MUT-03-skip-summary-only-injection",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "description": "03-skip-summary-only-injection",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1454,
+      "reason": "KILLED_BY:golden-engine-classify-mismatch:I use VS Code"
+    },
+    {
+      "id": "MUT-04-disable-value-overlay",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+      "description": "04-disable-value-overlay",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1071,
+      "reason": "KILLED_BY:golden-classify-mismatch:I use VS Code"
+    },
+    {
+      "id": "MUT-05-soft-fallback-reason-swapped",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "description": "05-soft-fallback-reason-swapped",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1350,
+      "reason": "KILLED_BY:golden-classify-mismatch:My editor or my choice is Vim"
+    },
+    {
+      "id": "MUT-06-slot-matches-value-always-true",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+      "description": "06-slot-matches-value-always-true",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1438,
+      "reason": "KILLED_BY:golden-classify-mismatch:I use Vim daily"
+    },
+    {
+      "id": "MUT-07-opaque-predicate-always-true",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+      "description": "07-opaque-predicate-always-true",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1506,
+      "reason": "KILLED_BY:golden-opaque-mismatch:TheCode"
+    },
+    {
+      "id": "MUT-08-budget-tick-never-increments-used",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+      "description": "08-budget-tick-never-increments-used",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1450,
+      "reason": "KILLED_BY:budget-exhaustion-not-fail-closed"
+    },
+    {
+      "id": "MUT-09-step-budget-accepts-undefined-limit",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+      "description": "09-step-budget-accepts-undefined-limit",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1496,
+      "reason": "KILLED_BY:expected-throw-did-not-throw:budget-undefined"
+    },
+    {
+      "id": "MUT-10-policy-merge-overwrites-on-conflict",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "description": "10-policy-merge-overwrites-on-conflict",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1399,
+      "reason": "KILLED_BY:expected-throw-did-not-throw:policy-merge-must-conflict"
+    },
+    {
+      "id": "MUT-11-skip-canonical-pack-sort-before-view-merge",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "description": "11-skip-canonical-pack-sort-before-view-merge",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1379,
+      "reason": "KILLED_BY:view-pack-order-not-canonical"
+    },
+    {
+      "id": "MUT-12-allow-duplicate-entry-id-in-view",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "description": "12-allow-duplicate-entry-id-in-view",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1123,
+      "reason": "KILLED_BY:expected-throw-did-not-throw:duplicate-id-must-throw"
+    },
+    {
+      "id": "MUT-13-validator-ignore-o3-arg-slot-op",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+      "description": "13-validator-ignore-o3-arg-slot-op",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1417,
+      "reason": "KILLED_BY:o3-wrong-slot-requiredOp-not-detected"
+    },
+    {
+      "id": "MUT-14-allow-tampered-pack-hash",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "description": "14-allow-tampered-pack-hash",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1242,
+      "reason": "KILLED_BY:expected-throw-did-not-throw:pack-hash-tamper-must-throw"
+    },
+    {
+      "id": "MUT-15-non-seed-grammar-version-collapsed-to-seed",
+      "file": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "description": "15-non-seed-grammar-version-collapsed-to-seed",
+      "killed": true,
+      "harnessError": false,
+      "probeExitStatus": 1,
+      "probeSignal": null,
+      "durationMs": 1347,
+      "reason": "KILLED_BY:non-seed-o1-grammar-metadata-wrong"
+    }
+  ],
+  "pass": true
+}

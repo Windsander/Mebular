@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "unified-lexicon-zero-change-protected-ledger-v1",
+  "baseCommit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "files": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "identifier-only-rename-in-N1 (its evidence imports & own B1 role-evidence types renamed per naming-mapping-table; runtime behavior & serialized output byte-identical)",
+      "sha256At5f55d1d3": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+      "bytesAt5f55d1d3": 20076
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP (trustPolicyVersion b1-trust-v1 persisted/HMAC contract)",
+      "sha256At5f55d1d3": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "bytesAt5f55d1d3": 5471
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP (Chief explicit normalization exclusion; local import alias only)",
+      "sha256At5f55d1d3": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "bytesAt5f55d1d3": 10718
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP",
+      "sha256At5f55d1d3": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "bytesAt5f55d1d3": 5847
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP (existing legacy gate filename & bytes)",
+      "sha256At5f55d1d3": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "bytesAt5f55d1d3": 4940
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP",
+      "sha256At5f55d1d3": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "bytesAt5f55d1d3": 2085
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP",
+      "sha256At5f55d1d3": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "bytesAt5f55d1d3": 15532
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP",
+      "sha256At5f55d1d3": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "bytesAt5f55d1d3": 2269
+    },
+    {
+      "path": "tests/mcp/memory-capability-ab.test.mjs",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP (AB wire/test contract protected)",
+      "sha256At5f55d1d3": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "bytesAt5f55d1d3": 141211
+    },
+    {
+      "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "u1Policy": "byte-identical-zero-diff",
+      "n1Policy": "byte-identical-KEEP (v3.5 frozen integration pin 45451412…)",
+      "sha256At5f55d1d3": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "bytesAt5f55d1d3": 57369
+    }
+  ],
+  "note": "All sha256 computed directly from local git object 5f55d1d39636114cbca6a3cadbd0eb158008237b via git show (read-only, no working tree touch)."
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "u1-protected-golden-verification-v1",
+  "vectorsFile": "scripts/evidence/protected-golden-vectors.json",
+  "vectorCount": 59,
+  "vectorsHashExpected": "cf490b5f518ed0cbdc09886c55b7b563f24d2d0efd6acd073d803c5cf90f8a8f",
+  "vectorsHashComputed": "cf490b5f518ed0cbdc09886c55b7b563f24d2d0efd6acd073d803c5cf90f8a8f",
+  "vectorsHashMatches": true,
+  "checkedCount": 59,
+  "failedCount": 0,
+  "baselineFailedCount": 0,
+  "failures": [],
+  "pass": true
+}

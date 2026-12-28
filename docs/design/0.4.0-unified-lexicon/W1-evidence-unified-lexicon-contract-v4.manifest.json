@@ -1,0 +1,448 @@
+{
+  "schemaVersion": "unified-lexicon-contract-manifest-v1",
+  "status": "frozen-g0-chief-signed",
+  "contractFile": "v4/W1-evidence-unified-lexicon-contract-v4-final.md",
+  "contractSha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+  "contractBytes": 188621,
+  "selfShaPolicy": "This manifest never embeds its own sha256. Canonical artifact ledger records this manifest sha256 after all fields (including verificationMetadata) are finalized.",
+  "baseCommit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "supersedes": {
+    "predecessorContractSha256": "2256bd729123fa8f3ee0463c597d12d2fb8ac4b8ee618cf31585820977f49450",
+    "predecessorManifestSha256": "ec348bb75cfb94431481563d071fdc12a30aef0c1525b443d7626e16c632724b",
+    "successorContractSha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+    "freezeCommitSha": null,
+    "freezeCommitNote": "G0 artifacts remain in private mktemp with zero repository commits until U1; U1 branch must commit v4 contract/manifest and record freeze commit SHA in project ledger.",
+    "effectiveOrder": "v4 supersedes v3.5 for all future 0.4.0 Unified Lexicon work",
+    "freezeDate": "2026-12-25",
+    "freezeRecord": "verification/G0-FORMAL-FREEZE-RECORD-20261225.json"
+  },
+  "plannedSupersedesAtFormalFreeze": {
+    "predecessorContractSha256": "2256bd729123fa8f3ee0463c597d12d2fb8ac4b8ee618cf31585820977f49450",
+    "predecessorManifestSha256": "ec348bb75cfb94431481563d071fdc12a30aef0c1525b443d7626e16c632724b",
+    "executed": true,
+    "executedAt": "2026-12-25",
+    "rule": "Formal freeze executed by Chief after both G0 tracks returned GO on fixed R2.1 SHAs; frozen v3.5 files themselves remain byte-untouched."
+  },
+  "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c",
+  "builtinArgSignaturesHash": "c5df0c2554978569a0c0b77ca6147ccd3bfca37b6bcafa8fc5e5cfb202caf5e5",
+  "consumerDirectionHash": "db226b1f2c21c51b2d64eeeeddd6047f068235a0624eb7c8cf8a90f4ed444b0a",
+  "mergeSemanticsVersion": "unified-lexicon-merge-semantics-v4.1",
+  "grammarAnchor": {
+    "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+    "categoryMetaHash": "ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0",
+    "canonicalBytes": 3122,
+    "entries": 220,
+    "rules": 5,
+    "categories": 39
+  },
+  "seedFallbackCanonicalCompositionHash": "e92a7819abfa031cc56414b0369490c9c7b1f5df50bf0a580a9ef942030196c1",
+  "budgetPolicySha256File": "8803309985b6aec3bf680be1477b4ec116a37f3bc7814fefa0f07c86ebb97023",
+  "budgetPolicyHashCanonical": "14d04068d784ba3f3dfc63ab1a75a8f469d26f23a6ba351a3fd3b04fa64d408a",
+  "rolloutPolicySha256File": "799af31cdce9f53e6ec8ee4c455ac65740cb4a3cb0701e6abd028a5e4de8e26f",
+  "packs": [
+    {
+      "packId": "und-core",
+      "tier": "canonical",
+      "file": "G0-E/packs/pack-und-core.json",
+      "fileSha256": "c4d506d3ef8a26af6519276cd141d990a451506dbd9649d7ddd3e05f22cb9468",
+      "bytes": 720286,
+      "contentHash": "00be34483d7e8b135beaa1020a21f7cd137ff88ead28e5d38f47af7d0b673281",
+      "entries": 117
+    },
+    {
+      "packId": "en-core",
+      "tier": "canonical",
+      "file": "G0-E/packs/pack-en-core.json",
+      "fileSha256": "fdfdb40f6c7c8e16d6ba12620456d1342521eb9c68a2230d2c34f6533a2eff14",
+      "bytes": 214306,
+      "contentHash": "505967a24b8b7b4ce9e728c66c2eaa8d43488e3f9fc10ba6a58566a34a97d229",
+      "entries": 181
+    },
+    {
+      "packId": "zh-core",
+      "tier": "canonical",
+      "file": "G0-E/packs/pack-zh-core.json",
+      "fileSha256": "c56e54786be6a22d1bdadb38a20869ac25e92ca6361fbf5dc79ac04a35301b13",
+      "bytes": 115090,
+      "contentHash": "c20d1b3c8e97c97fd91cdd7bf1a6f4dbe36cb8065eb1b3cbd352a13a8fbc825e",
+      "entries": 96
+    },
+    {
+      "packId": "zh-gray-sample",
+      "tier": "gray",
+      "file": "G0-E/packs/pack-zh-gray-sample.json",
+      "fileSha256": "d03c2e632ecc40eae93425fb7837dfe31ac12b5f47af87061c87b0777edfae15",
+      "bytes": 3766,
+      "contentHash": "587a9a639702ee7f50648db2ed56aeb3fe1d10f446c340e607d63ab7699cd72e",
+      "entries": 2
+    },
+    {
+      "packId": "fr-gray-sample",
+      "tier": "gray",
+      "file": "G0-E/packs/pack-fr-gray-sample.json",
+      "fileSha256": "f50d4ff75a1ba129ecf3eca45c9580e7f3570f3d196008d3c036c5800cbd9a31",
+      "bytes": 2668,
+      "contentHash": "070a1b298cf10402ce26df80c883939f28f6e8e420398d5f57438b1f9660e914",
+      "entries": 1
+    }
+  ],
+  "registries": [
+    {
+      "file": "G0-E/packs/registry.seed.json",
+      "sha256": "b46569febfbe610a8685ba2f6dfaa1fe371e716211111fe84a910ac8b39bd739",
+      "bytes": 1132
+    },
+    {
+      "file": "G0-E/packs/registry.full-example.json",
+      "sha256": "13f53c23be4ed99a581e4696b4752dbe80c7d45818e6a98b383855d634290a66",
+      "bytes": 1690
+    }
+  ],
+  "namingPolicy": {
+    "contractSection": "§12",
+    "mappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+    "symbolsRenamedInN1": 189,
+    "symbolsKeptGeneric": 26,
+    "symbolsTotalInventoried": 215,
+    "keepLegacyAliasDefault": false,
+    "u1TransitionInheritedStrings": {
+      "rulePrefix": "b1-auth-v1:",
+      "seedGrammarVersion": "b1-evidence-grammar-v4"
+    },
+    "postN1TargetStrings": {
+      "rulePrefix": "evidence-auth-v1:",
+      "seedGrammarVersion": "evidence-grammar-v4",
+      "nonSeedGrammarVersion": "evidence-lexicon-v4",
+      "grammarHashUnchanged": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
+    },
+    "permanentKeepCompatibilityStrings": [
+      "trustPolicyVersion='b1-trust-v1'",
+      "normalizationVersion='nfkc-utf16-v1'",
+      "unicodeVersion='15.1.0'",
+      "meta.b1/meta.b1Extraction persisted+outbox keys"
+    ]
+  },
+  "artifactDigests": {
+    "G0-A/structured-clauses.json": {
+      "sha256": "6a3f969cb9d8d2abff5403794ea3ac828768628fbc0526baa343a11e89e68443",
+      "bytes": 6992
+    },
+    "G0-A/structured-clauses-and-diff.md": {
+      "sha256": "12115da9e6b0057effe7730dab2dfcf23415ab722d650120820281ea7c82d12a",
+      "bytes": 16080
+    },
+    "G0-A/v3.5-to-v4-diff.json": {
+      "sha256": "dd3833cbfe7f27fc3534590c6d582ceb818b7464b25e82acff34f36e2a33efb1",
+      "bytes": 11809
+    },
+    "G0-A/supersede-plan.json": {
+      "sha256": "5d6357d8cae95f2f967ff872c1ad80ae841dfabb75a578455b786a465f300f54",
+      "bytes": 2174
+    },
+    "G0-A/naming-mapping-table.json": {
+      "sha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+      "bytes": 135619
+    },
+    "G0-A/naming-mapping-table.md": {
+      "sha256": "a3a641213d03c019bfac01313d661601b7d6d65467700af4ac6557aca7fa5c53",
+      "bytes": 38457
+    },
+    "G0-A/serialization-and-wire-audit.json": {
+      "sha256": "980745b006c5ee77190435d054815b48ae29a6f201fab5463c8efd4d73b6d6dd",
+      "bytes": 13453
+    },
+    "G0-B/unified-lexicon-v4.schema.json": {
+      "sha256": "ab91db9ab6b01133491017c9ce6de5a9957eb2d6239edb07822d6c051fb077e4",
+      "bytes": 239660
+    },
+    "G0-B/builtin-arg-signatures.json": {
+      "sha256": "c3ac8bd949171e480c2325e86e766910f9b2dc8a8ea2b89b1e7c676413e0b2f2",
+      "bytes": 90216
+    },
+    "G0-B/category-registry.json": {
+      "sha256": "feaca7ab630e82271199abefc0d3ecf9e50a7947572d6934c5bf97bb0a60c253",
+      "bytes": 10167
+    },
+    "G0-B/validation-report.json": {
+      "sha256": "52ab7202f31ec65bf6c958a1e4fbe0f68063d19b727536e56a46c7e0077d4676",
+      "bytes": 64331
+    },
+    "G0-C/parser-semantics.json": {
+      "sha256": "2fb85761538d6b25c3484b3d0883b6698be8e5759dc89eec30ae3a5950b85a51",
+      "bytes": 3429
+    },
+    "G0-C/builtin-slot-table.json": {
+      "sha256": "c25912c7706d882a2719a5909bc7d7b71cef80ffc1bfd1490f7e9772fea8699a",
+      "bytes": 58572
+    },
+    "G0-C/builtin-slot-table.md": {
+      "sha256": "594dc84c1dbc2ab491a74790f2b7bc2552b89e6b1d430e1625f94db960505840",
+      "bytes": 25417
+    },
+    "G0-C/opcode-semantics-and-termination.md": {
+      "sha256": "bc1dac426dc3703146710642a8c7b9660c2d3ea68778a15f7c1b87af3e11fb83",
+      "bytes": 11821
+    },
+    "G0-C/termination-and-cpu-bound-proof.json": {
+      "sha256": "9a96cba9a52e2661e3032af23afaca8290c1085157e1e71fdc018a67e73ab86c",
+      "bytes": 4617
+    },
+    "G0-C/ref-template-cycle-test.json": {
+      "sha256": "23b5ee3209af7ef5b8b6287776cddddd88db940aec2d530792953efef9998f87",
+      "bytes": 155
+    },
+    "G0-D/consumer-direction-table.json": {
+      "sha256": "ade6ce2f8fade78037d969972554e1b9bf53908d9effba0f8fb53a0af381f9c5",
+      "bytes": 243037
+    },
+    "G0-D/direction-and-literal-verification-report.json": {
+      "sha256": "692cd4917a494599fc3dad6a794ef18b49f6ddfc1529580d60cc46515b4711c3",
+      "bytes": 68446
+    },
+    "G0-E/python-roundtrip-report.json": {
+      "sha256": "e94a7e98805e7898b31df3abef643e3a19736599227d81a00dc2da4c6d562018",
+      "bytes": 1828
+    },
+    "G0-E/full-differential-report.json": {
+      "sha256": "02eb9014f5ec5adb7a13f0ef3091f617ac1c26d8832dffd3e8fac53c685da910",
+      "bytes": 2079
+    },
+    "G0-E/90k-o2-verification-report.json": {
+      "sha256": "334439cbcf8d22d8009efb41eaa3aebe98c8ed12106fd51546dc2bb2f3c86521",
+      "bytes": 6422
+    },
+    "G0-E/jest-unmodified-sandbox-run-summary.json": {
+      "sha256": "a8ade27711d81c6ab2bc84eda5b565e5b070dfa1f1b3cd25be30e758526f94ff",
+      "bytes": 10441
+    },
+    "G0-E/jest-g0h-preview-run-summary.json": {
+      "sha256": "0a7483f808ef023d77b7cebccd9c77ecfa79f406fbabbd9b285725c4660e8690",
+      "bytes": 5752
+    },
+    "G0-E/jest-n1-naming-preview-run-summary.json": {
+      "sha256": "6b60385cfecc1d07c2f3c92de26fa7dd9f35978234ef0d703d3bc188f497430f",
+      "bytes": 5775
+    },
+    "G0-E/unmodified-tests-integrity-proof.json": {
+      "sha256": "0e82bdf245c12b271a36328c3d7466bfc97f97d0c04583eeaa9444346e089543",
+      "bytes": 5617
+    },
+    "G0-E/test-ref-p2db.mjs": {
+      "sha256": "288642292fa820fe3dd1a088bcbdc208777e41f3678f2558d5c6e38fa1496118",
+      "bytes": 17963
+    },
+    "G0-E/test-ref-p2db-provenance.json": {
+      "sha256": "a6113958f4453768370206997de07d4e846d3a3eb0e5ce55034de05d0370d27c",
+      "bytes": 267
+    },
+    "G0-F/budget-policy.json": {
+      "sha256": "8803309985b6aec3bf680be1477b4ec116a37f3bc7814fefa0f07c86ebb97023",
+      "bytes": 2651
+    },
+    "G0-F/budget-hash-arena-gunzip-verification-report.json": {
+      "sha256": "b1cb8d865456e65fc3ab3bdd438d436cbd5979ce3e3caeb323abc161bd16c892",
+      "bytes": 3257
+    },
+    "G0-F/reference/hash-arena.mjs": {
+      "sha256": "16963c19280eb02ac13c9f6d9fe2cc0739bfdd0f669b24b63b78dafc2f47f44e",
+      "bytes": 4862
+    },
+    "G0-F/reference/lru-and-budget.mjs": {
+      "sha256": "46dacda4df9ecb535b6bd4aa789db69ac7299212edba3864da16c9a4ca3d69d4",
+      "bytes": 5389
+    },
+    "G0-G/rollout-policy.json": {
+      "sha256": "799af31cdce9f53e6ec8ee4c455ac65740cb4a3cb0701e6abd028a5e4de8e26f",
+      "bytes": 2112
+    },
+    "G0-G/state-machine-transitions.json": {
+      "sha256": "15ea9034e001968e1803b96670b1441f9ff9ffa3f85a92f85edf555aa6256d97",
+      "bytes": 5736
+    },
+    "G0-G/rollout-fault-injection-and-credential-report.json": {
+      "sha256": "8ea3deb433c67812410f6bdcf221404767b8ef153f6c2fb0e7b6c0dfbe44144a",
+      "bytes": 15520
+    },
+    "G0-G/conditional-theorems-t1-t5.json": {
+      "sha256": "3ec3f199394fbf6f4f12a198b4b266d99d8e9d6cc0c97f636fc44656b63b54af",
+      "bytes": 12582
+    },
+    "G0-G/conditional-theorems-and-threat-model.md": {
+      "sha256": "55b1658e1773e6b1d390e14d95dc394bc755742c2f363b33250871faeb65b559",
+      "bytes": 15900
+    },
+    "G0-G/reference/integrity-credential.mjs": {
+      "sha256": "2b78169d83e0c6e10c8db82f0744dc40e002f4c9eb448648a08e178bd90018c4",
+      "bytes": 9782
+    },
+    "G0-G/reference/rollout-state-machine.mjs": {
+      "sha256": "42e6a4ccfd2e43dec7a903c3c892427a2acbaa12bab69d3ad00f16429fcc20fc",
+      "bytes": 32731
+    },
+    "G0-H/pin-migration-ledger.json": {
+      "sha256": "7ca04a9801b56a130cd9602f2bde180a3c46d1f3f3a806916f079143140a1421",
+      "bytes": 31293
+    },
+    "G0-H/zero-change-protected-files.json": {
+      "sha256": "2babe690e24844ff97465d560efd350c710e3e8565e43d422988db65cf3b4e99",
+      "bytes": 3643
+    },
+    "G0-H/frozen-module-manifest.template.json": {
+      "sha256": "efba0dce45a7e73e7309d27d3e2d3f8063c256a02385c5cfbf9608269d48b612",
+      "bytes": 1402
+    },
+    "G0-H/frozen-module-manifest.preview.json": {
+      "sha256": "5cc55bb1bd856bb89448db9051bc4c30f536d50d7400561482565da42caddcf7",
+      "bytes": 3884
+    },
+    "G0-H/pin-ledger-verification-report.json": {
+      "sha256": "de74799e6c454b589e9b2fd91501df569c07e52011de752b05a7e3f01aa21d27",
+      "bytes": 22450
+    },
+    "G0-H/verify-pin-ledger.mjs": {
+      "sha256": "710cc3f2a716b871a6b55e78b4581dd1140abd2f42a1e5521018267b8448fe22",
+      "bytes": 13314
+    },
+    "G0-I/test-and-fault-injection-matrix.json": {
+      "sha256": "3b5603a2fdf3d1a1630d2efb92515b3ae9556c4e854293e1a8e43b63041a84ae",
+      "bytes": 30240
+    },
+    "G0-I/test-and-fault-injection-matrix.md": {
+      "sha256": "61db07b142fbbe748e8520fd426233c1b8623ad0bc20d69d2fe3f01d58b894cd",
+      "bytes": 23997
+    },
+    "G0-I/mutation-kill-report.json": {
+      "sha256": "e7305958f7d5f3b55a9730439a7b972915ce7178ae35a670302a1e9b8125310b",
+      "bytes": 10043
+    },
+    "G0-J/roadmap-and-dependency-graph.json": {
+      "sha256": "dffb17ed9435182ffb156041d5e45b79f2b87437a65236bb8b46ced01c72be15",
+      "bytes": 18586
+    },
+    "G0-J/interfaces-freeze-spec.json": {
+      "sha256": "fea403d99896b51df6673edca8e76ce620789f94e2193c787ef68563c41bd564",
+      "bytes": 28449
+    },
+    "G0-J/roadmap-and-interfaces.md": {
+      "sha256": "c8eb1a73fc0429a1f5b0641bf0bed4611d3ef849dc194afd1d85649cd74bcce4",
+      "bytes": 16403
+    },
+    "G0-D/protected-golden-vectors.json": {
+      "sha256": "02afe007c5a87bbdbdb893163446e77994a4f0bfb3cfa7df15b36e00494d4406",
+      "bytes": 24849
+    },
+    "G0-H/gn1-naming-gate-report.json": {
+      "sha256": "4a3b7f7e6937c651db3f7ef819dbcab0cd102a89e1a2f90c80e772fd9e262e60",
+      "bytes": 2386
+    },
+    "G0-H/static-gate-nonweakening-report.json": {
+      "sha256": "ae1feec125ea0e7155ed9ce360418c83e397b2bc7ab692f18bcaecc03d792e8b",
+      "bytes": 7290
+    },
+    "G0-I/review-p1-p2-regression-report.json": {
+      "sha256": "b6b8136e808d75f32db266413d7c7719cb91a4daac0633a902ae195957e0899e",
+      "bytes": 37927
+    },
+    "tools/direction-classifier.mjs": {
+      "sha256": "45a68c127a97ad71987fc7e8981992d01ef8bbff6122435fec1a9e528913bcef",
+      "bytes": 34400
+    },
+    "tools/builtin-polarity.mjs": {
+      "sha256": "d5e88b5026c735d43e9519082088d113f22af737ccf10e95aefbc19a5ffd1fd8",
+      "bytes": 12628
+    }
+  },
+  "missingAtManifestBuild": [],
+  "verificationMetadata": {
+    "schemaVersion": "unified-lexicon-manifest-verification-metadata-v1",
+    "stage": "G0 pre-validation evidence summary (manifest draft; formal freeze signature by Chief after two-way review)",
+    "jestRuns": {
+      "baselineReferenceSandbox": {
+        "exitCode": 0,
+        "suites": 7,
+        "tests": 175,
+        "passed": 175,
+        "summaryRef": "jest-base/baseline-jest-summary.json"
+      },
+      "candidateUnmodifiedTests": {
+        "exitCode": 1,
+        "total": 175,
+        "passed": 169,
+        "failed": 6,
+        "behavioralFailures": 0,
+        "failedPinIdsNote": "All 6 failures are pure source-text pins listed in G0-H/pin-migration-ledger.json; integrity proof in G0-E/unmodified-tests-integrity-proof.json"
+      },
+      "g0hPreviewPinMigrated": {
+        "exitCode": 0,
+        "total": 175,
+        "passed": 175,
+        "failed": 0
+      },
+      "n1GenericNamingPreview": {
+        "exitCode": 0,
+        "total": 175,
+        "passed": 175,
+        "failed": 0
+      }
+    },
+    "n90k": {
+      "pass": true,
+      "corpusSize": 90000,
+      "predicateVectorDiffCount": 0,
+      "criticalZeroPass": true,
+      "countersEqualBase": true,
+      "packHashKey": "2ced4e36f680f0891e66bcf48d051747a5fead0fcf3394b982d32aab08c10aaa",
+      "runtimeCodeHashKey": "41c94ffff337875d1f2681a6bf918d158a73b6122222497c6fcd57a32ede69b7"
+    },
+    "multiInterfaceDifferential": {
+      "pass": true,
+      "N": 60000,
+      "totalMismatchCount": 0,
+      "budgetSharingIdentityPass": true,
+      "budgetExhaustionFailClosedPass": true
+    },
+    "subReportsPass": {
+      "G0_B": true,
+      "G0_C_cycle": true,
+      "G0_D": true,
+      "G0_F": true,
+      "G0_G": true,
+      "pythonRoundtrip": true
+    },
+    "semanticMutations": {
+      "pass": true,
+      "killed": 17,
+      "total": 17,
+      "killRatePermille": 1000
+    },
+    "pinLedgerVerifier": {
+      "pass": true,
+      "totalChecks": 107
+    },
+    "verifyAllG0OneClickRun": {
+      "pass": true,
+      "exitCode": 0,
+      "totalSteps": 13,
+      "passedSteps": 13,
+      "mode": "fast-revalidation-with-snapshot-restore"
+    },
+    "g0GateMatrixSummary": {
+      "totalG0Gates": 16,
+      "preValidationPassCount": 16,
+      "preValidationPendingOrFailCount": 0
+    },
+    "namingSummary": {
+      "symbolsInventoried": 215,
+      "renamedInN1": 189,
+      "keptGeneric": 26,
+      "collisions": 0,
+      "keepLegacyAliasDefault": false,
+      "u1SeedRulePrefixTemporary": "b1-auth-v1:",
+      "n1RulePrefix": "evidence-auth-v1:",
+      "u1SeedGrammarVersionTemporary": "b1-evidence-grammar-v4",
+      "n1SeedGrammarVersion": "evidence-grammar-v4",
+      "nonSeedGrammarVersion": "evidence-lexicon-v4",
+      "seedGrammarHashAnchor": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
+    }
+  }
+}

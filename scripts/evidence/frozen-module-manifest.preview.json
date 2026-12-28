@@ -1,0 +1,68 @@
+{
+  "status": "preview-only-not-final-layout-freeze (final layout/counts freeze occurs at FREEZE-LAYOUT after U1/U2/U3/N1)",
+  "baseCommit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "previewSandbox": "jest-preview-g0h",
+  "moduleRootRule": "All new runtime .ts modules live in packages/memory-runtime/src/sidecar/evidence/lexicon/; sidecar/ root adds 0 new .ts files.",
+  "previewModulePaths": [
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
+  ],
+  "previewModulePathsSha256": "a3d88cff9dcfbca4c91cd90938f49c88192529608143a519af0c4fea7c6ac541",
+  "previewK": 13,
+  "formula": {
+    "baseSidecarTsCount": 86,
+    "formulaSourceCount": "86 + K",
+    "expectedSourceCountFormulaEval": 99,
+    "actualPreviewSidecarTsCount": 99,
+    "formulaMatchesActualSourceCount": true,
+    "derivedCountFormula": "4 * (86 + K)",
+    "derivedCountFormulaEval": 396,
+    "noteFormula": "Historical reference point K=17 gives 86+17=103 and 4*(86+17)=412 (the 103/412 pin formula family). At preview K=13 -> 99 and 396. Final values frozen ONLY from real frozen tree at FREEZE-LAYOUT."
+  },
+  "sidecarRootNewTsFilesCount": 0,
+  "sidecarRootNewTsFiles": [],
+  "distSidecarJsFileCount": 99,
+  "distMatchesSourceCount": true,
+  "hotPathExclusionsInPreview": "pack-validator, hash-arena, rollout-state-machine, integrity-credential and pack loader/validation modules are admission/offline-control-plane modules; they do NOT run inside per-token/per-clause classify hot path. Their final U2 physical module placement MUST also be inside packages/memory-runtime/src/sidecar/evidence/lexicon/ subtree at manifest-declared paths (sidecar/ root adds 0 new .ts files, no placement outside lexicon/ subtree) and is counted at FREEZE-LAYOUT.",
+  "jestExpectedFromRuns": {
+    "unmodified": {
+      "exitCode": 1,
+      "numTotalTests": 175,
+      "numPassedTests": 169,
+      "numFailedTests": 6
+    },
+    "g0hPreview": {
+      "exitCode": 0,
+      "numTotalTests": 175,
+      "numPassedTests": 175,
+      "numFailedTests": 0
+    },
+    "n1Preview": {
+      "exitCode": 0,
+      "numTotalTests": 175,
+      "numPassedTests": 175,
+      "numFailedTests": 0
+    }
+  },
+  "w2Rev8ResignInputs": [
+    "finalFrozenBaseCommitSha and gitTreeSha (git rev-parse HEAD and git rev-parse HEAD^{tree} after FREEZE-LAYOUT)",
+    "frozenModulePathsSortedAndTheirSha256Array + manifestSha256",
+    "sidecarRootNewTsFilesCount (must be 0) and sidecarRootTsNamesSha256",
+    "computedCounts: { K, sourceCount86PlusK, derivedCount4Times86PlusK, actualSidecarTsCount, distSidecarJsCount }",
+    "perJestSuiteFileSha256AtFrozenTree and exact expected testCounts per suite & total (re-signed, never guessed)",
+    "zeroChangeProtectedFiles sha256 array & combined root hash",
+    "contractV4Sha256 (final frozen contract file sha; contract text does not embed its own sha, manifest stores it)",
+    "pinMigrationLedgerSha256 and namingMappingTableSha256 (N1 completed and verified)"
+  ]
+}

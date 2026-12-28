@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "u1-evaluate-candidate-equality-v1",
+  "N": 200000,
+  "durationMs": 262020,
+  "comparedCalls": 200000,
+  "mismatchCount": 0,
+  "samples": [],
+  "pass": true
+}

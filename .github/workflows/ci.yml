@@ -23,7 +23,9 @@ jobs:
   build-test-lint:
     name: build / test / lint
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20m was hit twice after every code gate passed; keep the full step matrix
+    # (no step/test changes) and set an explicit CI duration boundary.
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v4

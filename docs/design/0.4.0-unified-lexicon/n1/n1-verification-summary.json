@@ -318,7 +318,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "8fa49be66e92a20706084a7f265d777487691385",
+      "commitSha": "0df605cdd4eb855b9c2ed1e63cca700cc267f8ff",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -355,7 +355,7 @@
       "packTamperRejected": true,
       "lexiconModuleCountK": 18,
       "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
-      "commit": "5817a943e9978d5fa581cdf11d4817e2f4bcddaf",
+      "commit": "4dbd74cdd1a4c64017a8ddeb604699b54870811a",
       "dirtyFalse": true
     }
   },
@@ -440,11 +440,11 @@
     "sidecarDistAllFileCount": 416
   },
   "u2Refresh": {
-    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including delta registry/TTL binding, O-6 structural pack detection real branch diff, P2 listener/standby refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
+    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including ajv runtime dependency packaging fix, verify-mcp-publish G6.5 pass, delta registry/TTL binding, O-6 structural pack detection real branch diff, P2 listener/standby refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
     "lexiconModuleCountK": 18,
     "sidecarAllTsCount": 104,
     "sidecarDistAllFileCount": 416,
     "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T14:39:57.331Z"
+    "refreshedAt": "2026-12-28T16:43:40.962Z"
   }
 }

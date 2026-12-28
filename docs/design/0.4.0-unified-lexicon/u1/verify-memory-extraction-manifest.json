@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-27T11:35:31.383Z",
+  "generatedAt": "2026-12-28T02:34:08.981Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "0ba449cdb6276b8accffd6d5a6dbcab3d62d0879",
+  "commit": "06281e8ed73cb30be67f63438d0f7f70989ff427",
   "branch": "feat/0.4-u1-unified-lexicon",
   "dirty": false,
   "dirtyPaths": [],

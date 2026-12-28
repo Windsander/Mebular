@@ -1,0 +1,174 @@
+{
+  "schemaVersion": "u2-jest-verification-summary-v1",
+  "groups": [
+    {
+      "name": "existing-u1-n1-evidence-7-suites",
+      "expectedTotal": 175,
+      "expectedSuites": 7,
+      "total": 175,
+      "passed": 175,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+          "total": 47,
+          "passed": 47,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+          "total": 103,
+          "passed": 103,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+          "total": 9,
+          "passed": 9,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+          "total": 4,
+          "passed": 4,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+          "total": 6,
+          "passed": 6,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "name": "u2-control-plane-and-perf-suites",
+      "expectedTotal": 17,
+      "expectedSuites": 2,
+      "total": 17,
+      "passed": 17,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+          "total": 16,
+          "passed": 16,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+          "total": 1,
+          "passed": 1,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "name": "verify-runner",
+      "expectedTotal": 9,
+      "expectedSuites": 1,
+      "total": 9,
+      "passed": 9,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+          "total": 9,
+          "passed": 9,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "name": "integration-memory-extraction-b1",
+      "expectedTotal": 27,
+      "expectedSuites": 2,
+      "total": 27,
+      "passed": 27,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+          "total": 12,
+          "passed": 12,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+          "total": 15,
+          "passed": 15,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        }
+      ],
+      "pass": true
+    }
+  ],
+  "existingU1N1Total": 211,
+  "existingU1N1Passed": 211,
+  "u2Total": 17,
+  "u2Passed": 17,
+  "totalTests": 228,
+  "totalPassed": 228,
+  "totalFailed": 0,
+  "pass": true,
+  "note": "Existing U1/N1 211 Jest tests + U2 17 new tests all pass; raw --json outputs kept outside repo."
+}

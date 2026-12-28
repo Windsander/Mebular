@@ -1,0 +1,265 @@
+{
+  "schemaVersion": "g-u2-1-pack-registry-loader-v1",
+  "generatedFrom": "dist control-plane modules (pack-validator, pack-registry-loader, lexicon-view, seed-packs)",
+  "pass": true,
+  "totalChecks": 23,
+  "passedChecks": 23,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "canonical-closed-sets",
+      "pass": true,
+      "detail": {
+        "categories": 39,
+        "blockers": 45,
+        "positiveRuleCodes": [
+          "S1_FIRST_PERSON_ASSERTION",
+          "S2_SELF_POSSESSIVE",
+          "S3_VALUE_FIRST_RELATIVE",
+          "S4_DIRECTIVE",
+          "S6_SELF_HEDGE"
+        ]
+      }
+    },
+    {
+      "id": "seed-registry-ajv-and-pure-js",
+      "pass": true,
+      "detail": {
+        "ajv": [],
+        "pure": []
+      }
+    },
+    {
+      "id": "budget-policy-schema-and-canonical-hash",
+      "pass": true,
+      "detail": {
+        "hash": "14d04068d784ba3f3dfc63ab1a75a8f469d26f23a6ba351a3fd3b04fa64d408a",
+        "expected": "14d04068d784ba3f3dfc63ab1a75a8f469d26f23a6ba351a3fd3b04fa64d408a"
+      }
+    },
+    {
+      "id": "rollout-policy-schema",
+      "pass": true,
+      "detail": {
+        "errors": []
+      }
+    },
+    {
+      "id": "seed-pack-set-ajv-and-pure-js",
+      "pass": true,
+      "detail": {
+        "ajv": [],
+        "pure": []
+      }
+    },
+    {
+      "id": "extendsPacks-non-empty-rejected-ajv-and-pure",
+      "pass": true,
+      "detail": {
+        "ajv": [
+          "AJV:.extendsPacks:maxItems:should NOT have more than 0 items",
+          "pack:und-core:EXTENDS_PACKS_NON_EMPTY_REJECTED"
+        ],
+        "pure": [
+          "pack:und-core:EXTENDS_PACKS_NON_EMPTY_REJECTED"
+        ]
+      }
+    },
+    {
+      "id": "pack-hash-tamper-rejected",
+      "pass": true,
+      "detail": [
+        "pack:und-core:PACK_HASH_MISMATCH:und-core"
+      ]
+    },
+    {
+      "id": "duplicate-entry-id-rejected",
+      "pass": true,
+      "detail": [
+        "DUPLICATE_ENTRY_ID:set.format.tool-payload-prefixes"
+      ]
+    },
+    {
+      "id": "namespace-ref-mismatch-rejected",
+      "pass": true,
+      "detail": [
+        "template:tpl.s1.first-person.en:ref resolution error NAMESPACE_REF_MISMATCH:und-core#set.en.first-person-subject-i-we"
+      ]
+    },
+    {
+      "id": "policy-deep-merge-conflict-rejected",
+      "pass": true,
+      "detail": [
+        "POLICY_KEY_CONFLICT:numericParams:windowCodeUnits"
+      ]
+    },
+    {
+      "id": "tier-homogeneity-mixed-rejected",
+      "pass": true,
+      "detail": [
+        "MIXED_OR_INVALID_PACK_TIERS_IN_PACK_SET"
+      ]
+    },
+    {
+      "id": "canonical-pack-observation-cue-rejected-and-gray-purity",
+      "pass": true,
+      "detail": [
+        "pack:und-core:PACK_BUDGET_EXCEEDS_POLICY_LIMIT:maxCjkSegmentationCodePoints:4>1",
+        "pack:und-core:PACK_BUDGET_EXCEEDS_POLICY_LIMIT:maxTemplateNodes:256>64",
+        "entry[0]:gray_pack_must_contain_only_observation_cue:surface-set"
+      ]
+    },
+    {
+      "id": "unknown-canonical-language-fail-closed",
+      "pass": true,
+      "detail": [
+        "UNKNOWN_CANONICAL_LANGUAGE:fr",
+        "blocker:blk.site.sent-possessive-owner:ref resolution error UNRESOLVED_ENTRY_REF:set.en.possessive-owner-exempt",
+        "blocker:blk.site.sent-negation:ref resolution error UNRESOLVED_ENTRY_REF:set.en.negation-contraction-suffixes"
+      ]
+    },
+    {
+      "id": "canonical-merge-order-independent-hash",
+      "pass": true,
+      "detail": {
+        "forward": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+        "reversed": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+        "fallback": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0"
+      }
+    },
+    {
+      "id": "seed-loader-default-equivalent-and-compiled-indexes",
+      "pass": true,
+      "detail": {
+        "seedEquivalent": true,
+        "activeCompositionHash": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+        "compiled": [
+          {
+            "packId": "und-core",
+            "keyCount": 133,
+            "byteLength": 4096,
+            "maxInsertProbes": 3,
+            "maxGetProbes": 0
+          },
+          {
+            "packId": "en-core",
+            "keyCount": 332,
+            "byteLength": 8192,
+            "maxInsertProbes": 7,
+            "maxGetProbes": 0
+          },
+          {
+            "packId": "zh-core",
+            "keyCount": 186,
+            "byteLength": 4096,
+            "maxInsertProbes": 5,
+            "maxGetProbes": 0
+          }
+        ],
+        "accountant": {
+          "activeCompiled": 16384,
+          "standbyCompiled": 0,
+          "grayCompiled": 0,
+          "stringArena": 15916,
+          "total": 32300
+        }
+      }
+    },
+    {
+      "id": "seed-loader-release-accounting-zero",
+      "pass": true,
+      "detail": {
+        "activeCompiled": 0,
+        "standbyCompiled": 0,
+        "grayCompiled": 0,
+        "stringArena": 0,
+        "total": 0
+      }
+    },
+    {
+      "id": "activeGray-ttl-boundary-expiresAt-1-kept-expiresAt-evicted",
+      "pass": true,
+      "detail": {
+        "keptAtMinus1": 1,
+        "atExpires": [
+          "GRAY_TTL_EXPIRED_OR_INVALID"
+        ]
+      }
+    },
+    {
+      "id": "activeGray-invalid-clock-all-evicted",
+      "pass": true,
+      "detail": [
+        {
+          "now": "123",
+          "result": [
+            "GRAY_TTL_EXPIRED_OR_INVALID"
+          ]
+        },
+        {
+          "now": "NaN",
+          "result": [
+            "GRAY_TTL_EXPIRED_OR_INVALID"
+          ]
+        },
+        {
+          "now": "Infinity",
+          "result": [
+            "GRAY_TTL_EXPIRED_OR_INVALID"
+          ]
+        },
+        {
+          "now": "null",
+          "result": [
+            "GRAY_TTL_EXPIRED_OR_INVALID"
+          ]
+        },
+        {
+          "now": "undefined",
+          "result": [
+            "GRAY_TTL_EXPIRED_OR_INVALID"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "activeGray-empty-grayObservationLanguages-evicts-all",
+      "pass": true,
+      "detail": [
+        "GRAY_LANG_NOT_IN_GRAY_OBSERVATION_LANGUAGES"
+      ]
+    },
+    {
+      "id": "activeGray-tampered-contentHash-evicted",
+      "pass": true,
+      "detail": [
+        "GRAY_CONTENT_HASH_MISMATCH"
+      ]
+    },
+    {
+      "id": "activeGray-tampered-builtAt-evicted",
+      "pass": true,
+      "detail": [
+        "GRAY_BUILT_AT_MISMATCH"
+      ]
+    },
+    {
+      "id": "loader-activeGray-kept-vs-expired-gc-release",
+      "pass": true,
+      "detail": {
+        "keptGrayBytes": 128,
+        "expiredEvicted": [
+          "GRAY_TTL_EXPIRED_OR_INVALID"
+        ],
+        "expiredGcReleasedBytes": 128
+      }
+    },
+    {
+      "id": "registry-activeCanonical-unknown-language-rejected",
+      "pass": true,
+      "detail": [
+        "REGISTRY_ACTIVE_CANONICAL_UNKNOWN_LANGUAGE:fr"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+{
+  "schemaVersion": "g-u2-4-byte-accountant-lru-gc-v1",
+  "pass": true,
+  "totalChecks": 9,
+  "passedChecks": 9,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "four-layer-budgets-sum-32mib-rollout-matches",
+      "pass": true,
+      "detail": {
+        "layers": {
+          "maxCanonicalActiveCompiledBytes": 8388608,
+          "maxCanonicalStandbyCompiledBytes": 8388608,
+          "maxGrayResidentCompiledBytes": 12582912,
+          "maxStringArenaBytes": 4194304,
+          "lruEvictionBatchBytes": 1048576
+        },
+        "sum": 33554432,
+        "lruEvictionBatchBytes": 1048576,
+        "rolloutMaxLexiconArrayBufferBytesTotal": 33554432
+      }
+    },
+    {
+      "id": "lru-evicts-oldest-gray-first-touch-protects-mru-never-active",
+      "pass": true,
+      "detail": {
+        "grayIds": [
+          "gray-0",
+          "gray-2",
+          "gray-3",
+          "gray-4",
+          "gray-5",
+          "gray-6",
+          "gray-7",
+          "gray-8",
+          "gray-9",
+          "gray-10",
+          "gray-11",
+          "gray-new"
+        ],
+        "usage": {
+          "activeCompiled": 4194304,
+          "standbyCompiled": 6291456,
+          "grayCompiled": 12582912,
+          "stringArena": 1048576,
+          "total": 24117248
+        },
+        "evictionHistory": [
+          {
+            "layer": "grayCompiled",
+            "id": "gray-1",
+            "bytes": 1048576,
+            "reason": "lru-capacity"
+          }
+        ]
+      }
+    },
+    {
+      "id": "non-evictable-preflight-fail-closed-no-mutation",
+      "pass": true,
+      "detail": {
+        "preflightCode": "NON_EVICTABLE_PREFLIGHT_REJECTED",
+        "before": {
+          "activeCompiled": 8388607,
+          "standbyCompiled": 6291456,
+          "grayCompiled": 12582912,
+          "stringArena": 1048576,
+          "total": 28311551
+        },
+        "after": {
+          "activeCompiled": 8388607,
+          "standbyCompiled": 6291456,
+          "grayCompiled": 12582912,
+          "stringArena": 1048576,
+          "total": 28311551
+        }
+      }
+    },
+    {
+      "id": "total-32mib-cap-string-arena-preflight-fail-closed",
+      "pass": true,
+      "detail": {
+        "totalBytes": 33554432,
+        "code": "NON_EVICTABLE_PREFLIGHT_REJECTED"
+      }
+    },
+    {
+      "id": "bounded-gc-releases-only-marked-never-active-or-string-or-unmarked",
+      "pass": true,
+      "detail": {
+        "gcResult": {
+          "freedBytes": 10240,
+          "releasedIds": [
+            {
+              "layer": "grayCompiled",
+              "id": "gray-marked",
+              "bytes": 8192
+            },
+            {
+              "layer": "standbyCompiled",
+              "id": "standby-marked",
+              "bytes": 2048
+            }
+          ],
+          "totalBytes": 5932
+        },
+        "remaining": [
+          {
+            "layer": "activeCompiled",
+            "id": "active",
+            "bytes": 1024,
+            "markedForGc": false,
+            "lastTouchSeq": 1
+          },
+          {
+            "layer": "standbyCompiled",
+            "id": "standby-unmarked",
+            "bytes": 4096,
+            "markedForGc": false,
+            "lastTouchSeq": 3
+          },
+          {
+            "layer": "grayCompiled",
+            "id": "gray-unmarked",
+            "bytes": 512,
+            "markedForGc": false,
+            "lastTouchSeq": 5
+          },
+          {
+            "layer": "stringArena",
+            "id": "strings",
+            "bytes": 300,
+            "markedForGc": false,
+            "lastTouchSeq": 6
+          }
+        ]
+      }
+    },
+    {
+      "id": "gunzip-streaming-512k-roundtrip-and-1mib-limit",
+      "pass": true,
+      "detail": {
+        "roundTripBytes": 524288,
+        "roundTripEqual": true,
+        "limitCode": "GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED",
+        "bomb4CompressedBytes": 4098,
+        "limitElapsedMs": 3.57
+      }
+    },
+    {
+      "id": "gunzip-256mib-bomb-streaming-1mib-stop-rss-bounded",
+      "pass": true,
+      "detail": {
+        "exitCode": 0,
+        "compressedBytes": 260934,
+        "uncompressedBombBytes": 268435456,
+        "limitErrorCode": "GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED",
+        "elapsedMs": 4.02,
+        "rssBeforeBytes": 47714304,
+        "rssAfterBytes": 49344512,
+        "rssDeltaBytes": 1630208,
+        "heapDeltaBytes": 291712
+      }
+    },
+    {
+      "id": "64mb-old-space-heap-plateau",
+      "pass": true,
+      "detail": {
+        "exitCode": 0,
+        "base": 17821944,
+        "after1": 18254784,
+        "after2": 18526128,
+        "deltaBytes": 271344,
+        "after2MiB": 17.67,
+        "deltaMiB": 0.26,
+        "hugeReason": "SCOPE_OR_TOKEN_CAP",
+        "hugeCapped": true,
+        "hugeContextReason": "SCOPE_OR_TOKEN_CAP",
+        "hugeContextCapped": true
+      }
+    },
+    {
+      "id": "rollback-to-seed-primitive",
+      "pass": true,
+      "detail": {
+        "seedEquivalent": true,
+        "integrity": null
+      }
+    }
+  ]
+}

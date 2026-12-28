@@ -1,0 +1,257 @@
+{
+  "schemaVersion": "u2-dco-mit-policy-verification-v1",
+  "pass": true,
+  "ciWorkflowPath": ".github/workflows/ci.yml",
+  "ciWorkflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f",
+  "ciJobPresent": true,
+  "selfTest": {
+    "exitCode": 0,
+    "caseCount": 20,
+    "passedCases": 20,
+    "pass": true,
+    "cases": [
+      {
+        "name": "external-valid-mit-all-signed",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "external-valid-pack-schema",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "external-field-omitted-mixed-missing-signoff",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-field-omitted-empty-commits",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-field-omitted-lowercase-trailer",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-field-omitted-all-signed",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "external-field-true-mixed-missing-signoff",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.tool-payload-prefixes:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.url-schemes:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.punct.colon-semi-chars:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.brackets.open-all:declared=true:ci=false"
+        ]
+      },
+      {
+        "name": "external-field-true-empty-commits",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.tool-payload-prefixes:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.url-schemes:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.punct.colon-semi-chars:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.brackets.open-all:declared=true:ci=false"
+        ]
+      },
+      {
+        "name": "external-field-true-lowercase-trailer",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.tool-payload-prefixes:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.url-schemes:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.punct.colon-semi-chars:declared=true:ci=false",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.brackets.open-all:declared=true:ci=false"
+        ]
+      },
+      {
+        "name": "external-field-true-all-signed",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "external-field-false-mixed-missing-signoff",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-field-false-empty-commits",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-field-false-lowercase-trailer",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "CI_DCO_SIGNED_OFF_BY_STRING_MISSING"
+        ]
+      },
+      {
+        "name": "external-field-false-all-signed",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.tool-payload-prefixes:declared=false:ci=true",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.format.url-schemes:declared=false:ci=true",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.punct.colon-semi-chars:declared=false:ci=true",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.brackets.open-all:declared=false:ci=true",
+          "DCO_SIGNOFF_PRESENT_CI_MISMATCH:zz-community-ext:set.brackets.close-all:declared=false:ci=true"
+        ]
+      },
+      {
+        "name": "local-branch-no-dco-omitted",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "local-branch-no-dco-true",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "local-branch-no-dco-false",
+        "expectedOk": true,
+        "actualOk": true,
+        "pass": true,
+        "errors": []
+      },
+      {
+        "name": "local-derived-cannot-claim-mit",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "LOCAL_DERIVED_PACK_LICENSE_MUST_NOT_BE_MIT:fr-gray:MIT",
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:fr-gray:gray.obs.fr.one:MIT",
+          "ALL_ENTRIES_LOCAL_DERIVED_PACK_LICENSE_MUST_NOT_BE_MIT:fr-gray"
+        ]
+      },
+      {
+        "name": "external-rejects-local-derived",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:zz-community-ext:set.format.tool-payload-prefixes:MIT",
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:zz-community-ext:set.format.url-schemes:MIT",
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:zz-community-ext:set.punct.colon-semi-chars:MIT",
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:zz-community-ext:set.brackets.open-all:MIT",
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:zz-community-ext:set.brackets.close-all:MIT"
+        ]
+      },
+      {
+        "name": "external-requires-mit",
+        "expectedOk": false,
+        "actualOk": false,
+        "pass": true,
+        "errors": [
+          "COMMUNITY_EXTERNAL_PACK_LICENSE_MUST_BE_MIT:zz-community-ext:external-declared",
+          "EXTERNAL_PACK_LICENSE_MUST_BE_MIT:zz-community-ext:external-declared"
+        ]
+      }
+    ]
+  },
+  "checks": [
+    {
+      "id": "o6-ci-job-real-dco-mit-selftest-20-cases",
+      "pass": true,
+      "detail": {
+        "exitCode": 0,
+        "caseCount": 20,
+        "passedCases": 20
+      }
+    },
+    {
+      "id": "ci-workflow-external-pack-policy-job-present",
+      "pass": true,
+      "detail": {
+        "jobPresent": true,
+        "workflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f"
+      }
+    },
+    {
+      "id": "o6-dco-every-rule-missing-signoff-all-field-states-reject",
+      "pass": true,
+      "detail": {
+        "dcoEvery": true,
+        "missingCombos": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "id": "o6-local-branch-no-dco-and-license-honesty-matrix",
+      "pass": true,
+      "detail": {
+        "localStates": [
+          true,
+          true,
+          true
+        ],
+        "liePolicyErrors": [
+          "LOCAL_DERIVED_PACK_LICENSE_MUST_NOT_BE_MIT:fr-gray:MIT",
+          "LOCAL_DERIVED_ENTRY_LICENSE_MUST_NOT_BE_MIT:fr-gray:gray.obs.fr.one:MIT",
+          "ALL_ENTRIES_LOCAL_DERIVED_PACK_LICENSE_MUST_NOT_BE_MIT:fr-gray"
+        ],
+        "lieSetErrors": [
+          "entry[0]:local_derived_license_must_not_be_mit",
+          "pack:fr-gray:LOCAL_DERIVED_PACK_LICENSE_MUST_NOT_BE_MIT:MIT",
+          "pack:fr-gray:ENTRY_gray.obs.fr.one_LOCAL_DERIVED_LICENSE_MUST_NOT_BE_MIT:MIT",
+          "pack:fr-gray:ALL_ENTRIES_LOCAL_DERIVED_PACK_LICENSE_MUST_NOT_BE_MIT"
+        ]
+      }
+    }
+  ]
+}

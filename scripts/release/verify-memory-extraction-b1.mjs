@@ -35,7 +35,7 @@ const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
 // U1 K=13 preview formula: source = 86 + K = 99; all emitted files = 4 * (86 + K) = 396.
 // Final layout/counts are re-frozen only at FREEZE-LAYOUT after U1/U2/U3/N1 (N1 is post-U1).
-const UNIFIED_LEXICON_MODULE_COUNT_K = 13;
+const UNIFIED_LEXICON_MODULE_COUNT_K = 18;
 const EXPECTED_SIDECAR_JS_FILES = 86 + UNIFIED_LEXICON_MODULE_COUNT_K;
 const EXPECTED_SIDECAR_ALL_FILES = 4 * (86 + UNIFIED_LEXICON_MODULE_COUNT_K);
 const EXPECTED_SIDECAR_ROOT_TS_FILES = 45;
@@ -46,8 +46,13 @@ const UNIFIED_LEXICON_MODULE_PATHS = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts',
@@ -112,8 +117,31 @@ const N1_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/n1-build-evidence.mjs',
   'scripts/evidence/n1-protected-manifest.mjs',
 ]);
+const U2_VERIFICATION_FILES = Object.freeze([
+  'docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json',
+  'docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/credential-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/differential-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-1-pack-registry-loader.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-2-budget-termination.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json',
+  'docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/jest-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/layout-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/u2-control-plane-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/u2-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json',
+  'scripts/evidence/u2-build-evidence-summary.mjs',
+  'scripts/evidence/u2-build-jest-summary.mjs',
+  'scripts/evidence/u2-verify-control-plane.mjs',
+  'scripts/evidence/u2-verify-differential.mjs',
+]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
-const U1_CI_WORKFLOW_SHA256 = '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2';
+const U1_CI_WORKFLOW_SHA256 = '66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f';
 const U1_CI_SCOPE_FILES = Object.freeze([
   U1_CI_WORKFLOW_REL,
 ]);
@@ -162,6 +190,12 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   ...U1_VERIFICATION_FILES,
   ...N1_VERIFICATION_FILES,
   ...U1_CI_SCOPE_FILES,
+  // U2 control-plane modules/tests/evidence/scripts/startup integration (temporary K=18; not FREEZE-LAYOUT).
+  'packages/memory-runtime/src/sidecar/runtime/startup.ts',
+  'packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts',
+  'packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts',
+  'scripts/evidence/verify-external-pack-release-policy-ci.mjs',
+  ...U2_VERIFICATION_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
@@ -175,7 +209,7 @@ const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
 // Base tree hash excluding the authorized U1 file set (including .github/workflows/ci.yml added by the 35m CI timeout fix).
-const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '1cfa5d0f6357e7e2d9282dbccf78d41dd95ffc2e48633ab280cf7af73de0a605';
+const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '6996bc0baca2702388f2de96761a1c4215add9cfccbb0281f55ff8634076a9f8';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";
@@ -1377,7 +1411,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   }
   assert(packTamperRejected, 'U1 tampered pack contentHash rejected (PACK_HASH_MISMATCH)');
   const lexiconModuleCountK = readdirSync(join(ROOT, 'packages/memory-runtime/src/sidecar/evidence/lexicon')).filter((name) => name.endsWith('.ts')).length;
-  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1 K=13 lexicon module count');
+  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1/U2 K=18 lexicon module count');
   const v4ContractSha = sha256File(join(ROOT, UNIFIED_LEXICON_CONTRACT_REL));
   assert(v4ContractSha === UNIFIED_LEXICON_CONTRACT_SHA256, 'U1 frozen v4 contract sha256');
   checks.push({

@@ -152,22 +152,22 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.buildHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.consistent).toBe(true);
     expect(manifest.sourceBuild.fileScope).toContain('all dist/sidecar files');
-    expect(manifest.sourceBuild.expectedFiles).toBe(99);
-    expect(manifest.sourceBuild.expectedJsFiles).toBe(99);
-    expect(manifest.sourceBuild.expectedAllFiles).toBe(396);
+    expect(manifest.sourceBuild.expectedFiles).toBe(104);
+    expect(manifest.sourceBuild.expectedJsFiles).toBe(104);
+    expect(manifest.sourceBuild.expectedAllFiles).toBe(416);
     expect(manifest.sourceBuild.filesetsEqual).toBe(true);
-    expect(manifest.sourceBuild.comparedFiles).toBe(99);
-    expect(manifest.sourceBuild.comparedAllFiles).toBe(396);
-    expect(manifest.sourceBuild.distFiles).toHaveLength(396);
+    expect(manifest.sourceBuild.comparedFiles).toBe(104);
+    expect(manifest.sourceBuild.comparedAllFiles).toBe(416);
+    expect(manifest.sourceBuild.distFiles).toHaveLength(416);
     expect(manifest.sourceBuild.sourceHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.sourceBuild.distHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(manifest.script.path).toBe('scripts/release/verify-memory-extraction-b1.mjs');
     expect(manifest.unifiedLexiconContract.path).toBe('docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md');
     expect(manifest.unifiedLexiconContract.sha256).toBe('9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8');
     expect(manifest.checks.some((check) => check.name === 'u1-unified-lexicon-v4'
-      && check.lexiconModuleCountK === 13
+      && check.lexiconModuleCountK === 18
       && check.sidecarRootNewTsCount === 0
-      && check.ciWorkflowSha256 === '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2'
+      && check.ciWorkflowSha256 === '66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f'
       && check.seedO1Anchor === true
       && check.nonSeedO1Composition === true
       && check.packTamperRejected === true
@@ -321,7 +321,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('U1_CI_WORKFLOW_SHA256_MISMATCH');
-    expect(result.stderr).toContain('expected=90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2');
+    expect(result.stderr).toContain('expected=66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f');
     expect(result.stderr).toContain(`actual=${tamperedSha}`);
     expect(existsSync(manifestPath)).toBe(false);
   });

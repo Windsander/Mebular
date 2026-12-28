@@ -114,9 +114,9 @@
       "totalChecks": 10,
       "passedChecks": 10,
       "failedChecks": 0,
-      "scannedSourceFileCount": 21,
-      "scannedTestFileCount": 59,
-      "scannedFilesManifestHash": "8e06f47139044e715cfe7bcb27525b8cf08e6d812a4fb4c5daea3cbf0f92a83e"
+      "scannedSourceFileCount": 26,
+      "scannedTestFileCount": 61,
+      "scannedFilesManifestHash": "7d88dbcecae654f3e2143aedfb958effeeefe3c67fdae78227fb75c436a7f2ed"
     },
     "protectedGolden": {
       "pass": true,
@@ -138,8 +138,8 @@
     },
     "protectedLayout": {
       "pass": true,
-      "totalChecks": 29,
-      "passedChecks": 29,
+      "totalChecks": 30,
+      "passedChecks": 30,
       "failedChecks": []
     },
     "staticGateNonWeakening": {
@@ -152,7 +152,7 @@
         "mutBOnBaseline": true,
         "mutBOnU1": true
       },
-      "staticGateTestFileSha256": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809"
+      "staticGateTestFileSha256": "e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984"
     },
     "mutations": {
       "pass": true,
@@ -345,8 +345,8 @@
       "dirty": false,
       "exitCode": 0,
       "buildHash": "91b201804e94b89e5294e8226c934b793fe3e588627375b2c3f85f27e296e498",
-      "expectedFiles": 99,
-      "expectedAllFiles": 396,
+      "expectedFiles": 104,
+      "expectedAllFiles": 416,
       "fixtureCount": 4,
       "grammarVersion": "evidence-grammar-v4",
       "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
@@ -429,5 +429,18 @@
       "severity": "resolved-minimal",
       "detail": "Mapping B1CandidateKind→CandidateKind and B1Confirmation→Confirmation collided in sidecar barrel index.ts with pre-existing identical types in candidates.ts; resolved by explicit role-policy re-export list omitting duplicate type names (no aliases, no API semantic change)."
     }
-  ]
+  ],
+  "nonGoalBoundaries": {
+    "lexiconModuleCountK": 18,
+    "sidecarAllTsCount": 104,
+    "sidecarDistAllFileCount": 416
+  },
+  "u2Refresh": {
+    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only; N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
+    "lexiconModuleCountK": 18,
+    "sidecarAllTsCount": 104,
+    "sidecarDistAllFileCount": 416,
+    "notFinalLayoutFreeze": true,
+    "refreshedAt": "2026-12-28T11:25:49.395Z"
+  }
 }

@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "g-u2-2-budget-termination-v1",
+  "pass": true,
+  "totalChecks": 5,
+  "passedChecks": 5,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "memo-disabled-hard-limits-and-budget-policy",
+      "pass": true,
+      "detail": {
+        "maxAstMemoCells": 0,
+        "parserMemoMode": "none",
+        "maxDecisionSharedSteps": 8000000,
+        "maxAstDepth": 8,
+        "maxAstNodesPerTemplate": 256
+      }
+    },
+    {
+      "id": "maxDecisionSharedSteps-clamped-8m",
+      "pass": true,
+      "detail": 8000000
+    },
+    {
+      "id": "invalid-step-budget-rejected",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "id": "tiny-engine-classify-fail-closed-scope-or-token-cap",
+      "pass": true,
+      "detail": {
+        "outcome": "undecided",
+        "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP",
+        "reason": "SCOPE_OR_TOKEN_CAP",
+        "blockers": [],
+        "supports": [],
+        "scope": {
+          "start": 0,
+          "end": 32,
+          "truncated": true,
+          "capped": true,
+          "windowCodeUnits": 2048,
+          "tokenCount": 0,
+          "clauseCount": 0,
+          "sentenceCount": 0,
+          "maxNesting": 0,
+          "blockerCount": 0
+        },
+        "grammarVersion": "evidence-grammar-v4",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
+      }
+    },
+    {
+      "id": "injected-tiny-budget-fail-closed-and-stack-empty",
+      "pass": true,
+      "detail": {
+        "reason": "SCOPE_OR_TOKEN_CAP",
+        "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP"
+      }
+    }
+  ],
+  "structuralUpperBounds": {
+    "maxProbes": 32,
+    "hashArenaLoadFactorCap": 0.7,
+    "maxDecisionSharedSteps": 8000000,
+    "maxAstDepth": 8,
+    "maxAstNodesPerTemplate": 256,
+    "memo": "none"
+  }
+}

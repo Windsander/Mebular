@@ -57,9 +57,9 @@
       "detail": "{\"n1EnumConstB1\":[],\"formalSchemaPath\":\"docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json\",\"formalSchemaSha256\":\"46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30\",\"expectedFormalSchemaSha256\":\"46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30\",\"formalSchemaEnumConstB1\":[],\"formalRulePrefixConst\":\"evidence-auth-v1:\",\"formalGrammarVersionConst\":\"evidence-grammar-v4\",\"formalSchemaOk\":true}"
     }
   ],
-  "scannedSourceFileCount": 21,
-  "scannedTestFileCount": 59,
-  "scannedFilesManifestHash": "8e06f47139044e715cfe7bcb27525b8cf08e6d812a4fb4c5daea3cbf0f92a83e",
+  "scannedSourceFileCount": 26,
+  "scannedTestFileCount": 61,
+  "scannedFilesManifestHash": "7d88dbcecae654f3e2143aedfb958effeeefe3c67fdae78227fb75c436a7f2ed",
   "testFileSha256": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
   "mappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
   "schemaSha256": "ab91db9ab6b01133491017c9ce6de5a9957eb2d6239edb07822d6c051fb077e4"

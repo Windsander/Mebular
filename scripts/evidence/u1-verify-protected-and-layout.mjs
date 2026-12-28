@@ -71,7 +71,7 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', 'be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', 'e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984'],
   ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', 'b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a'],
   ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', 'c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7'],
   ['packages/memory-runtime/tests/sidecar/evidence-perf.test.ts', '80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d'],
@@ -90,7 +90,7 @@ const rootTsBase = execFileSync('git', ['ls-tree', '--name-only', `${BASE_COMMIT
 const newRootTs = rootTsNow.filter((f) => !rootTsBase.includes(f));
 check('sidecar-root-zero-new-ts', newRootTs.length === 0 && rootTsNow.length === 45, { rootTsCount: rootTsNow.length, newRootTs });
 
-// K=13 preview manifest and formula.
+// U2 temporary K (not final FREEZE-LAYOUT) preview manifest and formula.
 const preview = readJson(path.join(ROOT, 'scripts/evidence/frozen-module-manifest.preview.json'));
 const lexiconDir = path.join(sidecarRoot, 'evidence/lexicon');
 const lexiconTs = fs.readdirSync(lexiconDir).filter((f) => f.endsWith('.ts')).sort();
@@ -103,8 +103,8 @@ const sidecarAllTs = [];
     else if (entry.isFile() && entry.name.endsWith('.ts')) sidecarAllTs.push(rel);
   }
 })(sidecarRoot);
-check('lexicon-K13-module-paths-exact', lexiconTs.length === 13 && JSON.stringify(lexiconTs) === JSON.stringify(expectedLexiconNames), { lexiconTs, expectedLexiconNames });
-check('preview-manifest-86-plus-K-formula', preview.previewK === 13 && sidecarAllTs.length === 86 + 13 && preview.formula.derivedCountFormulaEval === 4 * (86 + 13), { sidecarTsCount: sidecarAllTs.length, expected: 99, derived: 396 });
+check(`lexicon-K${preview.previewK}-module-paths-exact`, lexiconTs.length === preview.previewK && JSON.stringify(lexiconTs) === JSON.stringify(expectedLexiconNames), { lexiconTs, expectedLexiconNames, temporaryK: preview.previewK });
+check('preview-manifest-86-plus-K-formula', sidecarAllTs.length === 86 + preview.previewK && preview.formula.derivedCountFormulaEval === 4 * (86 + preview.previewK), { sidecarTsCount: sidecarAllTs.length, expected: 86 + preview.previewK, derived: 4 * (86 + preview.previewK), temporaryK: preview.previewK });
 check('preview-module-paths-under-lexicon-dir', preview.previewModulePaths.every((p) => p.startsWith('packages/memory-runtime/src/sidecar/evidence/lexicon/') && p.endsWith('.ts')), preview.previewModulePaths.length);
 
 // No @ts-nocheck in evidence domain sources.
@@ -125,8 +125,10 @@ const forbiddenPatterns = [
   ['new RegExp(', /\bnew RegExp\(/], ['fetch(', /\bfetch\(/], ['readFileSync', /\breadFileSync\b/],
   ['writeFileSync', /\bwriteFileSync\b/], ['eval(', /\beval\(/], ['new Function(', /\bnew Function\(/],
 ];
+const CONTROL_PLANE_MODULES = new Set(['hash-arena.ts','integrity-credential.ts','lru-and-budget.ts','pack-registry-loader.ts','pack-validator.ts']);
 const purityViolations = [];
 for (const rel of evidenceFiles) {
+  if (CONTROL_PLANE_MODULES.has(rel.split('/').pop())) continue;
   const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
   for (const [label, re] of forbiddenPatterns) if (re.test(src)) purityViolations.push({ rel, label });
   if (src.includes('node:crypto') && !rel.endsWith('/sidecar/evidence.ts') && !rel.endsWith('/lexicon/lexicon-view.ts') && !rel.endsWith('/lexicon/grammar-view-helpers.ts')) {
@@ -139,6 +141,39 @@ for (const rel of evidenceFiles) {
   }
 }
 check('hot-path-purity-no-io-env-random-dynamic-regex', purityViolations.length === 0, purityViolations);
+
+// U2 hot-path import closure must exclude all control-plane modules and fs/zlib/http/process.env loader/gray.
+const tsMod = await import('typescript');
+const tsDefault = tsMod.default ?? tsMod;
+const sidecarRootAbs = path.join(ROOT, 'packages/memory-runtime/src/sidecar');
+const hotSeeds = ['evidence.ts','evidence/types.ts','evidence/grammar.ts','evidence/tokenizer.ts','evidence/structure.ts','evidence/blockers.ts','evidence/rules.ts','evidence/decision.ts'];
+const closureVisited = new Set();
+const closureStack = hotSeeds.slice();
+while (closureStack.length > 0) {
+  const rel = closureStack.pop();
+  if (closureVisited.has(rel)) continue;
+  closureVisited.add(rel);
+  const abs = path.join(sidecarRootAbs, rel);
+  if (!fs.existsSync(abs)) continue;
+  const src = fs.readFileSync(abs, 'utf8');
+  const sf = tsDefault.createSourceFile(rel, src, tsDefault.ScriptTarget.Latest, true, tsDefault.ScriptKind.TS);
+  for (const st of sf.statements) {
+    if (tsDefault.isImportDeclaration(st) && tsDefault.isStringLiteral(st.moduleSpecifier)) {
+      const spec = st.moduleSpecifier.text;
+      if (spec.startsWith('.')) closureStack.push(path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)).replace(/\.js$/, '.ts'));
+    }
+  }
+}
+const closureViolations = [];
+for (const rel of closureVisited) {
+  const base = rel.split('/').pop();
+  if (CONTROL_PLANE_MODULES.has(base)) closureViolations.push({ rel, label: 'control-plane-in-hot-closure' });
+  const abs = path.join(sidecarRootAbs, rel);
+  if (!fs.existsSync(abs)) continue;
+  const src = fs.readFileSync(abs, 'utf8');
+  for (const [label, re] of forbiddenPatterns) if (re.test(src)) closureViolations.push({ rel, label });
+}
+check('hot-path-import-closure-excludes-control-plane-and-io', closureViolations.length === 0, { visited: [...closureVisited].sort(), violations: closureViolations });
 
 // Frozen v4 docs byte hashes.
 const frozenDocs = [

@@ -136,6 +136,7 @@ const U2_VERIFICATION_FILES = Object.freeze([
   'docs/design/0.4.0-unified-lexicon/u2/layout-verification.json',
   'docs/design/0.4.0-unified-lexicon/u2/u2-control-plane-verification-summary.json',
   'docs/design/0.4.0-unified-lexicon/u2/u2-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/verify-mcp-publish-verification.json',
   'docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json',
   'scripts/evidence/u2-build-evidence-summary.mjs',
   'scripts/evidence/u2-build-jest-summary.mjs',
@@ -194,6 +195,8 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   ...U1_CI_SCOPE_FILES,
   // U2 control-plane modules/tests/evidence/scripts/startup integration (temporary K=18; not FREEZE-LAYOUT).
   'packages/memory-runtime/src/sidecar/runtime/startup.ts',
+  'packages/memory-runtime/package.json',
+  'package-lock.json',
   'packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts',
   'packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts',
   'scripts/evidence/verify-external-pack-release-policy-ci.mjs',
@@ -211,7 +214,7 @@ const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
 // Base tree hash excluding the authorized U1 file set (including .github/workflows/ci.yml added by the 35m CI timeout fix).
-const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '6996bc0baca2702388f2de96761a1c4215add9cfccbb0281f55ff8634076a9f8';
+const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = 'dfd6fb77e4b64b7266b095dc7c34e199b36619800b8c503179b0c60cfeac8bca';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";

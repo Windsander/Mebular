@@ -30,6 +30,7 @@ const reportFiles = [
   'differential-verification.json',
   'o6-real-branch-diff-verification.json',
   'jest-verification-summary.json',
+  'verify-mcp-publish-verification.json',
   'verify-memory-extraction-manifest.json',
   'clean-archive-verification.json',
 ];

@@ -88,18 +88,18 @@
       "todo": 0,
       "suites": [
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
-          "total": 1,
-          "passed": 1,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+          "total": 19,
+          "passed": 19,
           "failed": 0,
           "pending": 0,
           "todo": 0,
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
-          "total": 19,
-          "passed": 19,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+          "total": 1,
+          "passed": 1,
           "failed": 0,
           "pending": 0,
           "todo": 0,

@@ -8,10 +8,10 @@
     "deltaMaxMiB": 8
   },
   "metrics": {
-    "base": 17851872,
-    "after1": 18275016,
-    "after2": 18551960,
-    "deltaBytes": 276944,
+    "base": 17851656,
+    "after1": 18276448,
+    "after2": 18550936,
+    "deltaBytes": 274488,
     "after2MiB": 17.69,
     "deltaMiB": 0.26,
     "hugeReason": "SCOPE_OR_TOKEN_CAP",

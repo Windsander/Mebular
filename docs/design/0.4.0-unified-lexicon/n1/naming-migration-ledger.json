@@ -172,8 +172,8 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json",
       "sha256BeforeN1": "f48356adba3cf529a9133771c2c3227ede62fa9b95319b2621fd21f714a698aa",
-      "sha256AfterN1": "a516450c67773ae54b514f2c3fdab96a1f899da60bcaa2e2e1753e46e50c7808",
-      "bytesAfterN1": 78549,
+      "sha256AfterN1": "837000f7639540ce5776dc90d2c8d03826c7a596481d6fbae51ec082a5cd9bbe",
+      "bytesAfterN1": 79015,
       "kind": "modified"
     },
     {

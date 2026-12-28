@@ -401,7 +401,7 @@
   "evidenceCommitSemantics": {
     "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.",
     "codeCommitTestedByCleanArchive": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
-    "verifyManifestCommit": "9e18ff010006e73bbf72ac3b1716061513555c6a",
+    "verifyManifestCommit": "2cf621f5390300aa20dc935810f15cb95de83e3d",
     "finalEvidenceCommit": "reported separately (cannot embed own commit sha without self-reference)"
   },
   "openItems": [],

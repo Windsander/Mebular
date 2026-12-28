@@ -22,7 +22,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1349,
+      "durationMs": 1013,
       "reason": "KILLED_BY:golden-classify-mismatch:I do not use VS Code"
     },
     {
@@ -33,7 +33,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1533,
+      "durationMs": 1106,
       "reason": "KILLED_BY:golden-engine-direct-mismatch:I want you to use Vim"
     },
     {
@@ -44,7 +44,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1515,
+      "durationMs": 1204,
       "reason": "KILLED_BY:golden-engine-classify-mismatch:I use VS Code"
     },
     {
@@ -55,7 +55,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1616,
+      "durationMs": 895,
       "reason": "KILLED_BY:golden-classify-mismatch:I use VS Code"
     },
     {
@@ -66,7 +66,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 2700,
+      "durationMs": 1091,
       "reason": "KILLED_BY:golden-classify-mismatch:My editor or my choice is Vim"
     },
     {
@@ -77,7 +77,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 2229,
+      "durationMs": 1181,
       "reason": "KILLED_BY:golden-classify-mismatch:I use Vim daily"
     },
     {
@@ -88,7 +88,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1855,
+      "durationMs": 1263,
       "reason": "KILLED_BY:golden-opaque-mismatch:TheCode"
     },
     {
@@ -99,7 +99,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 2252,
+      "durationMs": 1537,
       "reason": "KILLED_BY:budget-exhaustion-not-fail-closed"
     },
     {
@@ -110,7 +110,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1662,
+      "durationMs": 1537,
       "reason": "KILLED_BY:expected-throw-did-not-throw:budget-undefined"
     },
     {
@@ -121,7 +121,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1504,
+      "durationMs": 1647,
       "reason": "KILLED_BY:expected-throw-did-not-throw:policy-merge-must-conflict"
     },
     {
@@ -132,7 +132,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 2351,
+      "durationMs": 1418,
       "reason": "KILLED_BY:view-pack-order-not-canonical"
     },
     {
@@ -143,7 +143,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 2102,
+      "durationMs": 1295,
       "reason": "KILLED_BY:expected-throw-did-not-throw:duplicate-id-must-throw"
     },
     {
@@ -154,7 +154,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1732,
+      "durationMs": 1387,
       "reason": "KILLED_BY:o3-wrong-slot-requiredOp-not-detected"
     },
     {
@@ -165,7 +165,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1976,
+      "durationMs": 1649,
       "reason": "KILLED_BY:expected-throw-did-not-throw:pack-hash-tamper-must-throw"
     },
     {
@@ -176,7 +176,7 @@
       "harnessError": false,
       "probeExitStatus": 1,
       "probeSignal": null,
-      "durationMs": 1925,
+      "durationMs": 1737,
       "reason": "KILLED_BY:non-seed-o1-grammar-metadata-wrong"
     }
   ],

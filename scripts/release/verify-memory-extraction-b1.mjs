@@ -35,7 +35,7 @@ const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
 // U1 K=13 preview formula: source = 86 + K = 99; all emitted files = 4 * (86 + K) = 396.
 // Final layout/counts are re-frozen only at FREEZE-LAYOUT after U1/U2/U3/N1 (N1 is post-U1).
-const UNIFIED_LEXICON_MODULE_COUNT_K = 13;
+const UNIFIED_LEXICON_MODULE_COUNT_K = 18;
 const EXPECTED_SIDECAR_JS_FILES = 86 + UNIFIED_LEXICON_MODULE_COUNT_K;
 const EXPECTED_SIDECAR_ALL_FILES = 4 * (86 + UNIFIED_LEXICON_MODULE_COUNT_K);
 const EXPECTED_SIDECAR_ROOT_TS_FILES = 45;
@@ -46,8 +46,13 @@ const UNIFIED_LEXICON_MODULE_PATHS = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts',
@@ -112,8 +117,34 @@ const N1_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/n1-build-evidence.mjs',
   'scripts/evidence/n1-protected-manifest.mjs',
 ]);
+const U2_VERIFICATION_FILES = Object.freeze([
+  'docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json',
+  'docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/chief-decision-windows-posix-mode-20261228.md',
+  'docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/credential-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/differential-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-1-pack-registry-loader.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-2-budget-termination.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json',
+  'docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json',
+  'docs/design/0.4.0-unified-lexicon/u2/o6-real-branch-diff-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/jest-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/layout-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/u2-control-plane-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/u2-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u2/verify-mcp-publish-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json',
+  'scripts/evidence/u2-build-evidence-summary.mjs',
+  'scripts/evidence/u2-build-jest-summary.mjs',
+  'scripts/evidence/u2-verify-control-plane.mjs',
+  'scripts/evidence/u2-verify-differential.mjs',
+]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
-const U1_CI_WORKFLOW_SHA256 = '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2';
+const U1_CI_WORKFLOW_SHA256 = '16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7';
 const U1_CI_SCOPE_FILES = Object.freeze([
   U1_CI_WORKFLOW_REL,
 ]);
@@ -162,6 +193,14 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   ...U1_VERIFICATION_FILES,
   ...N1_VERIFICATION_FILES,
   ...U1_CI_SCOPE_FILES,
+  // U2 control-plane modules/tests/evidence/scripts/startup integration (temporary K=18; not FREEZE-LAYOUT).
+  'packages/memory-runtime/src/sidecar/runtime/startup.ts',
+  'packages/memory-runtime/package.json',
+  'package-lock.json',
+  'packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts',
+  'packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts',
+  'scripts/evidence/verify-external-pack-release-policy-ci.mjs',
+  ...U2_VERIFICATION_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
@@ -175,7 +214,14 @@ const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
 // Base tree hash excluding the authorized U1 file set (including .github/workflows/ci.yml added by the 35m CI timeout fix).
-const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '1cfa5d0f6357e7e2d9282dbccf78d41dd95ffc2e48633ab280cf7af73de0a605';
+const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = 'dfd6fb77e4b64b7266b095dc7c34e199b36619800b8c503179b0c60cfeac8bca';
+// Packaging scope files added to the whitelist for the U2 ajv runtime dependency fix.
+// Whitelist path authorization alone is insufficient: both files must remain
+// byte-identical to the reviewed packaging fix in repo-clean and clean-archive paths.
+const MEMORY_RUNTIME_PACKAGE_JSON_REL = 'packages/memory-runtime/package.json';
+const MEMORY_RUNTIME_PACKAGE_JSON_SHA256 = '2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699';
+const PACKAGE_LOCK_REL = 'package-lock.json';
+const PACKAGE_LOCK_SHA256 = '3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";
@@ -396,6 +442,21 @@ function w1RevertN1IntegrationIdentifierRename(patchedText) {
 }
 
 function verifyW1ScopeStatic() {
+  // Track B P1-1: package.json/package-lock.json are whitelisted, so pin their
+  // exact bytes unconditionally before either repo or clean-archive branch.
+  const memoryRuntimePackageJsonPath = join(ROOT, MEMORY_RUNTIME_PACKAGE_JSON_REL);
+  assert(existsSync(memoryRuntimePackageJsonPath),
+    `MEMORY_RUNTIME_PACKAGE_JSON_MISSING:${MEMORY_RUNTIME_PACKAGE_JSON_REL}`);
+  const memoryRuntimePackageJsonSha256 = sha256File(memoryRuntimePackageJsonPath);
+  const memoryRuntimePackageJsonPinOk = memoryRuntimePackageJsonSha256 === MEMORY_RUNTIME_PACKAGE_JSON_SHA256;
+  assert(memoryRuntimePackageJsonPinOk,
+    `MEMORY_RUNTIME_PACKAGE_JSON_SHA256_MISMATCH:${MEMORY_RUNTIME_PACKAGE_JSON_REL} expected=${MEMORY_RUNTIME_PACKAGE_JSON_SHA256} actual=${memoryRuntimePackageJsonSha256}`);
+  const packageLockPath = join(ROOT, PACKAGE_LOCK_REL);
+  assert(existsSync(packageLockPath), `PACKAGE_LOCK_MISSING:${PACKAGE_LOCK_REL}`);
+  const packageLockSha256 = sha256File(packageLockPath);
+  const packageLockPinOk = packageLockSha256 === PACKAGE_LOCK_SHA256;
+  assert(packageLockPinOk,
+    `PACKAGE_LOCK_SHA256_MISMATCH:${PACKAGE_LOCK_REL} expected=${PACKAGE_LOCK_SHA256} actual=${packageLockSha256}`);
   const baseExists = gitRefExists(`${W1_GIT_BASE}^{commit}`);
   let changedFiles = [];
   let whitelistOk = false;
@@ -566,6 +627,12 @@ function verifyW1ScopeStatic() {
     integrationTestSha256: currentIntegSha,
     integrationProjectionSha256,
     n1IntegrationCodemodOk,
+    memoryRuntimePackageJsonRel: MEMORY_RUNTIME_PACKAGE_JSON_REL,
+    memoryRuntimePackageJsonSha256,
+    memoryRuntimePackageJsonPinOk,
+    packageLockRel: PACKAGE_LOCK_REL,
+    packageLockSha256,
+    packageLockPinOk,
     rolePolicyCurrentSha256: rolePolicyCurrentSha,
     rolePolicyBaseSha256,
     rolePolicyBeforeSha256: ROLE_POLICY_BEFORE_SHA256,
@@ -1342,6 +1409,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && w1ScopeStatic.syncOk === true
     && w1ScopeStatic.normalizationOk === true
     && w1ScopeStatic.ciWorkflowPinOk === true
+    && w1ScopeStatic.memoryRuntimePackageJsonPinOk === true
+    && w1ScopeStatic.packageLockPinOk === true
     && w1PredicateOk === true;
   assert(w1Rev8ScopeBoundaryIntact, 'W1 rev8 scope boundary + predicate intact');
 
@@ -1377,7 +1446,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   }
   assert(packTamperRejected, 'U1 tampered pack contentHash rejected (PACK_HASH_MISMATCH)');
   const lexiconModuleCountK = readdirSync(join(ROOT, 'packages/memory-runtime/src/sidecar/evidence/lexicon')).filter((name) => name.endsWith('.ts')).length;
-  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1 K=13 lexicon module count');
+  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1/U2 K=18 lexicon module count');
   const v4ContractSha = sha256File(join(ROOT, UNIFIED_LEXICON_CONTRACT_REL));
   assert(v4ContractSha === UNIFIED_LEXICON_CONTRACT_SHA256, 'U1 frozen v4 contract sha256');
   checks.push({
@@ -1392,6 +1461,10 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     n1IntegrationTestSha256: w1ScopeStatic.integrationTestSha256,
     n1IntegrationReverseProjectionSha256: w1ScopeStatic.integrationProjectionSha256,
     n1IntegrationCodemodOk: w1ScopeStatic.n1IntegrationCodemodOk,
+    memoryRuntimePackageJsonSha256: w1ScopeStatic.memoryRuntimePackageJsonSha256,
+    memoryRuntimePackageJsonPinOk: w1ScopeStatic.memoryRuntimePackageJsonPinOk,
+    packageLockSha256: w1ScopeStatic.packageLockSha256,
+    packageLockPinOk: w1ScopeStatic.packageLockPinOk,
     rolePolicyCurrentSha256: w1ScopeStatic.rolePolicyCurrentSha256,
     rolePolicyBaseSha256: w1ScopeStatic.rolePolicyBaseSha256,
     rolePolicyPinOk: w1ScopeStatic.rolePolicyPinOk,

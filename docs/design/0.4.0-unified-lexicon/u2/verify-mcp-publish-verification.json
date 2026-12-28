@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "u2-verify-mcp-publish-verification-v1",
+  "command": "node scripts/verify-mcp-publish.mjs",
+  "exitCode": 0,
+  "pass": true,
+  "passedCheckLines": 48,
+  "failedCheckLines": 0,
+  "finalLine": "✓ G6.5 發布驗證通過（E1）",
+  "stdoutSha256": "5d88d2516dba51fa81b18c79790121fc9b57e712e4ff9b92ed983ac5793a5046",
+  "memoryRuntimeTarballDependencies": {
+    "ajv": "^6.15.0",
+    "ulid": "^3.0.2"
+  },
+  "installedPackValidatorImportCheck": {
+    "command": "npm pack packages/memory-runtime --pack-destination <tmp>; npm install <tgz>; import dist/sidecar/evidence/lexicon/pack-validator.js + pack-registry-loader.js",
+    "exitCode": 0,
+    "installedAjvVersion": "6.15.1",
+    "packValidatorImportOk": true,
+    "validateRegistryOk": true,
+    "seedLoaderOk": true,
+    "seedEquivalent": true,
+    "activeCompositionHash": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+    "compiledCanonicalCount": 3
+  },
+  "lockfileConsistency": {
+    "workspaceDependencyAdded": true,
+    "ajvDevFlagRemoved": true,
+    "transitiveDevFlagsRemoved": [
+      "fast-deep-equal",
+      "fast-json-stable-stringify",
+      "json-schema-traverse",
+      "uri-js",
+      "punycode"
+    ],
+    "npmCiDryRunOfflineExitCode": 0
+  },
+  "rootCause": "Linux PR #429 Publish (npm pack + tarball smoke, D41) failed: ERR_MODULE_NOT_FOUND ajv imported from installed @mebular/memory-runtime/dist/sidecar/evidence/lexicon/pack-validator.js because ajv was only a dev/transitive dependency, not a declared memory-runtime runtime dependency.",
+  "fix": "Declared ajv ^6.15.0 in packages/memory-runtime/package.json dependencies and synchronized package-lock.json (workspace deps + prod/non-dev ajv & transitive entries); authorized package.json/package-lock.json in runner whitelist and recomputed W1_BASE_NON_AUTHORIZED_TREE_SHA256=dfd6fb77e4b64b7266b095dc7c34e199b36619800b8c503179b0c60cfeac8bca.",
+  "note": "Tarball install now resolves ajv and can import pack-validator/pack-registry-loader; full G6.5 verify-mcp-publish passed all checks."
+}

@@ -533,3 +533,44 @@ jobs:
 
       - name: Verify combined three-platform AB+D gate (darwin x64+arm64 / win32 / linux)
         run: node scripts/verify-ab-d-gate.mjs --dir reports --expect-platforms darwin,win32,linux
+
+  external-pack-release-policy:
+    name: external pack DCO/MIT release policy (O-6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build memory runtime
+        run: npm run build:memory-runtime
+
+      - name: DCO/MIT policy synthetic self-test (negative matrix)
+        run: node scripts/evidence/verify-external-pack-release-policy-ci.mjs --self-test
+
+      - name: PR/merge_group commit list + changed external pack policy gate
+        env:
+          PACK_POLICY_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          PACK_POLICY_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$PACK_POLICY_BASE_SHA" ]; then
+            echo "PACK_POLICY_BASE_SHA is required (fail-closed; base empty must not skip checks)" >&2
+            exit 1
+          fi
+          if ! git cat-file -e "${PACK_POLICY_BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$PACK_POLICY_BASE_SHA"
+          fi
+          node scripts/evidence/verify-external-pack-release-policy-ci.mjs --base "$PACK_POLICY_BASE_SHA" --head "$PACK_POLICY_HEAD_SHA"

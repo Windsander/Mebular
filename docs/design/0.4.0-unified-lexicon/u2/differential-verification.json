@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "u2-differential-verification-v1",
+  "generatedAt": "2026-12-28T18:18:29.159Z",
+  "results": [
+    {
+      "script": "u1-verify-protected-and-layout.mjs",
+      "command": "node scripts/evidence/u1-verify-protected-and-layout.mjs",
+      "exitCode": 0,
+      "elapsedMs": 2335,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json",
+      "reportSha256": "07d599052beef9b429cc658111967e183ee5bcc1710623888d5054ded05f2e41",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-budget.mjs",
+      "command": "node scripts/evidence/u1-verify-budget.mjs",
+      "exitCode": 0,
+      "elapsedMs": 8229,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/budget-boundary-verification.json",
+      "reportSha256": "5ef9f05a9620ab3793555fbd164073ce748d92e221e9d2cb8aa50d696393b7cf",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-o2-90k.mjs",
+      "command": "node scripts/evidence/u1-verify-o2-90k.mjs",
+      "exitCode": 0,
+      "elapsedMs": 467675,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json",
+      "reportSha256": "58f75f7f7163a2679c863720065100fe0fa2aa03d53052ad1b44e098fa9dc313",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-full-diff-60k.mjs",
+      "command": "node scripts/evidence/u1-verify-full-diff-60k.mjs",
+      "exitCode": 0,
+      "elapsedMs": 307991,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json",
+      "reportSha256": "7edaafdcfa5850fb37198f550432809a08b1ce36a5128ff3671f183c3a7b53f5",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-tokenizer-300k.mjs",
+      "command": "node scripts/evidence/u1-verify-tokenizer-300k.mjs",
+      "exitCode": 0,
+      "elapsedMs": 81229,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json",
+      "reportSha256": "599b2f9aaff8317643df886f4662f8e795da2401104ab8c22868bb40f96e3514",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-structure-200k.mjs",
+      "command": "node scripts/evidence/u1-verify-structure-200k.mjs",
+      "exitCode": 0,
+      "elapsedMs": 193575,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json",
+      "reportSha256": "2178dac13d17a0168a36b8bad5949d0b0d680c61b9a2ff4596a11e697eb03227",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-fast-5m.mjs",
+      "command": "node scripts/evidence/u1-verify-fast-5m.mjs",
+      "exitCode": 0,
+      "elapsedMs": 106835,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json",
+      "reportSha256": "68429091405f5fc9e31d85a3d642481b8a2a95148bee6a2b46184f1777aae199",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-evaluate-200k.mjs",
+      "command": "node scripts/evidence/u1-verify-evaluate-200k.mjs",
+      "exitCode": 0,
+      "elapsedMs": 120077,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
+      "reportSha256": "c7bf5549e458692827743fbe9b00329ca33d675deb81573a72356fb91e232860",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-protected-golden.mjs",
+      "command": "node scripts/evidence/u1-verify-protected-golden.mjs",
+      "exitCode": 0,
+      "elapsedMs": 1766,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/protected-golden-verification.json",
+      "reportSha256": "0b4ffbe517de929567af7b4181f86e9c588baa33a6a86bc7438708eaf700fb3c",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-interfaces.mjs",
+      "command": "node scripts/evidence/u1-verify-interfaces.mjs",
+      "exitCode": 0,
+      "elapsedMs": 1674,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/interfaces-verification.json",
+      "reportSha256": "40735a2e0c87a85099e9b5e92efebba32a5ed3a0b5c2396be6554836906888d0",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-mutations.mjs",
+      "command": "node scripts/evidence/u1-verify-mutations.mjs",
+      "exitCode": 0,
+      "elapsedMs": 23069,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json",
+      "reportSha256": "815b457bba52f88e0120ac04ca7ea5b872b6ae34bd3d01446c3c8c3b30648a88",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "u1-verify-static-gate-nonweakening.mjs",
+      "command": "node scripts/evidence/u1-verify-static-gate-nonweakening.mjs",
+      "exitCode": 0,
+      "elapsedMs": 28365,
+      "report": "docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json",
+      "reportSha256": "59b92cf488997232c52ad76f195fa7c6fd1b977e86def853a489680b4a2114f3",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    },
+    {
+      "script": "n1-verify-gn1-naming.mjs",
+      "command": "node scripts/evidence/n1-verify-gn1-naming.mjs",
+      "exitCode": 0,
+      "elapsedMs": 1068,
+      "report": "docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json",
+      "reportSha256": "193abfe17a6fc7dfb82a2fe8316322bec4757f19253cd43fb75f2a20993e4eb3",
+      "reportPass": true,
+      "pass": true,
+      "stderrTail": null
+    }
+  ],
+  "total": 13,
+  "passed": 13,
+  "pass": true
+}

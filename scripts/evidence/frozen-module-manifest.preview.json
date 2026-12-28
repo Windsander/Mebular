@@ -1,5 +1,5 @@
 {
-  "status": "preview-only-not-final-layout-freeze (final layout/counts freeze occurs at FREEZE-LAYOUT after U1/U2/U3/N1)",
+  "status": "preview-only-not-final-layout-freeze (U2 temporary K recorded; final layout/counts freeze occurs at FREEZE-LAYOUT after U1/U2/U3/N1)",
   "baseCommit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
   "previewSandbox": "jest-preview-g0h",
   "moduleRootRule": "All new runtime .ts modules live in packages/memory-runtime/src/sidecar/evidence/lexicon/; sidecar/ root adds 0 new .ts files.",
@@ -10,29 +10,34 @@
     "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
     "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
   ],
-  "previewModulePathsSha256": "a3d88cff9dcfbca4c91cd90938f49c88192529608143a519af0c4fea7c6ac541",
-  "previewK": 13,
+  "previewModulePathsSha256": "aa9ff4edc094f03ec0faa8281d7413b03fed0e8cc6d9944e68bf7d39188ff6f8",
+  "previewK": 18,
   "formula": {
     "baseSidecarTsCount": 86,
     "formulaSourceCount": "86 + K",
-    "expectedSourceCountFormulaEval": 99,
-    "actualPreviewSidecarTsCount": 99,
+    "expectedSourceCountFormulaEval": 104,
+    "actualPreviewSidecarTsCount": 104,
     "formulaMatchesActualSourceCount": true,
     "derivedCountFormula": "4 * (86 + K)",
-    "derivedCountFormulaEval": 396,
-    "noteFormula": "Historical reference point K=17 gives 86+17=103 and 4*(86+17)=412 (the 103/412 pin formula family). At preview K=13 -> 99 and 396. Final values frozen ONLY from real frozen tree at FREEZE-LAYOUT."
+    "derivedCountFormulaEval": 416,
+    "noteFormula": "U2 TEMPORARY K=18 (not FREEZE-LAYOUT): 86+18=104 source sidecar .ts; 4*(86+18)=416 emitted dist files. Historical K=17 -> 103/412. Final values frozen ONLY from real frozen tree at FREEZE-LAYOUT."
   },
   "sidecarRootNewTsFilesCount": 0,
   "sidecarRootNewTsFiles": [],
-  "distSidecarJsFileCount": 99,
+  "distSidecarJsFileCount": 104,
   "distMatchesSourceCount": true,
   "hotPathExclusionsInPreview": "pack-validator, hash-arena, rollout-state-machine, integrity-credential and pack loader/validation modules are admission/offline-control-plane modules; they do NOT run inside per-token/per-clause classify hot path. Their final U2 physical module placement MUST also be inside packages/memory-runtime/src/sidecar/evidence/lexicon/ subtree at manifest-declared paths (sidecar/ root adds 0 new .ts files, no placement outside lexicon/ subtree) and is counted at FREEZE-LAYOUT.",
   "jestExpectedFromRuns": {
@@ -64,5 +69,6 @@
     "zeroChangeProtectedFiles sha256 array & combined root hash",
     "contractV4Sha256 (final frozen contract file sha; contract text does not embed its own sha, manifest stores it)",
     "pinMigrationLedgerSha256 and namingMappingTableSha256 (N1 completed and verified)"
-  ]
+  ],
+  "u2TemporaryK": 18
 }

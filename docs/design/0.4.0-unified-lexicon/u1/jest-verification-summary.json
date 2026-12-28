@@ -12,15 +12,6 @@
       "blocked": 0,
       "suites": [
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
-          "total": 103,
-          "passed": 103,
-          "failed": 0,
-          "pending": 0,
-          "todo": 0,
-          "suiteStatus": "passed"
-        },
-        {
           "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
           "total": 47,
           "passed": 47,
@@ -30,9 +21,9 @@
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
-          "total": 3,
-          "passed": 3,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+          "total": 103,
+          "passed": 103,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -51,6 +42,15 @@
           "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
           "total": 4,
           "passed": 4,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+          "total": 3,
+          "passed": 3,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -78,10 +78,10 @@
       "pass": true
     },
     "verify-runner": {
-      "expectedTotal": 9,
+      "expectedTotal": 11,
       "expectedSuites": 1,
-      "total": 9,
-      "passed": 9,
+      "total": 11,
+      "passed": 11,
       "failed": 0,
       "pending": 0,
       "todo": 0,
@@ -89,8 +89,8 @@
       "suites": [
         {
           "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
-          "total": 9,
-          "passed": 9,
+          "total": 11,
+          "passed": 11,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -131,9 +131,9 @@
       "pass": true
     }
   },
-  "totalExpectedTests": 211,
-  "totalTests": 211,
-  "totalPassed": 211,
+  "totalExpectedTests": 213,
+  "totalTests": 213,
+  "totalPassed": 213,
   "totalFailed": 0,
   "totalBlocked": 0,
   "totalSkippedOrPending": 0,

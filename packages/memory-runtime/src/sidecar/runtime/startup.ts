@@ -13,6 +13,7 @@ import { LifecycleGate } from '../lifecycle-gate.js';
 import { SidecarLocalLayer, type SidecarLocalLayerOptions } from '../local-layer.js';
 import { SidecarServer, type SidecarStatusCapability, type SidecarStatusSnapshot } from '../server.js';
 import { readProvenanceAttestationSecretFile, resolveProvenanceAttestationSecretPath } from '../provenance-attestation.js';
+import { createLexiconRuntimeLifecycle } from '../evidence/lexicon/pack-registry-loader.js';
 import { SettlementRuntime } from '../settlement.js';
 import { ensureHostToken, readCapabilityToken, refreshCapabilityToken, removeHostTokenIfMatches } from '../token.js';
 import { ADMISSION_BLOCK_ERROR_CODES, type CapabilityProbe, isAdmissionBlockErrorCode, mergeIdentity, probeCapability, refreshCapability as refreshCapabilityProbe } from './capability-probe.js';
@@ -118,6 +119,19 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       6,
       `sidecar 本地存储不可用（${(error as NodeJS.ErrnoException)?.code ?? 'storage_error'}）`,
     );
+  }
+
+  // Unified Lexicon U2 control-plane lifecycle: validate registry/packs, compile HashArena/StringArena indexes
+  // under the 32 MiB ByteAccountant budget, filter activeGray by injected clock + GC, and release on stop.
+  // Default path with no local lexicon files is byte-equivalent to the U1/N1 seed canonical singleton.
+  const lexiconRuntime = createLexiconRuntimeLifecycle({
+    dataDir: join(paths.dataDir, 'lexicon'),
+    now: () => now(),
+  });
+  try {
+    lexiconRuntime.load();
+  } catch {
+    lexiconRuntime.rollbackToSeed();
   }
 
   let client: CapabilityClient | null = null;
@@ -1311,6 +1325,7 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
           await stopSettlementWithoutFlush(1500);
           await settleWithin(Promise.resolve().then(() => inferenceService.dispose()), 1500);
           await settleWithin(Promise.resolve().then(() => model.dispose()), 1500);
+          await settleWithin(Promise.resolve().then(() => { lexiconRuntime.dispose(); }), 500);
           await settleWithin(Promise.resolve().then(() => server.close()), 2500);
         } finally {
           await clearDiscovery(paths.discoveryPath, { pid: process.pid, startedAt }).catch(() => false);

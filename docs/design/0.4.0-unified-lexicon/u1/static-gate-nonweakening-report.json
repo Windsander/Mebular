@@ -1,8 +1,8 @@
 {
   "schemaVersion": "u1-static-gate-nonweakening-report-v1",
   "testFilePath": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
-  "staticGateTestFileSha256": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809",
-  "staticGateTestFileSha256MatchesN1": true,
+  "staticGateTestFileSha256": "e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984",
+  "staticGateTestFileSha256MatchesN1": false,
   "lintFixNote": "N1 naming refresh updated identifiers/pins in the migrated static gate; A/B scenarios re-run against baseline and N1 test files.",
   "scenarios": {
     "cleanControlBaseline": {
@@ -11,7 +11,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 6994,
+      "durationMs": 5235,
       "failedMessageSample": ""
     },
     "cleanControlU1": {
@@ -20,7 +20,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 5065,
+      "durationMs": 4958,
       "failedMessageSample": ""
     },
     "mutAOnBaseline": {
@@ -29,7 +29,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 3766,
+      "durationMs": 4255,
       "failedMessageSample": "Error: expect(received).toMatchObject(expected)\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   \"unexpected\": Array [],\n+   \"unexpected\": Array [\n+     \"./model-tuple.js\",\n+   ],\n  }"
     },
     "mutAOnU1": {
@@ -38,7 +38,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4620,
+      "durationMs": 4773,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 8\n\n- Array []\n+ Array [\n+   Object {\n+     \"file\": \"evidence.ts\",\n+     \"unexpected\": Array [\n+       \"./model-tuple.js\",\n+     ],\n+   },\n+ ]"
     },
     "mutBOnBaseline": {
@@ -47,7 +47,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 3901,
+      "durationMs": 3567,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     },
     "mutBOnU1": {
@@ -56,7 +56,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4817,
+      "durationMs": 3839,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     }
   },

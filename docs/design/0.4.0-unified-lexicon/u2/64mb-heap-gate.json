@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "u2-64mb-heap-gate-v1",
+  "pass": true,
+  "childExitCode": 0,
+  "maxOldSpaceSizeMb": 64,
+  "thresholds": {
+    "after2MaxMiB": 48,
+    "deltaMaxMiB": 8
+  },
+  "metrics": {
+    "base": 17843408,
+    "after1": 18268568,
+    "after2": 18543440,
+    "deltaBytes": 274872,
+    "after2MiB": 17.68,
+    "deltaMiB": 0.26,
+    "hugeReason": "SCOPE_OR_TOKEN_CAP",
+    "hugeCapped": true,
+    "hugeContextReason": "SCOPE_OR_TOKEN_CAP",
+    "hugeContextCapped": true
+  }
+}

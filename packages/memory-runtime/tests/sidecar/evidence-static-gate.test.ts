@@ -17,6 +17,14 @@ const ALL_SOURCE = MODULE_FILES.map((f) => SOURCES[f]!).join('\n');
 const LEX_DIR = 'packages/memory-runtime/src/sidecar/evidence/lexicon';
 const LEX_FILES = readdirSync(LEX_DIR).filter((f) => f.endsWith('.ts')).sort();
 const LEX_SOURCES: Record<string, string> = Object.fromEntries(LEX_FILES.map((f) => [f, readFileSync(LEX_DIR + '/' + f, 'utf8')]));
+function readFileSyncSafe(path: string): string | null {
+  try { return readFileSync(path, 'utf8'); } catch { return null; }
+}
+// U2 control-plane modules live in lexicon/ but are NOT part of the parser hot-path import closure.
+const CONTROL_PLANE_MODULES = new Set([
+  'hash-arena.ts', 'integrity-credential.ts', 'lru-and-budget.ts',
+  'pack-registry-loader.ts', 'pack-validator.ts',
+]);
 
 function canonical(value: unknown): string {
   if (value === null) return 'null';
@@ -182,7 +190,7 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
     expect(SOURCES['evidence/rules.ts']).not.toContain('./blockers.js');
     expect(ALL_SOURCE).not.toMatch(/function legacy\w+\(/u);
     // Lexicon hot-path runtime modules: no IO/env/time/random/dynamic-eval and node:crypto only in view/hash modules:
-    const hotCoreFiles = LEX_FILES.filter((f) => !['seed-packs.ts', 'grammar-view-helpers.ts', 'gray-core.ts'].includes(f));
+    const hotCoreFiles = LEX_FILES.filter((f) => !['seed-packs.ts', 'grammar-view-helpers.ts', 'gray-core.ts', ...CONTROL_PLANE_MODULES].includes(f));
     for (const f of hotCoreFiles) {
       const src = LEX_SOURCES[f]!;
       expect({ f, hasRegExpCtor: src.includes('new RegExp(') }).toMatchObject({ hasRegExpCtor: false });
@@ -190,6 +198,36 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
       if (f !== 'lexicon-view.ts') expect(src).not.toContain('node:crypto');
       expect(src).not.toContain('node:fs');
       expect(src).not.toContain('observation-cue'); // hot cores do not touch gray observation entries
+    }
+    // U2 hot-path transitive import closure must exclude all control-plane modules and any fs/zlib/http/process.env loader.
+    const srcRoot = 'packages/memory-runtime/src/sidecar';
+    const closureVisited = new Set<string>();
+    const closureStack = MODULE_FILES.map((f) => 'evidence/' + f);
+    while (closureStack.length > 0) {
+      const rel = closureStack.pop()!;
+      if (closureVisited.has(rel)) continue;
+      closureVisited.add(rel);
+      const abs = srcRoot + '/' + rel;
+      if (!readFileSyncSafe(abs)) continue;
+      const src = readFileSyncSafe(abs)!;
+      const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      for (const st of sf.statements) {
+        if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier)) continue;
+        const spec = st.moduleSpecifier.text;
+        if (spec.startsWith('.')) {
+          const resolved = pathPosix.normalize(pathPosix.join(pathPosix.dirname(rel), spec)).replace(/\.js$/u, '.ts');
+          closureStack.push(resolved);
+        } else {
+          expect(['node:crypto', 'ajv'].includes(spec)).toBe(true);
+        }
+      }
+    }
+    const closureControlPlane = [...closureVisited].filter((rel) => rel.startsWith('evidence/lexicon/') && CONTROL_PLANE_MODULES.has(rel.split('/').pop()!));
+    expect(closureControlPlane).toEqual([]);
+    for (const rel of closureVisited) {
+      const src = readFileSyncSafe(srcRoot + '/' + rel) ?? '';
+      expect({ rel, forbidden: /from ['"]node:(?:fs|zlib|http|https|net|tls|dns|child_process)['"]|\bprocess\.env\b|\bDate\.now\b|\bMath\.random\b/u.test(src) }).toMatchObject({ forbidden: false });
+      expect(rel.includes('/lexicon/') && CONTROL_PLANE_MODULES.has(rel.split('/').pop()!)).toBe(false);
     }
     expect(ALL_SOURCE).toContain('collectEvidenceBlockers(safeText, value, trimmed, profile)');
     expect(ALL_SOURCE).toContain('const positive = matchEvidencePositiveRules(safeText, value, profile);');
@@ -208,7 +246,7 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
     const astOpcodes = new Set(__Engine.view.compatibility.opcodeSetVersion ? ['not', 'seq', 'alt'] : []);
     const control = new Set(['word', 'punct', 'cjk', 'other-letter', 'symbol', 'string', 'number', 'boolean', 'object', 'quote', 'summary', 'verified', 'unverified', 'user', 'direct', 'undecided', 'not_direct', 'none', 'abstain', 'output', 'assertion', 'skill', 'fact', 'preference', 'empty', 'tool', 'other', 'hearsay', 'start', 'nl']);
     const bad: string[] = [];
-    for (const f of [...MODULE_FILES.map((x) => 'src/sidecar/' + x), ...LEX_FILES.filter((x) => !['seed-packs.ts'].includes(x))]) {
+    for (const f of [...MODULE_FILES.map((x) => 'src/sidecar/' + x), ...LEX_FILES.filter((x) => !['seed-packs.ts', ...CONTROL_PLANE_MODULES].includes(x))]) {
       const full = f.startsWith('src/') ? 'packages/memory-runtime/' + f : LEX_DIR + '/' + f;
       const src = readFileSync(full, 'utf8');
       const sf = ts.createSourceFile(full, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);

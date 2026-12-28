@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "u2-o6-real-branch-diff-verification-v1",
+  "command": "node scripts/evidence/verify-external-pack-release-policy-ci.mjs --base b39c191426d626153155b3f987eccc67e5dbf352 --head 5817a943e9978d5fa581cdf11d4817e2f4bcddaf",
+  "base": "b39c191426d626153155b3f987eccc67e5dbf352",
+  "head": "5817a943e9978d5fa581cdf11d4817e2f4bcddaf",
+  "exitCode": 0,
+  "pass": true,
+  "changedFileCount": 53,
+  "changedPackCount": 0,
+  "commitCount": 7,
+  "ciDcoPresent": false,
+  "fileErrors": [],
+  "checks": [],
+  "stdoutSha256": "3a2d2123901a09e76311fa645bc7b3d85d7cf32318efaae646526be11d91eaf4",
+  "note": "Real branch diff b39c1914..5817a943 includes N1/U2 evidence JSON with schemaVersion unified-lexicon-n1-*/u2-*; structural looksLikePack does not misclassify non-pack JSON; exit 0 with fileErrors=[]."
+}

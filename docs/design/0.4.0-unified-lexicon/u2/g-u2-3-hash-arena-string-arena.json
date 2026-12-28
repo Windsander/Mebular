@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "g-u2-3-hash-arena-string-arena-v1",
+  "pass": true,
+  "totalChecks": 6,
+  "passedChecks": 6,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "hash-arena-24k-all-hit-zero-false-positive",
+      "pass": true,
+      "detail": {
+        "inserted": 24000,
+        "hits": 24000,
+        "falsePositives": 0,
+        "maxInsertProbes": 15,
+        "maxGetProbes": 16,
+        "insertMs": 74.51,
+        "lookupMs": 41.62
+      }
+    },
+    {
+      "id": "hash-arena-typed-array-exact-8x-capacity-and-probe-bound",
+      "pass": true,
+      "detail": {
+        "capacity": 65536,
+        "byteLength": 524288,
+        "idsBytes": 262144,
+        "hashesBytes": 262144,
+        "loadFactor": 0.3662109375,
+        "maxInsertProbes": 15,
+        "maxGetProbes": 16
+      }
+    },
+    {
+      "id": "hash-arena-40-same-bucket-33rd-rejected-probe-overflow",
+      "pass": true,
+      "detail": {
+        "inserted": 32,
+        "overflowAt": 33,
+        "overflowCode": "HASH_ARENA_PROBE_OVERFLOW",
+        "maxInsertProbes": 32,
+        "capacity": 64
+      }
+    },
+    {
+      "id": "hash-arena-load-factor-0.7-hard-cap",
+      "pass": true,
+      "detail": {
+        "size": 44,
+        "loadFactor": 0.6875,
+        "code": "HASH_ARENA_LOAD_FACTOR_CAP_EXCEEDED"
+      }
+    },
+    {
+      "id": "string-arena-utf8-8byte-header-and-4mib-budget",
+      "pass": true,
+      "detail": {
+        "headerBytes": 11,
+        "utf8BytesForChinese": 14,
+        "maxBytes": 4194304,
+        "usedBefore": 3145754,
+        "code": "STRING_ARENA_BUDGET_EXCEEDED"
+      }
+    },
+    {
+      "id": "compiled-pack-index-real-artifact-uses-arena",
+      "pass": true,
+      "detail": {
+        "packId": "und-core",
+        "entryCount": 117,
+        "keyCount": 133,
+        "capacity": 512,
+        "hashArenaBytes": 4096,
+        "stringArenaBytes": 3782
+      }
+    }
+  ]
+}

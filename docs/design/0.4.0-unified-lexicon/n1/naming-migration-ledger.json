@@ -50,6 +50,14 @@
     },
     {
       "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/n1/track-b-p1-1-attack-reproduction.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "833c8fd75e0494055544e13c0ef398285296c71d627bea153f4e01c0ea5cb76b",
+      "bytesAfterN1": 1915,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json",
       "sha256BeforeN1": null,
       "sha256AfterN1": "46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30",
@@ -76,7 +84,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json",
       "sha256BeforeN1": "c16b5dcc99b29a073b0f8f224508b4a2fe56b20a1d4d802e7301f94592018e67",
-      "sha256AfterN1": "4037dcc29eca39ba79f69b90f299f346792e24795e0fc4e0a7c14c05a187ab29",
+      "sha256AfterN1": "a1ba9eab86e5b7f820c2a9d686334e0335cc55432f563b7475f235b9a9a141b0",
       "bytesAfterN1": 1385,
       "kind": "modified"
     },
@@ -388,8 +396,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/n1-build-evidence.mjs",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "2b1aa7cd2baf555f08f65971ff6acfc23c7bc1349328731f9c4c4e5518ed75be",
-      "bytesAfterN1": 23039,
+      "sha256AfterN1": "39f073609b081a5dd43f5be5d351c6d20f31b1b79c7031dea99768eac62904ec",
+      "bytesAfterN1": 23481,
       "kind": "added"
     },
     {
@@ -556,8 +564,8 @@
       "scope": "scripts",
       "relativePath": "scripts/release/verify-memory-extraction-b1.mjs",
       "sha256BeforeN1": "8a10e9e633154f3b85ae6f5dc65452607e713f83c63f33ea987f7107969d6413",
-      "sha256AfterN1": "fdfc4d0cbc24ad38c287773601556ed5de9504dc2ff3c59f54b7232fc92d3783",
-      "bytesAfterN1": 99840,
+      "sha256AfterN1": "d1d74688f9b01321e6d9b9451615c0f3e6093b51a10612cc46080a68023a6cf6",
+      "bytesAfterN1": 99920,
       "kind": "modified"
     },
     {

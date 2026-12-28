@@ -318,7 +318,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
+      "commitSha": "e587b43ea14726985c6a94335b3c984f547f5bc3",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -344,7 +344,7 @@
     "verifyManifest": {
       "dirty": false,
       "exitCode": 0,
-      "buildHash": "91b201804e94b89e5294e8226c934b793fe3e588627375b2c3f85f27e296e498",
+      "buildHash": "031ab6e84bcfbf9dfdcc183485f22b8437724277b6582f14095f4feefc1eab81",
       "expectedFiles": 104,
       "expectedAllFiles": 416,
       "fixtureCount": 4,
@@ -352,7 +352,11 @@
       "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
       "seedO1Anchor": true,
       "nonSeedO1Composition": true,
-      "packTamperRejected": true
+      "packTamperRejected": true,
+      "lexiconModuleCountK": 18,
+      "ciWorkflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f",
+      "commit": "2971da53ae2f5fb425947d444cf29f704bbfb4e4",
+      "dirtyFalse": true
     }
   },
   "evidenceReports": {
@@ -441,6 +445,6 @@
     "sidecarAllTsCount": 104,
     "sidecarDistAllFileCount": 416,
     "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T11:25:49.395Z"
+    "refreshedAt": "2026-12-28T11:29:58.067Z"
   }
 }

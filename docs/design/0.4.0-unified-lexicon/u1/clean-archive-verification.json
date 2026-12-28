@@ -1,21 +1,21 @@
 {
   "schemaVersion": "u1-clean-archive-verification-v1",
-  "commitSha": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
-  "trackedFileCount": 2148,
+  "commitSha": "e587b43ea14726985c6a94335b3c984f547f5bc3",
+  "trackedFileCount": 2176,
   "archiveBaseCommitObjectPresent": false,
   "buildExitCode": 0,
   "runnerExitCode": 0,
   "runnerSummary": {
     "exitCode": 0,
     "dirty": false,
-    "buildHash": "91b201804e94b89e5294e8226c934b793fe3e588627375b2c3f85f27e296e498",
+    "buildHash": "031ab6e84bcfbf9dfdcc183485f22b8437724277b6582f14095f4feefc1eab81",
     "sourceBuild": {
       "consistent": true,
       "filesetsEqual": true,
-      "expectedFiles": 99,
-      "expectedAllFiles": 396,
-      "comparedFiles": 99,
-      "comparedAllFiles": 396
+      "expectedFiles": 104,
+      "expectedAllFiles": 416,
+      "comparedFiles": 104,
+      "comparedAllFiles": 416
     },
     "checkNames": [
       "fixture-sha:b1-r12-redaction-b1-rules-1.json",

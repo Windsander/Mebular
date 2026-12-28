@@ -1,0 +1,331 @@
+{
+  "schemaVersion": "u2-verification-summary-v1",
+  "branch": "feat/0.4-u2-pack-registry-loader",
+  "baseCommit": "b39c191426d626153155b3f987eccc67e5dbf352",
+  "generatedAt": "2026-12-28T11:29:58.186Z",
+  "temporaryLayout": {
+    "status": "U2 TEMPORARY K=18 (not FREEZE-LAYOUT; final layout/counts frozen later)",
+    "lexiconModuleCountK": 18,
+    "lexiconModules": [
+      "blockers-core.ts",
+      "decision-core.ts",
+      "engine-singleton.ts",
+      "grammar-view-helpers.ts",
+      "gray-core.ts",
+      "hard-limits.ts",
+      "hash-arena.ts",
+      "index.ts",
+      "integrity-credential.ts",
+      "lexicon-view.ts",
+      "lru-and-budget.ts",
+      "pack-registry-loader.ts",
+      "pack-validator.ts",
+      "rules-core.ts",
+      "seed-packs.ts",
+      "step-budget.ts",
+      "structure-core.ts",
+      "tokenizer-core.ts"
+    ],
+    "sidecarRootNewTsCount": 0,
+    "sidecarRootTsCount": 45,
+    "sidecarAllTsCount": 104,
+    "distEmittedFormula": "4 * (86 + 18) = 416"
+  },
+  "protectedBoundary": {
+    "ledgerPath": "scripts/evidence/zero-change-protected-files.json",
+    "ledgerSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ledgerExpectedSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ledgerOk": true,
+    "rolePolicyAfterSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+    "integrationTestAfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "integrationTestReverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "hardcodedProtectedFileCount": 10,
+    "protectedFiles": [
+      {
+        "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+        "expectedAfterSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+        "actualSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+        "expectedAfterSha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+        "actualSha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+        "expectedAfterSha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+        "actualSha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+        "expectedAfterSha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+        "actualSha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+        "expectedAfterSha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+        "actualSha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+        "expectedAfterSha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+        "actualSha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+        "expectedAfterSha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+        "actualSha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+        "pass": true
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+        "expectedAfterSha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+        "actualSha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+        "pass": true
+      },
+      {
+        "path": "tests/mcp/memory-capability-ab.test.mjs",
+        "expectedAfterSha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+        "actualSha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+        "pass": true
+      },
+      {
+        "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+        "expectedAfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+        "actualSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+        "pass": true
+      }
+    ],
+    "allProtectedFilesPass": true,
+    "frozenDocs": [
+      {
+        "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+        "expected": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+        "actual": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+        "pass": true
+      },
+      {
+        "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json",
+        "expected": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+        "actual": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+        "pass": true
+      },
+      {
+        "path": "docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json",
+        "expected": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+        "actual": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+        "pass": true
+      },
+      {
+        "path": "docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json",
+        "expected": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+        "actual": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+        "pass": true
+      }
+    ],
+    "allFrozenDocsPass": true
+  },
+  "reports": {
+    "g-u2-1-pack-registry-loader.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-1-pack-registry-loader.json",
+      "sha256": "5266400d2aaed00b8ab638ea53be6506b07e38ee757b778c9b6f1725fe9cf728",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "g-u2-1-pack-registry-loader-v1",
+        "pass": true,
+        "totalChecks": 23,
+        "passedChecks": 23,
+        "failedChecks": 0
+      }
+    },
+    "g-u2-2-budget-termination.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-2-budget-termination.json",
+      "sha256": "afcd9fac43b603ba8aec2a4e08bead6381d8a9f16c1da36cc45a84cf0fd0d467",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "g-u2-2-budget-termination-v1",
+        "pass": true,
+        "totalChecks": 5,
+        "passedChecks": 5,
+        "failedChecks": 0
+      }
+    },
+    "g-u2-3-hash-arena-string-arena.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json",
+      "sha256": "8e9dd7fb6e6c146092f69cfbc0af600604f787acc695e8c23cd62f43e60af47d",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "g-u2-3-hash-arena-string-arena-v1",
+        "pass": true,
+        "totalChecks": 6,
+        "passedChecks": 6,
+        "failedChecks": 0
+      }
+    },
+    "g-u2-4-byte-accountant-lru-gc.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json",
+      "sha256": "1cad4ad0567092e4f5636f7825796c62e355232cb363c7de3791e1c2783f9b3a",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "g-u2-4-byte-accountant-lru-gc-v1",
+        "pass": true,
+        "totalChecks": 9,
+        "passedChecks": 9,
+        "failedChecks": 0
+      }
+    },
+    "g-u2-5-credential-dco-mit-purity.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json",
+      "sha256": "8394cfa47944db04f93876805369b834207f530bbda19c6685cbbae30a547242",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "g-u2-5-credential-dco-mit-purity-v1",
+        "pass": true,
+        "totalChecks": 16,
+        "passedChecks": 16,
+        "failedChecks": 0
+      }
+    },
+    "u2-control-plane-verification-summary.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/u2-control-plane-verification-summary.json",
+      "sha256": "9e322158f354717491a7a28449d07004c23a9f6082cac0ce5c43890be0378ff8",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-control-plane-verification-summary-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "gunzip-bomb-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json",
+      "sha256": "353c63caa26c0e711d1257ac64f633baca02f7b621e339c8645aeaa934efdf37",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-gunzip-bomb-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "64mb-heap-gate.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json",
+      "sha256": "e7f873364e806847de3bc73099e3a3f39a94c7f0884a596d8a2fed66bbbafcc4",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-64mb-heap-gate-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "budget-lru-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json",
+      "sha256": "15c5b89b83cba46c64c2f9b3f5fe9903eaa1bd2092898ba3c2fec82801af751c",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-budget-lru-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "credential-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/credential-verification.json",
+      "sha256": "5814570d631263fb2bffea5342dee0326772447370d296db64d6833812d2c5d2",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-credential-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "dco-mit-policy-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json",
+      "sha256": "1cf0c2092f824220a37a95138b0aab6e75127bd051fd063cbb6d539455c37324",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-dco-mit-policy-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "layout-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/layout-verification.json",
+      "sha256": "d3cb7fc50c8fc118e51b805c877e76d9e752baa4bc60011d147f049625027b92",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-layout-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "differential-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/differential-verification.json",
+      "sha256": "a7e6aff6626ea04e542fe25a222e4f6c76e65f2f8664223860996db9af7baf30",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-differential-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "jest-verification-summary.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/jest-verification-summary.json",
+      "sha256": "d38ad9ed745a16c3fa379f300c1c25d868ea5ec35e3df4e7315f6e49e4fb6f65",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-jest-verification-summary-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "verify-memory-extraction-manifest.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json",
+      "sha256": "ad25f6597e845628110a87ac7ce25d188a4282915651803433e5c722e2fdfb32",
+      "pass": true,
+      "summary": {
+        "schemaVersion": null,
+        "pass": null,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    },
+    "clean-archive-verification.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json",
+      "sha256": "6ddab5dcd068b21e0fa3132e84b2a70073dd6aeefe0ea65d8b76bd722c35f200",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "u2-clean-archive-verification-v1",
+        "pass": true,
+        "totalChecks": null,
+        "passedChecks": null,
+        "failedChecks": null
+      }
+    }
+  },
+  "pass": true,
+  "notFinalFreeze": true,
+  "note": "U2 evidence only; K=18 is temporary and final layout/counts freeze is FREEZE-LAYOUT later. No PR/merge performed by U2 author."
+}

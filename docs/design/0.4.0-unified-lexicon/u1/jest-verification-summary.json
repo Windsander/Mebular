@@ -18,7 +18,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         },
         {
@@ -28,7 +27,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         },
         {
@@ -38,7 +36,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         },
         {
@@ -48,7 +45,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         },
         {
@@ -58,7 +54,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         },
         {
@@ -68,7 +63,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         },
         {
@@ -78,7 +72,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         }
       ],
@@ -101,7 +94,6 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
         }
       ],
@@ -110,13 +102,22 @@
     "integration-memory-extraction-b1": {
       "expectedTotal": 27,
       "expectedSuites": 2,
-      "total": 15,
-      "passed": 15,
+      "total": 27,
+      "passed": 27,
       "failed": 0,
       "pending": 0,
       "todo": 0,
-      "blocked": 12,
+      "blocked": 0,
       "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+          "total": 12,
+          "passed": 12,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
         {
           "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
           "total": 15,
@@ -124,41 +125,25 @@
           "failed": 0,
           "pending": 0,
           "todo": 0,
-          "blocked": 0,
           "suiteStatus": "passed"
-        },
-        {
-          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
-          "total": 0,
-          "passed": 0,
-          "failed": 0,
-          "pending": 0,
-          "todo": 0,
-          "blocked": 12,
-          "suiteStatus": "failed"
         }
       ],
-      "pass": false
+      "pass": true
     }
   },
   "totalExpectedTests": 208,
-  "totalTests": 196,
-  "totalPassed": 196,
+  "totalTests": 208,
+  "totalPassed": 208,
   "totalFailed": 0,
-  "totalBlocked": 12,
+  "totalBlocked": 0,
   "totalSkippedOrPending": 0,
-  "blockedSuites": [
-    {
-      "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
-      "expectedTests": 12,
-      "message": "  ● Test suite failed to run |     SyntaxError: The requested module '../../../packages/memory-runtime/src/sidecar/evidence.ts' does not provide an export named 'computeB1SourceChunkId'"
-    }
-  ],
+  "blockedSuites": [],
   "perfThresholdsUnchanged": true,
   "perfOnlyIdentifierRename": true,
   "perfTestFileSha256": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
   "perfBaseTestFileSha256": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
   "perfLowHeapTestPresent": true,
-  "contractConflict": "Protected tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs (sha256 4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9, zero-change KEEP) imports legacy computeB1SourceChunkId/evaluateB1Candidate exports removed by N1; cannot both keep 0-diff and pass without a legacy alias (forbidden). Open item for Chief.",
-  "pass": false
+  "contractConflict": null,
+  "cdN101Resolution": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs identifier-only codemod per CD-N1-01 (3fa9bf2b…; reverse projection = 45451412…)",
+  "pass": true
 }

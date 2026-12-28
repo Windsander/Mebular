@@ -258,12 +258,12 @@
       "mismatchCount": 0
     },
     "jestSummary": {
-      "pass": false,
+      "pass": true,
       "totalExpectedTests": 208,
-      "totalTests": 196,
-      "totalPassed": 196,
+      "totalTests": 208,
+      "totalPassed": 208,
       "totalFailed": 0,
-      "totalBlocked": 12,
+      "totalBlocked": 0,
       "groups": {
         "evidence-7-suites": {
           "expectedTotal": 175,
@@ -283,21 +283,15 @@
         },
         "integration-memory-extraction-b1": {
           "expectedTotal": 27,
-          "total": 15,
-          "passed": 15,
+          "total": 27,
+          "passed": 27,
           "failed": 0,
-          "blocked": 12,
-          "pass": false
+          "blocked": 0,
+          "pass": true
         }
       },
-      "blockedSuites": [
-        {
-          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
-          "expectedTests": 12,
-          "message": "  ● Test suite failed to run |     SyntaxError: The requested module '../../../packages/memory-runtime/src/sidecar/evidence.ts' does not provide an export named 'computeB1SourceChunkId'"
-        }
-      ],
-      "contractConflict": "Protected tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs (sha256 4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9, zero-change KEEP) imports legacy computeB1SourceChunkId/evaluateB1Candidate exports removed by N1; cannot both keep 0-diff and pass without a legacy alias (forbidden). Open item for Chief.",
+      "blockedSuites": [],
+      "contractConflict": null,
       "perfThresholdsUnchanged": true,
       "perfLowHeapTestPresent": true
     },
@@ -341,12 +335,26 @@
     "cleanArchive": "docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json",
     "verifyManifest": "docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json"
   },
-  "openItems": [
+  "decisionRecord": {
+    "id": "CD-N1-01",
+    "path": "docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md",
+    "sha256": "3174f506bbfa6152e6e917185901db52d4fab860567a2177cc5655a138c042f2",
+    "summary": "Protected integration test authorized for one-time identifier-only AST codemod of computeB1SourceChunkId→computeEvidenceSourceChunkId and evaluateB1Candidate→evaluateEvidenceCandidate; reverse projection must equal W1 patched sha256 45451412…; no legacy aliases; frozen G0 docs unchanged."
+  },
+  "integrationTestCodemodProof": {
+    "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+    "baseBeforeSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "n1AfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "reverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "reverseProjectionMatchesW1Patched": true,
+    "reverseRule": "replaceAll computeEvidenceSourceChunkId→computeB1SourceChunkId; evaluateEvidenceCandidate→evaluateB1Candidate"
+  },
+  "openItems": [],
+  "resolvedItems": [
     {
       "id": "PROTECTED_INTEGRATION_TEST_LEGACY_IMPORTS_CONFLICT",
-      "severity": "contract-conflict",
-      "detail": "bytes-protected tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs (sha256 4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9) imports legacy computeB1SourceChunkId/evaluateB1Candidate, while N1 removes those exports and G-N1 check 5 requires protected file sha unchanged. Kept protected bytes + no legacy aliases; 12 integration tests blocked pending Chief decision.",
-      "blockedTests": 12
+      "resolution": "CD-N1-01",
+      "detail": "Resolved by pinned reversible two-identifier AST codemod in protected integration test; 12 integration tests pass (208/208 Jest)."
     },
     {
       "id": "MAPPING_NEW_NAME_COLLISION_WITH_CANDIDATES_TS",

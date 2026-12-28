@@ -10,6 +10,9 @@ const gitFile = (rel) => execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], 
 
 const protectedLedger = readJson(path.join(ROOT, 'scripts/evidence/zero-change-protected-files.json'));
 const ROLE_POLICY_N1_SHA256 = '29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34';
+const INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
+const INTEGRATION_TEST_BASE_SHA256 = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
+const INTEGRATION_TEST_N1_SHA256 = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
 for (const item of protectedLedger.files) {
   const baseBuf = gitFile(item.path);
   const baseSha = sha256Buffer(baseBuf);
@@ -20,6 +23,16 @@ for (const item of protectedLedger.files) {
       baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
         && nowSha === ROLE_POLICY_N1_SHA256 && nowSha !== item.sha256At5f55d1d3,
       { before: item.sha256At5f55d1d3, base: baseSha, after: nowSha, expectedAfter: ROLE_POLICY_N1_SHA256, bytes: nowBuf.length });
+  } else if (item.path === INTEGRATION_TEST_REL) {
+    const reverse = nowBuf.toString('utf8')
+      .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
+      .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+    const reverseSha = sha256Buffer(Buffer.from(reverse, 'utf8'));
+    check(`n1-cd-n1-01-integration-test-identifier-codemod:${item.path}`,
+      baseSha === INTEGRATION_TEST_BASE_SHA256 && baseBuf.length === item.bytesAt5f55d1d3
+        && nowSha === INTEGRATION_TEST_N1_SHA256
+        && reverseSha === INTEGRATION_TEST_BASE_SHA256,
+      { before: INTEGRATION_TEST_BASE_SHA256, base: baseSha, after: nowSha, expectedAfter: INTEGRATION_TEST_N1_SHA256, reverseProjectionSha256: reverseSha, reverseProjectionMatchesW1Patched: reverseSha === INTEGRATION_TEST_BASE_SHA256, bytes: nowBuf.length, decision: 'CD-N1-01' });
   } else {
     check(`protected-zero-diff:${item.path}`,
       baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3

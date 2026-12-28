@@ -100,6 +100,7 @@ const N1_VERIFICATION_FILES = Object.freeze([
   'docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json',
   'docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json',
   'docs/design/0.4.0-unified-lexicon/n1/category-registry.json',
+  'docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md',
   'scripts/evidence/n1-build-evidence.mjs',
 ]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
@@ -156,6 +157,7 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
 const W1_INTEGRATION_PATCHED_SHA256 = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
+const W1_INTEGRATION_N1_SHA256 = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
 const W1_AB_TEST_REL = 'tests/mcp/memory-capability-ab.test.mjs';
 const W1_AB_TEST_SHA256 = '44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a';
 const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.ts';
@@ -376,6 +378,12 @@ function w1TupleIntegrationPatchConstraint(baseText, patchedText) {
   return { ok, checks, addedLineCount };
 }
 
+function w1RevertN1IntegrationIdentifierRename(patchedText) {
+  return patchedText
+    .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
+    .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+}
+
 function verifyW1ScopeStatic() {
   const baseExists = gitRefExists(`${W1_GIT_BASE}^{commit}`);
   let changedFiles = [];
@@ -412,24 +420,39 @@ function verifyW1ScopeStatic() {
   const currentIntegBuf = readFileSync(join(ROOT, W1_INTEGRATION_TEST_REL));
   const currentIntegSha = sha256Buffer(currentIntegBuf);
   let integrationOk = false;
+  let n1IntegrationCodemodOk = false;
+  let integrationProjectionSha256 = null;
   if (baseExists && !changedFiles.includes(W1_INTEGRATION_TEST_REL)) {
     integrationOk = currentIntegSha === W1_INTEGRATION_BASE_SHA256;
+    integrationProjectionSha256 = currentIntegSha;
   } else if (!baseExists && currentIntegSha === W1_INTEGRATION_BASE_SHA256) {
     integrationOk = true;
+    integrationProjectionSha256 = currentIntegSha;
   } else {
-    assert(currentIntegSha === W1_INTEGRATION_PATCHED_SHA256, 'W1 integration test patched sha256 pin');
+    let w1PatchedText;
+    if (currentIntegSha === W1_INTEGRATION_N1_SHA256) {
+      w1PatchedText = w1RevertN1IntegrationIdentifierRename(currentIntegBuf.toString('utf8'));
+      assert(sha256Buffer(Buffer.from(w1PatchedText, 'utf8')) === W1_INTEGRATION_PATCHED_SHA256,
+        'N1 integration test reverse-projected sha256 must equal W1 patched pin (CD-N1-01)');
+      n1IntegrationCodemodOk = true;
+    } else {
+      assert(currentIntegSha === W1_INTEGRATION_PATCHED_SHA256, 'W1 integration test patched sha256 pin');
+      w1PatchedText = currentIntegBuf.toString('utf8');
+    }
+    integrationProjectionSha256 = sha256Buffer(Buffer.from(w1PatchedText, 'utf8'));
+    assert(integrationProjectionSha256 === W1_INTEGRATION_PATCHED_SHA256, 'W1 integration test W1-patched projection sha256 pin');
     let baseText;
     if (baseExists) {
       const baseBuf = gitBuffer(['show', `${W1_GIT_BASE}:${W1_INTEGRATION_TEST_REL}`]);
       assert(sha256Buffer(baseBuf) === W1_INTEGRATION_BASE_SHA256, 'W1 integration test base sha256 pin');
       baseText = baseBuf.toString('utf8');
     } else {
-      baseText = w1RevertTupleIntegrationPatch(currentIntegBuf.toString('utf8'));
+      baseText = w1RevertTupleIntegrationPatch(w1PatchedText);
       assert(sha256Buffer(Buffer.from(baseText, 'utf8')) === W1_INTEGRATION_BASE_SHA256, 'W1 integration reverted base sha256 pin');
     }
-    const constraint = w1TupleIntegrationPatchConstraint(baseText, currentIntegBuf.toString('utf8'));
+    const constraint = w1TupleIntegrationPatchConstraint(baseText, w1PatchedText);
     assert(constraint.ok, `W1 integration tuple patch constraint failed: ${JSON.stringify(constraint.checks)}`);
-    integrationOk = constraint.ok === true && currentIntegSha === W1_INTEGRATION_PATCHED_SHA256;
+    integrationOk = constraint.ok === true && integrationProjectionSha256 === W1_INTEGRATION_PATCHED_SHA256;
   }
   assert(integrationOk, 'W1 integration test tuple patch scope');
 
@@ -491,6 +514,9 @@ function verifyW1ScopeStatic() {
     changedFiles,
     whitelistOk,
     integrationOk,
+    integrationTestSha256: currentIntegSha,
+    integrationProjectionSha256,
+    n1IntegrationCodemodOk,
     abOk,
     syncOk,
     normalizationOk,
@@ -1248,6 +1274,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(w1PredicateOk, 'W1 rev8 P3(d) predicate positive/negative behavior');
   const w1Rev8ScopeBoundaryIntact = w1ScopeStatic.whitelistOk === true
     && w1ScopeStatic.integrationOk === true
+    && w1ScopeStatic.n1IntegrationCodemodOk === true
     && w1ScopeStatic.abOk === true
     && w1ScopeStatic.syncOk === true
     && w1ScopeStatic.normalizationOk === true
@@ -1299,6 +1326,9 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     seedO1Anchor,
     nonSeedO1Composition,
     packTamperRejected,
+    n1IntegrationTestSha256: w1ScopeStatic.integrationTestSha256,
+    n1IntegrationReverseProjectionSha256: w1ScopeStatic.integrationProjectionSha256,
+    n1IntegrationCodemodOk: w1ScopeStatic.n1IntegrationCodemodOk,
     blockerPriorityCount: blockerPriority.length,
     noTsNocheck: true,
   });

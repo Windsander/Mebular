@@ -49,7 +49,7 @@
     {
       "id": "G-N1.N1-9-non-role-policy-protected-files-sha-unchanged-role-policy-codemod-applied",
       "pass": true,
-      "detail": "[]"
+      "detail": "{\"badProt\":[],\"protectedAudit\":[{\"path\":\"packages/memory-runtime/src/sidecar/role-policy.ts\",\"policy\":\"identifier-only-rename-in-N1\",\"before\":\"1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63\",\"after\":\"29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34\"},{\"path\":\"tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs\",\"policy\":\"identifier-only-rename-in-N1-per-CD-N1-01\",\"before\":\"4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9\",\"after\":\"3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2\",\"reverseProjectionSha256\":\"4545141"
     },
     {
       "id": "G-N1.post-N1-schema-enum-const-simulated-zero-b1-values",

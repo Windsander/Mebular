@@ -61,20 +61,36 @@ const changedFiles = changedPaths.map((rel) => {
 
 // ---- Protected files / fixtures / frozen docs ----
 const protectedLedger = readJson('scripts/evidence/zero-change-protected-files.json');
+const INTEGRATION_TEST_REL_CD = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
+const INTEGRATION_W1_SHA = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
+const INTEGRATION_N1_SHA = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
 const protectedFiles = protectedLedger.files.map((item) => {
   const baseBuf = gitShow(V35_BASE, item.path);
   const nowBuf = fs.readFileSync(path.join(ROOT, item.path));
   const baseSha = shaBuf(baseBuf);
   const nowSha = shaBuf(nowBuf);
   const isRolePolicy = item.path.endsWith('/role-policy.ts');
+  const isIntegration = item.path === INTEGRATION_TEST_REL_CD;
+  let reverseProjectionSha256 = null;
+  let reverseProjectionPass = null;
+  if (isIntegration) {
+    const reverse = nowBuf.toString('utf8')
+      .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
+      .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+    reverseProjectionSha256 = shaBuf(Buffer.from(reverse, 'utf8'));
+    reverseProjectionPass = reverseProjectionSha256 === INTEGRATION_W1_SHA;
+  }
+  const expectedNow = isRolePolicy ? '29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34' : isIntegration ? INTEGRATION_N1_SHA : baseSha;
   return {
     path: item.path,
-    policy: isRolePolicy ? 'identifier-only-rename-in-N1' : 'byte-identical-zero-diff-KEEP',
+    policy: isRolePolicy ? 'identifier-only-rename-in-N1'
+      : isIntegration ? 'identifier-only-rename-in-N1-per-CD-N1-01' : 'byte-identical-zero-diff-KEEP',
+    ...(isIntegration ? { decision: 'CD-N1-01', reverseProjectionSha256, reverseProjectionMatchesW1Patched: reverseProjectionPass } : {}),
     sha256At5f55d1d3: baseSha,
     sha256Now: nowSha,
     bytesAt5f55d1d3: baseBuf.length,
     bytesNow: nowBuf.length,
-    pass: baseSha === item.sha256At5f55d1d3 && (isRolePolicy ? nowSha !== baseSha : nowSha === baseSha),
+    pass: baseSha === item.sha256At5f55d1d3 && nowSha === expectedNow && (isRolePolicy ? nowSha !== baseSha : isIntegration ? (nowSha !== baseSha && reverseProjectionPass === true) : nowSha === baseSha),
   };
 });
 const fixtures = [
@@ -213,13 +229,27 @@ const summary = {
   seedPackMigration: seedMigration,
   evidence: checks,
   evidenceReports: reportPaths,
-  openItems: [
-    ...(reports.jestSummary?.blockedSuites?.length ? [{
+  decisionRecord: {
+    id: 'CD-N1-01',
+    path: 'docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md',
+    sha256: shaFile('docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md'),
+    summary: 'Protected integration test authorized for one-time identifier-only AST codemod of computeB1SourceChunkId→computeEvidenceSourceChunkId and evaluateB1Candidate→evaluateEvidenceCandidate; reverse projection must equal W1 patched sha256 45451412…; no legacy aliases; frozen G0 docs unchanged.',
+  },
+  integrationTestCodemodProof: {
+    path: INTEGRATION_TEST_REL_CD,
+    baseBeforeSha256: INTEGRATION_W1_SHA,
+    n1AfterSha256: INTEGRATION_N1_SHA,
+    reverseProjectionSha256: protectedFiles.find((f) => f.path === INTEGRATION_TEST_REL_CD)?.reverseProjectionSha256 ?? null,
+    reverseProjectionMatchesW1Patched: protectedFiles.find((f) => f.path === INTEGRATION_TEST_REL_CD)?.reverseProjectionMatchesW1Patched ?? false,
+    reverseRule: 'replaceAll computeEvidenceSourceChunkId→computeB1SourceChunkId; evaluateEvidenceCandidate→evaluateB1Candidate',
+  },
+  openItems: [],
+  resolvedItems: [
+    {
       id: 'PROTECTED_INTEGRATION_TEST_LEGACY_IMPORTS_CONFLICT',
-      severity: 'contract-conflict',
-      detail: 'bytes-protected tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs (sha256 4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9) imports legacy computeB1SourceChunkId/evaluateB1Candidate, while N1 removes those exports and G-N1 check 5 requires protected file sha unchanged. Kept protected bytes + no legacy aliases; 12 integration tests blocked pending Chief decision.',
-      blockedTests: 12,
-    }] : []),
+      resolution: 'CD-N1-01',
+      detail: 'Resolved by pinned reversible two-identifier AST codemod in protected integration test; 12 integration tests pass (208/208 Jest).',
+    },
     {
       id: 'MAPPING_NEW_NAME_COLLISION_WITH_CANDIDATES_TS',
       severity: 'resolved-minimal',

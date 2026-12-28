@@ -18,6 +18,14 @@
   "changedFiles": [
     {
       "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "3174f506bbfa6152e6e917185901db52d4fab860567a2177cc5655a138c042f2",
+      "bytesAfterN1": 6497,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/category-registry.json",
       "sha256BeforeN1": null,
       "sha256AfterN1": "97361587983968489155249283f0fa754c08b9bc07a058515fd98fcce2851324",
@@ -28,16 +36,16 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "17ae1e56d0412014576a34eba458332017779063b1d19a84c1345212afbef926",
-      "bytesAfterN1": 2563,
+      "sha256AfterN1": "32db0fb586f444771d46d0b9d6989cab00337f4c935c1a1f6d23410c2e696b01",
+      "bytesAfterN1": 3200,
       "kind": "added"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "d14ba7ad2a6fa8bf3896fcc16553761d6e42811881e5ecae72247c3c6d278ec3",
-      "bytesAfterN1": 4792,
+      "sha256AfterN1": "c74f0c13e40a8c7956f398e9734d81052bb6922b0a8fad551756241f65f36e31",
+      "bytesAfterN1": 4056,
       "kind": "added"
     },
     {
@@ -52,7 +60,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json",
       "sha256BeforeN1": "60425fda865c0e062e0c33a578956d314639b7e03b67d058794a595570958e1b",
-      "sha256AfterN1": "31740d85666617d220b62cdfd4640e01c799c9077fd9c09c4541b134b69996cf",
+      "sha256AfterN1": "1c86b2d36840126901959c8292d2b503ebb9d9bfbacf2029b5cb0e28c51adc85",
       "bytesAfterN1": 3891,
       "kind": "modified"
     },
@@ -76,7 +84,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
       "sha256BeforeN1": "9688b6651202ce92418c6e760eb0e81503d411326f4d5b70c7c173e38be45f29",
-      "sha256AfterN1": "567f5ec27af7e91e8a3a1cc89c3f82744fabb11415d830897e92098e844d2ac3",
+      "sha256AfterN1": "4c00b3cb51596827fbd88e87be302857566c0c18dba054468b49b0f3de7e4b39",
       "bytesAfterN1": 180,
       "kind": "modified"
     },
@@ -84,7 +92,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json",
       "sha256BeforeN1": "9530dc22c14a35b9de26cc5ddd479a00fbd04d87be5fdfb7596b3d21f6b83dc1",
-      "sha256AfterN1": "5f3e7d1539684cf6c7d6a966c6e9f8636e9c5ae639d5457f1d77baaa62a144bf",
+      "sha256AfterN1": "617c059b9dc33477e28b084716ad9db96a266ef0d79dc86f2296aca283979d96",
       "bytesAfterN1": 399,
       "kind": "modified"
     },
@@ -92,7 +100,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json",
       "sha256BeforeN1": "7c9fbec5f3055dd8ff5ce31912211723a00e8608d08e2043e1d3293cf00f6752",
-      "sha256AfterN1": "a5c46bc4016af7d1be6e3e941b657b2f8e3763ee33a11da3abeae2e5644fed6f",
+      "sha256AfterN1": "a5d7c5a076a0f270221bde28ac87e4c5172fa18faee05774757572ca10822ed2",
       "bytesAfterN1": 2172,
       "kind": "modified"
     },
@@ -108,15 +116,15 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/jest-verification-summary.json",
       "sha256BeforeN1": "1241e87f201f09b2e1ed22f8a7e4e3efd63f14533f383efd072f1a64f00930d6",
-      "sha256AfterN1": "d14ba7ad2a6fa8bf3896fcc16553761d6e42811881e5ecae72247c3c6d278ec3",
-      "bytesAfterN1": 4792,
+      "sha256AfterN1": "c74f0c13e40a8c7956f398e9734d81052bb6922b0a8fad551756241f65f36e31",
+      "bytesAfterN1": 4056,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json",
       "sha256BeforeN1": "109ee264658ba106c752e8441397656e2fea54f1618d40044d6c124f1591c0e7",
-      "sha256AfterN1": "747e70b222ff82a1469299102d4b9e92f542370a91793dc51d7db919fc1826e8",
+      "sha256AfterN1": "95b8057c5130d8a6f25087afe0865f443e97cdefde9c18823393a3e1a1983d3e",
       "bytesAfterN1": 6618,
       "kind": "modified"
     },
@@ -124,23 +132,23 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json",
       "sha256BeforeN1": "c7b65d097c819581a841744325670ea709210a7bb71304255ab829bbc105e5a2",
-      "sha256AfterN1": "7d8d68e9ad459e61fa820a19e150ee57a818a5afa38ef645afdfb6119452a456",
-      "bytesAfterN1": 11757,
+      "sha256AfterN1": "b09f9c4415d23609fd45e24cfc8f149959cc61fe2bcc30b951d057ffd642d265",
+      "bytesAfterN1": 12064,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json",
       "sha256BeforeN1": "78d0eeb034ea9695c9a67b212aaf61d0484f66930a5650001e24118450693ce1",
-      "sha256AfterN1": "30d2faeb7cd5a8e6099601ab0ca73b20c8f818f4a0b20a7208ea1a13cfb74147",
-      "bytesAfterN1": 2778,
+      "sha256AfterN1": "dd1f706a74aa24c85923700727f14d9f1e5a7a261d32a573ccafabc176d2d6a2",
+      "bytesAfterN1": 2779,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json",
       "sha256BeforeN1": "cd78af18c1a4515e8d45583942056f7afe312e290cfcb0f104df3dcb2f25b494",
-      "sha256AfterN1": "e9126c1a23a5f0bfc60ed7462869e02fd242a69b320946cb953c8d2da2afad39",
+      "sha256AfterN1": "bc71b53f24909164e65300e06133e8721cd7075e9bc6085542265f6b5312701a",
       "bytesAfterN1": 494,
       "kind": "modified"
     },
@@ -148,8 +156,8 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json",
       "sha256BeforeN1": "3c67ddb1b0b5d74b14692343d3cbcacce3104bb6aabf3c2205757e7c72febd3d",
-      "sha256AfterN1": "336b3cf230964064f5ff3c0a93271867a9f6a7291416529b8e5b7b36fa75fcb6",
-      "bytesAfterN1": 506,
+      "sha256AfterN1": "877ad473a216ca741124fccac7446a6eb5c04c8c42c1ad4cef1caa476fae42e5",
+      "bytesAfterN1": 507,
       "kind": "modified"
     },
     {
@@ -380,8 +388,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/n1-build-evidence.mjs",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "cd873e4549d9a1436cc0da81818fc0865a7ca39b0007a8dc7b368c23c145b553",
-      "bytesAfterN1": 18136,
+      "sha256AfterN1": "efec348767913262c30bb238657290a5a34cde47bcacbbdfb729f3bc5850e8a6",
+      "bytesAfterN1": 20150,
       "kind": "added"
     },
     {
@@ -404,16 +412,16 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/n1-verify-gn1-naming.mjs",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "041d344c6c954c047a7d5ec04f889482a95323e733059bac6c78239a46758e24",
-      "bytesAfterN1": 12333,
+      "sha256AfterN1": "dd92b34ec25646adc22b22234aa7cf0fda5973f3b38972950a8370c0b6fa851a",
+      "bytesAfterN1": 13732,
       "kind": "added"
     },
     {
       "scope": "scripts",
       "relativePath": "scripts/evidence/u1-build-jest-summary.mjs",
       "sha256BeforeN1": "cc0acf24230d6b423ecf6328c51fc97aadbfe4b95484fec43302267d9798132e",
-      "sha256AfterN1": "06d5dd0b85cc9f9e0f9db32ceeddcec613e704c17d87f680d792f2208d64aa53",
-      "bytesAfterN1": 6274,
+      "sha256AfterN1": "cfad761f5332aaddf59fe22d7093a9929200b57fedaca8fdcd1d9eb27da40a1d",
+      "bytesAfterN1": 5304,
       "kind": "modified"
     },
     {
@@ -492,8 +500,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/u1-verify-protected-and-layout.mjs",
       "sha256BeforeN1": "450b74f7907bb098a402c380dc98a340804c64fd8614e8b30e18303999088949",
-      "sha256AfterN1": "f4344165814bab9920bd2328cc42f3180ceb3163c50ee2a9200ee829bea0e72d",
-      "bytesAfterN1": 9980,
+      "sha256AfterN1": "f93997a16053acc41bfd53374cb3e83fc891df61ff92d50422678ceac17b2514",
+      "bytesAfterN1": 11148,
       "kind": "modified"
     },
     {
@@ -530,18 +538,34 @@
     },
     {
       "scope": "scripts",
+      "relativePath": "scripts/evidence/zero-change-protected-files.json",
+      "sha256BeforeN1": "2babe690e24844ff97465d560efd350c710e3e8565e43d422988db65cf3b4e99",
+      "sha256AfterN1": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+      "bytesAfterN1": 4099,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
       "relativePath": "scripts/release/verify-memory-extraction-b1.mjs",
       "sha256BeforeN1": "8a10e9e633154f3b85ae6f5dc65452607e713f83c63f33ea987f7107969d6413",
-      "sha256AfterN1": "103c4224140591b94113515fb0486f2a3b3015ebdd7cb5433ab1897e32cf0b09",
-      "bytesAfterN1": 93486,
+      "sha256AfterN1": "f80cc209d8e475fb8f082f3335d8bec057cbd6f4b1de05a6722ac640f7ef750a",
+      "bytesAfterN1": 95119,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "sha256BeforeN1": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "sha256AfterN1": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "bytesAfterN1": 57477,
       "kind": "modified"
     },
     {
       "scope": "tests",
       "relativePath": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
       "sha256BeforeN1": "ce50510092387592b9a204239059d3dc6e0fc46300552a3e381e5244526505d0",
-      "sha256AfterN1": "f953cf0e42564cc5f1591ea52290d8e3ad767166973ccaa0c7ab26f82aa6efa2",
-      "bytesAfterN1": 17010,
+      "sha256AfterN1": "81d8c7b0c519170e0e1eb96ae030d36e43b8f56ed94ff6ff03628fa524ab7a78",
+      "bytesAfterN1": 17290,
       "kind": "modified"
     }
   ],
@@ -629,11 +653,14 @@
     },
     {
       "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
-      "policy": "byte-identical-zero-diff-KEEP",
+      "policy": "identifier-only-rename-in-N1-per-CD-N1-01",
+      "decision": "CD-N1-01",
+      "reverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "reverseProjectionMatchesW1Patched": true,
       "sha256At5f55d1d3": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
-      "sha256Now": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "sha256Now": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
       "bytesAt5f55d1d3": 57369,
-      "bytesNow": 57369,
+      "bytesNow": 57477,
       "pass": true
     }
   ],

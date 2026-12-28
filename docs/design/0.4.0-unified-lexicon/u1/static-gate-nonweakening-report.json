@@ -11,7 +11,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 8146,
+      "durationMs": 11665,
       "failedMessageSample": ""
     },
     "cleanControlU1": {
@@ -20,7 +20,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 5527,
+      "durationMs": 6006,
       "failedMessageSample": ""
     },
     "mutAOnBaseline": {
@@ -29,7 +29,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4188,
+      "durationMs": 4505,
       "failedMessageSample": "Error: expect(received).toMatchObject(expected)\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   \"unexpected\": Array [],\n+   \"unexpected\": Array [\n+     \"./model-tuple.js\",\n+   ],\n  }"
     },
     "mutAOnU1": {
@@ -38,7 +38,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4203,
+      "durationMs": 5489,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 8\n\n- Array []\n+ Array [\n+   Object {\n+     \"file\": \"evidence.ts\",\n+     \"unexpected\": Array [\n+       \"./model-tuple.js\",\n+     ],\n+   },\n+ ]"
     },
     "mutBOnBaseline": {
@@ -47,7 +47,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 3402,
+      "durationMs": 5459,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     },
     "mutBOnU1": {
@@ -56,7 +56,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 3875,
+      "durationMs": 5469,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     }
   },

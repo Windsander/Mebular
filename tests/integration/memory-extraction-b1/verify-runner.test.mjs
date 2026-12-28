@@ -171,6 +171,9 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.seedO1Anchor === true
       && check.nonSeedO1Composition === true
       && check.packTamperRejected === true
+      && check.n1IntegrationTestSha256 === '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2'
+      && check.n1IntegrationReverseProjectionSha256 === '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9'
+      && check.n1IntegrationCodemodOk === true
       && check.blockerPriorityCount === 45
       && check.noTsNocheck === true)).toBe(true);
     expect(manifest.script.sha256).toBe(sha256File(RUNNER));

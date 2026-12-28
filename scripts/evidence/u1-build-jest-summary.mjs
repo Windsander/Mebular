@@ -5,9 +5,6 @@ import { execFileSync } from 'node:child_process';
 import { ROOT, BASE_COMMIT, readJson, sha256Buffer, writeReport } from './u1-verify-lib.mjs';
 
 const rawDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/u1');
-const BLOCKED_PROTECTED_SUITE_TESTS = Object.freeze({
-  'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs': 12,
-});
 const groups = [
   { name: 'evidence-7-suites', files: ['jest-evidence-6suites.json', 'jest-evidence-perf.json'], expectedTotal: 175, expectedSuites: 7 },
   { name: 'verify-runner', files: ['jest-verify-runner.json'], expectedTotal: 6, expectedSuites: 1 },
@@ -16,10 +13,9 @@ const groups = [
 const summaries = {};
 let allPass = true;
 const allTestNames = [];
-const blockedSuites = [];
 for (const group of groups) {
   const suites = [];
-  let total = 0; let passed = 0; let failed = 0; let pending = 0; let todo = 0; let blocked = 0;
+  let total = 0; let passed = 0; let failed = 0; let pending = 0; let todo = 0;
   for (const file of group.files) {
     const raw = JSON.parse(fs.readFileSync(path.join(rawDir, file), 'utf8'));
     for (const tr of raw.testResults || []) {
@@ -34,25 +30,17 @@ for (const group of groups) {
         else if (a.status === 'todo') sTodo += 1;
       }
       const executed = sPassed + sFailed + sPending + sTodo;
-      const isBlockedLoad = tr.status === 'failed' && executed === 0;
-      const sBlocked = isBlockedLoad ? (BLOCKED_PROTECTED_SUITE_TESTS[rel] ?? 0) : 0;
-      if (isBlockedLoad) {
-        const sanitized = String(tr.message || '')
-          .replaceAll(ROOT, '<repo>')
-          .replace(/(?:\/Users|\/private|\/var|\/tmp)[^\s)'"]*/gu, '<path>')
-          .split('\n').filter((line) => line.trim() && !/^\s+at\s/u.test(line)).slice(0, 3).join(' | ').slice(0, 400);
-        blockedSuites.push({ file: rel, expectedTests: sBlocked, message: sanitized });
-      }
-      suites.push({ file: rel, total: executed, passed: sPassed, failed: sFailed, pending: sPending, todo: sTodo, blocked: sBlocked, suiteStatus: tr.status || 'unknown' });
-      total += executed; passed += sPassed; failed += sFailed; pending += sPending; todo += sTodo; blocked += sBlocked;
+      suites.push({ file: rel, total: executed, passed: sPassed, failed: sFailed, pending: sPending, todo: sTodo, suiteStatus: tr.status || (executed > 0 ? 'passed' : 'unknown') });
+      total += executed; passed += sPassed; failed += sFailed; pending += sPending; todo += sTodo;
     }
   }
   const groupPass = total === group.expectedTotal && suites.length === group.expectedSuites
-    && passed === group.expectedTotal && failed === 0 && pending === 0 && todo === 0 && blocked === 0;
+    && passed === group.expectedTotal && failed === 0 && pending === 0 && todo === 0
+    && suites.every((s) => s.suiteStatus === 'passed');
   allPass = allPass && groupPass;
   summaries[group.name] = {
     expectedTotal: group.expectedTotal, expectedSuites: group.expectedSuites,
-    total, passed, failed, pending, todo, blocked, suites, pass: groupPass,
+    total, passed, failed, pending, todo, blocked: 0, suites, pass: groupPass,
   };
 }
 const perfBaseBuf = execFileSync('git', ['show', `${BASE_COMMIT}:packages/memory-runtime/tests/sidecar/evidence-perf.test.ts`], { cwd: ROOT, maxBuffer: 16 * 1024 * 1024 });
@@ -72,17 +60,16 @@ const summary = {
   totalTests: Object.values(summaries).reduce((a, g) => a + g.total, 0),
   totalPassed: Object.values(summaries).reduce((a, g) => a + g.passed, 0),
   totalFailed: Object.values(summaries).reduce((a, g) => a + g.failed, 0),
-  totalBlocked: Object.values(summaries).reduce((a, g) => a + g.blocked, 0),
+  totalBlocked: 0,
   totalSkippedOrPending: Object.values(summaries).reduce((a, g) => a + g.pending + g.todo, 0),
-  blockedSuites,
+  blockedSuites: [],
   perfThresholdsUnchanged: perfOnlyIdentifierRename,
   perfOnlyIdentifierRename,
   perfTestFileSha256: perfNowSha,
   perfBaseTestFileSha256: perfBaseSha,
   perfLowHeapTestPresent,
-  contractConflict: blockedSuites.length > 0
-    ? 'Protected tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs (sha256 4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9, zero-change KEEP) imports legacy computeB1SourceChunkId/evaluateB1Candidate exports removed by N1; cannot both keep 0-diff and pass without a legacy alias (forbidden). Open item for Chief.'
-    : null,
+  contractConflict: null,
+  cdN101Resolution: 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs identifier-only codemod per CD-N1-01 (3fa9bf2b…; reverse projection = 45451412…)',
   pass: allPass && perfOnlyIdentifierRename && perfLowHeapTestPresent,
 };
 const out = writeReport('docs/design/0.4.0-unified-lexicon/u1/jest-verification-summary.json', summary);

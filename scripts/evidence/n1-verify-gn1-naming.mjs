@@ -135,17 +135,33 @@ check('G-N1.naming-mapping-table-includes-all-5-flagged-consts-and-zero-collisio
 // 5. Protected non-role-policy files byte-identical to 5f55d1d3; role-policy identifier codemod applied:
 const prot = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/evidence/zero-change-protected-files.json'), 'utf8'));
 const badProt = [];
+const protectedAudit = [];
+const INTEGRATION_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
+const INTEGRATION_W1_SHA = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
+const INTEGRATION_N1_SHA = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
 for (const f of prot.files) {
   const p = path.join(ROOT, f.path);
   if (!fs.existsSync(p)) { badProt.push(f.path + ':missing'); continue; }
-  const h = sha256Buf(fs.readFileSync(p));
+  const bytes = fs.readFileSync(p);
+  const h = sha256Buf(bytes);
   if (f.path.endsWith('/role-policy.ts')) {
     if (h === f.sha256At5f55d1d3) badProt.push('role-policy.ts:unexpectedly-unchanged');
+    protectedAudit.push({ path: f.path, policy: 'identifier-only-rename-in-N1', before: f.sha256At5f55d1d3, after: h });
+  } else if (f.path === INTEGRATION_REL) {
+    const reverse = bytes.toString('utf8')
+      .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
+      .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+    const reverseSha = sha256Buf(Buffer.from(reverse, 'utf8'));
+    if (h === f.sha256At5f55d1d3) badProt.push('b1-pr2-integration:unexpectedly-unchanged');
+    if (h !== INTEGRATION_N1_SHA) badProt.push('b1-pr2-integration:after-sha-mismatch');
+    if (f.sha256At5f55d1d3 !== INTEGRATION_W1_SHA) badProt.push('b1-pr2-integration:before-pin-mismatch');
+    if (reverseSha !== INTEGRATION_W1_SHA) badProt.push('b1-pr2-integration:reverse-projection-mismatch');
+    protectedAudit.push({ path: f.path, policy: 'identifier-only-rename-in-N1-per-CD-N1-01', before: f.sha256At5f55d1d3, after: h, reverseProjectionSha256: reverseSha, reverseMatchesW1Patched: reverseSha === INTEGRATION_W1_SHA });
   } else if (h !== f.sha256At5f55d1d3) {
     badProt.push(f.path + ':sha-changed');
   }
 }
-check('G-N1.N1-9-non-role-policy-protected-files-sha-unchanged-role-policy-codemod-applied', badProt.length === 0, badProt);
+check('G-N1.N1-9-non-role-policy-protected-files-sha-unchanged-role-policy-codemod-applied', badProt.length === 0, { badProt, protectedAudit });
 
 // 6. Post-N1 schema enum/const simulation: after N1 rulePrefix const + grammarVersion const rename, 0 b1 values in schema enum/const:
 const schemaU1 = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/evidence/n1-unified-lexicon-v4.schema.json'), 'utf8'));

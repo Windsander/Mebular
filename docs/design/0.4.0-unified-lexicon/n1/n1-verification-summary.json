@@ -303,7 +303,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "06281e8ed73cb30be67f63438d0f7f70989ff427",
+      "commitSha": "8ee1df12df0d7343c2d7b947018440adbbff57a8",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -312,11 +312,11 @@
     "verifyManifest": {
       "dirty": false,
       "exitCode": 0,
-      "buildHash": "3769b370afb8c87c0e72b1581305bf06a270f7ace7a67c73f6bd4cf4352f152a",
+      "buildHash": "91b201804e94b89e5294e8226c934b793fe3e588627375b2c3f85f27e296e498",
       "expectedFiles": 99,
       "expectedAllFiles": 396,
       "fixtureCount": 4,
-      "grammarVersion": "b1-evidence-grammar-v4",
+      "grammarVersion": "evidence-grammar-v4",
       "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
       "seedO1Anchor": true,
       "nonSeedO1Composition": true,

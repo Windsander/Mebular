@@ -66,6 +66,14 @@
     },
     {
       "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json",
+      "sha256BeforeN1": "c16b5dcc99b29a073b0f8f224508b4a2fe56b20a1d4d802e7301f94592018e67",
+      "sha256AfterN1": "93e2a86334c96c8ae8e1feb8e144dcca455a096e04bf691f9a4d52b429a2d888",
+      "bytesAfterN1": 1385,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
       "sha256BeforeN1": "9688b6651202ce92418c6e760eb0e81503d411326f4d5b70c7c173e38be45f29",
       "sha256AfterN1": "567f5ec27af7e91e8a3a1cc89c3f82744fabb11415d830897e92098e844d2ac3",
@@ -142,6 +150,14 @@
       "sha256BeforeN1": "3c67ddb1b0b5d74b14692343d3cbcacce3104bb6aabf3c2205757e7c72febd3d",
       "sha256AfterN1": "336b3cf230964064f5ff3c0a93271867a9f6a7291416529b8e5b7b36fa75fcb6",
       "bytesAfterN1": 506,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json",
+      "sha256BeforeN1": "f48356adba3cf529a9133771c2c3227ede62fa9b95319b2621fd21f714a698aa",
+      "sha256AfterN1": "ec18589e5411d32ae85b0cb4eab3f2be470c5e69c6d63594ed6c63ff2fb37778",
+      "bytesAfterN1": 78296,
       "kind": "modified"
     },
     {

@@ -318,7 +318,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "0df605cdd4eb855b9c2ed1e63cca700cc267f8ff",
+      "commitSha": "7cc5f676e8b4940ab37bc9a4b836c34230e038e1",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -355,7 +355,7 @@
       "packTamperRejected": true,
       "lexiconModuleCountK": 18,
       "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
-      "commit": "4dbd74cdd1a4c64017a8ddeb604699b54870811a",
+      "commit": "a4be773ad0414905c90b6b85729fc98999241759",
       "dirtyFalse": true
     }
   },
@@ -404,8 +404,8 @@
   },
   "evidenceCommitSemantics": {
     "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.",
-    "codeCommitTestedByCleanArchive": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
-    "verifyManifestCommit": "2cf621f5390300aa20dc935810f15cb95de83e3d",
+    "codeCommitTestedByCleanArchive": "7cc5f676e8b4940ab37bc9a4b836c34230e038e1",
+    "verifyManifestCommit": "a4be773ad0414905c90b6b85729fc98999241759",
     "finalEvidenceCommit": "reported separately (cannot embed own commit sha without self-reference)"
   },
   "openItems": [],
@@ -440,11 +440,11 @@
     "sidecarDistAllFileCount": 416
   },
   "u2Refresh": {
-    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including ajv runtime dependency packaging fix, verify-mcp-publish G6.5 pass, delta registry/TTL binding, O-6 structural pack detection real branch diff, P2 listener/standby refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
+    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including ajv runtime dependency packaging fix, Track B P1-1 package.json/package-lock byte pins + memoized negative tests, verify-mcp-publish G6.5 pass, delta registry/TTL binding, O-6 structural pack detection real branch diff, P2 listener/standby refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
     "lexiconModuleCountK": 18,
     "sidecarAllTsCount": 104,
     "sidecarDistAllFileCount": 416,
     "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T16:43:40.962Z"
+    "refreshedAt": "2026-12-28T17:31:36.846Z"
   }
 }

@@ -2,13 +2,13 @@
 // heuristic deterministic evidence, and role/evidence evaluation wrappers.
 
 import {
-  B1_MAX_EVIDENCE_JSON_BYTES,
-  B1_OPEN_VALID_TO,
-  B1_SOURCE_CHUNK_ID_RE,
-  computeB1SourceChunkId,
-  sanitizeB1EvidenceInput,
-  type B1EvidenceChunk,
-  type B1EvidenceMeta,
+  MAX_EVIDENCE_JSON_BYTES,
+  EVIDENCE_OPEN_VALID_TO,
+  EVIDENCE_SOURCE_CHUNK_ID_RE,
+  computeEvidenceSourceChunkId,
+  sanitizeEvidenceInput,
+  type EvidenceChunk,
+  type EvidenceMeta,
 } from './evidence.js';
 import { SidecarSettlementError } from './errors.js';
 import {
@@ -17,12 +17,12 @@ import {
   type B1EvidenceStatus,
 } from './trust-score.js';
 import {
-  evaluateB1Candidate,
-  isB1ModelExtractor,
+  evaluateEvidenceCandidate,
+  isModelExtractor,
   sanitizeModelCandidateFields,
   synthesizeHeuristicEvidence,
-  type B1CandidateKind,
-  type B1Confirmation,
+  type CandidateKind,
+  type Confirmation,
 } from './role-policy.js';
 import type { B1CandidateExtractionMeta, RoutedCandidate } from './candidates.js';
 
@@ -45,11 +45,11 @@ export function buildB1EvidenceChunks(
     detailKind?: string;
   }>,
   context: { agentId: string; threadId: string },
-): { chunks: B1EvidenceChunk[]; ambiguous: boolean } {
+): { chunks: EvidenceChunk[]; ambiguous: boolean } {
   const counts = new Map<string, number>();
   for (const chunk of chunks) {
     const chunkIndex = typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : 0;
-    const id = computeB1SourceChunkId({
+    const id = computeEvidenceSourceChunkId({
       agentId: context.agentId,
       threadId: context.threadId,
       messageId: chunk.messageId ?? '',
@@ -60,10 +60,10 @@ export function buildB1EvidenceChunks(
     counts.set(id, (counts.get(id) ?? 0) + 1);
   }
   let ambiguous = false;
-  const out: B1EvidenceChunk[] = [];
+  const out: EvidenceChunk[] = [];
   for (const chunk of chunks) {
     const chunkIndex = typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : 0;
-    const computed = computeB1SourceChunkId({
+    const computed = computeEvidenceSourceChunkId({
       agentId: context.agentId,
       threadId: context.threadId,
       messageId: chunk.messageId ?? '',
@@ -77,7 +77,7 @@ export function buildB1EvidenceChunks(
     // are represented by an invalid sentinel so evidence referencing them is
     // rejected as evidence_chunk_ambiguous.
     const validId = typeof chunk.sourceChunkId === 'string'
-      && B1_SOURCE_CHUNK_ID_RE.test(chunk.sourceChunkId)
+      && EVIDENCE_SOURCE_CHUNK_ID_RE.test(chunk.sourceChunkId)
       && chunk.sourceChunkId === computed
       && typeof chunk.messageId === 'string'
       && chunk.messageId.length > 0
@@ -86,7 +86,7 @@ export function buildB1EvidenceChunks(
       ...(typeof chunk.sourceChunkId === 'string' ? { rawSourceChunkId: chunk.sourceChunkId } : {}),
       sourceChunkId: validId ? computed : `c_invalid_${computed.slice(2)}`,
       messageId: typeof chunk.messageId === 'string' ? chunk.messageId : '',
-      role: chunk.role as B1EvidenceChunk['role'],
+      role: chunk.role as EvidenceChunk['role'],
       chunkIndex,
       contentHash: chunk.contentHash,
       text: chunk.text,
@@ -97,7 +97,7 @@ export function buildB1EvidenceChunks(
       ...(typeof chunk.detailKind === 'string' ? { detailKind: chunk.detailKind } : {}),
       threadId: context.threadId,
       agentId: context.agentId,
-    } as B1EvidenceChunk);
+    } as EvidenceChunk);
   }
   return { chunks: out, ambiguous };
 }
@@ -110,7 +110,7 @@ export function prepareModelCandidateForB1(
   rawEvidence: unknown;
   warnings: string[];
 } {
-  if (!isB1ModelExtractor(extractor) || !isObject(raw)) {
+  if (!isModelExtractor(extractor) || !isObject(raw)) {
     return {
       sanitized: isObject(raw) ? { ...raw } : {},
       rawEvidence: isObject(raw) ? raw.evidence : undefined,
@@ -118,7 +118,7 @@ export function prepareModelCandidateForB1(
     };
   }
   const sanitizedResult = sanitizeModelCandidateFields(raw, extractor);
-  const evidenceResult = sanitizeB1EvidenceInput(raw.evidence);
+  const evidenceResult = sanitizeEvidenceInput(raw.evidence);
   const sanitized = { ...sanitizedResult.value, evidence: evidenceResult.evidence };
   return {
     sanitized,
@@ -142,7 +142,7 @@ function truncateUtf8(value: string, maxCodePoints: number, maxBytes: number): s
 export function heuristicEvidenceForCandidate(
   kind: string,
   content: Record<string, unknown>,
-  chunk: B1EvidenceChunk,
+  chunk: EvidenceChunk,
 ): Array<Record<string, unknown>> {
   let quote: string | null = null;
   if (kind === 'fact' && typeof content.object === 'string') quote = content.object;
@@ -175,10 +175,10 @@ export interface B1RejectedCandidateResult {
 }
 
 export function evaluateB1NormalizedCandidate(input: {
-  kind: B1CandidateKind;
+  kind: CandidateKind;
   content: Record<string, unknown>;
   rawEvidence: unknown;
-  chunks: readonly B1EvidenceChunk[];
+  chunks: readonly EvidenceChunk[];
   agentId: string;
   threadId: string;
   extractor: string;
@@ -193,7 +193,7 @@ export function evaluateB1NormalizedCandidate(input: {
   // records never carry content.confidence/source (legacy gate=false keeps them).
   delete cleanContent.confidence;
   delete cleanContent.source;
-  const evaluation = evaluateB1Candidate({
+  const evaluation = evaluateEvidenceCandidate({
     kind: input.kind,
     content: cleanContent,
     rawEvidence: input.rawEvidence,
@@ -234,7 +234,7 @@ export function evaluateB1NormalizedCandidate(input: {
     validTo: evaluation.validTo,
     confirmation: evaluation.confirmation,
     domain: evaluation.domain,
-    finalConfirmation: evaluation.confirmation as B1Confirmation,
+    finalConfirmation: evaluation.confirmation as Confirmation,
     warnings: [...evaluation.warnings],
     b1,
   };
@@ -265,7 +265,7 @@ export function extractionMetaForRequest(
 export interface B1DetailChunkEvidence {
   sourceChunkId: string;
   messageId: string;
-  role: B1EvidenceChunk['role'];
+  role: EvidenceChunk['role'];
   quoteHash: string | null;
   quoteLength: number;
   spanStart: number;
@@ -275,9 +275,9 @@ export interface B1DetailChunkEvidence {
 }
 
 export function firstQuoteEvidenceForChunk(
-  evidence: readonly B1EvidenceMeta[],
+  evidence: readonly EvidenceMeta[],
   sourceChunkId: string,
-): B1EvidenceMeta | null {
+): EvidenceMeta | null {
   return evidence.find((entry) => entry.sourceChunkId === sourceChunkId) ?? null;
 }
 
@@ -309,7 +309,7 @@ export type { B1EvidenceStatus };
 // ---------- final complete provenance sizing/truncation (8KiB / 4KiB) ----------
 
 export const B1_MAX_PROVENANCE_BYTES = 8192;
-export const B1_MAX_EVIDENCE_PER_CANDIDATE = 4;
+export const MAX_EVIDENCE_PER_CANDIDATE = 4;
 export const B1_MAX_SPANS = 32;
 export const B1_MAX_EVIDENCE_REFS = 32;
 
@@ -324,7 +324,7 @@ export interface B1WriteIdentity {
 export interface B1WriteFinalizeInput {
   kind: string;
   confirmation: 'explicit' | 'policy' | 'none';
-  evidence: B1EvidenceMeta[];
+  evidence: EvidenceMeta[];
   evidenceStatus: B1EvidenceStatus;
   trustScore: string;
   extraction: B1CandidateExtractionMeta;
@@ -343,7 +343,7 @@ export interface B1WriteFinalizeInput {
 }
 
 export interface B1WriteFinalizeResult {
-  evidence: B1EvidenceMeta[];
+  evidence: EvidenceMeta[];
   evidenceStatus: B1EvidenceStatus;
   trustScore: string;
   trustPolicyVersion: typeof B1_TRUST_POLICY_VERSION;
@@ -356,7 +356,7 @@ function byteSize(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-function isRequiredUserEvidence(entry: B1EvidenceMeta): boolean {
+function isRequiredUserEvidence(entry: EvidenceMeta): boolean {
   return entry.role === 'user' && entry.verification === 'verified' && entry.quoteKind === 'quote';
 }
 
@@ -384,7 +384,7 @@ export function buildFinalRecordProvenanceForSizing(input: {
   confirmation: string;
   at: number;
   identity: B1WriteIdentity;
-  evidence: B1EvidenceMeta[];
+  evidence: EvidenceMeta[];
   evidenceStatus: string;
   trustScore: string;
   extraction: B1CandidateExtractionMeta;
@@ -414,7 +414,7 @@ export function buildFinalRecordProvenanceForSizing(input: {
   };
 }
 
-function countsOf(evidence: readonly B1EvidenceMeta[]): {
+function countsOf(evidence: readonly EvidenceMeta[]): {
   verifiedUserQuoteCount: number;
   verifiedAssistantToolQuoteCount: number;
 } {
@@ -428,7 +428,7 @@ function countsOf(evidence: readonly B1EvidenceMeta[]): {
   return { verifiedUserQuoteCount, verifiedAssistantToolQuoteCount };
 }
 
-function derivedSourceRole(kind: string, evidence: readonly B1EvidenceMeta[]): string {
+function derivedSourceRole(kind: string, evidence: readonly EvidenceMeta[]): string {
   if (kind === 'observation') {
     if (evidence.some((entry) => entry.role === 'assistant' || entry.role === 'tool')) return 'assistant';
     return evidence.some((entry) => entry.role === 'user') ? 'user' : 'assistant';
@@ -436,9 +436,9 @@ function derivedSourceRole(kind: string, evidence: readonly B1EvidenceMeta[]): s
   return evidence.some((entry) => entry.role === 'user') ? 'user' : 'assistant';
 }
 
-function dropIndexFor(evidence: readonly B1EvidenceMeta[]): number {
+function dropIndexFor(evidence: readonly EvidenceMeta[]): number {
   const hasRequiredUser = evidence.some(isRequiredUserEvidence);
-  const isProtected = (entry: B1EvidenceMeta, index: number): boolean => {
+  const isProtected = (entry: EvidenceMeta, index: number): boolean => {
     if (hasRequiredUser) return isRequiredUserEvidence(entry);
     return index === 0;
   };
@@ -468,7 +468,7 @@ function dropIndexFor(evidence: readonly B1EvidenceMeta[]): number {
   return -1;
 }
 
-function computeFinalValidFrom(evidence: readonly B1EvidenceMeta[], original: number | undefined): number | undefined {
+function computeFinalValidFrom(evidence: readonly EvidenceMeta[], original: number | undefined): number | undefined {
   const userAts = evidence
     .filter((entry) => entry.role === 'user' && entry.quoteKind === 'quote')
     .map((entry) => entry.at)
@@ -492,7 +492,7 @@ export function finalizeB1WriteProvenance(input: B1WriteFinalizeInput): B1WriteF
   let truncated = false;
   const warnings: string[] = [];
 
-  const finalSize = (list: readonly B1EvidenceMeta[], status: string, trust: string): number => byteSize(
+  const finalSize = (list: readonly EvidenceMeta[], status: string, trust: string): number => byteSize(
     buildFinalRecordProvenanceForSizing({
       source: input.source,
       extractor: input.extractor,
@@ -505,7 +505,7 @@ export function finalizeB1WriteProvenance(input: B1WriteFinalizeInput): B1WriteF
       confirmation: input.confirmation,
       at: input.at,
       identity: input.identity,
-      evidence: list as unknown as B1EvidenceMeta[],
+      evidence: list as unknown as EvidenceMeta[],
       evidenceStatus: status,
       trustScore: trust,
       extraction: input.extraction,
@@ -530,8 +530,8 @@ export function finalizeB1WriteProvenance(input: B1WriteFinalizeInput): B1WriteF
   };
 
   const overLimits = (): boolean => (
-    evidence.length > B1_MAX_EVIDENCE_PER_CANDIDATE
-    || byteSize(evidence) > B1_MAX_EVIDENCE_JSON_BYTES
+    evidence.length > MAX_EVIDENCE_PER_CANDIDATE
+    || byteSize(evidence) > MAX_EVIDENCE_JSON_BYTES
     || finalSize(evidence, evidenceStatus, trustScore) > B1_MAX_PROVENANCE_BYTES
   );
 
@@ -550,7 +550,7 @@ export function finalizeB1WriteProvenance(input: B1WriteFinalizeInput): B1WriteF
   // Ensure status/trust reflect any prior derived state even if no trimming occurred.
   if (!truncated) recomputeDerived();
 
-  if (byteSize(evidence) > B1_MAX_EVIDENCE_JSON_BYTES || evidence.length > B1_MAX_EVIDENCE_PER_CANDIDATE) {
+  if (byteSize(evidence) > MAX_EVIDENCE_JSON_BYTES || evidence.length > MAX_EVIDENCE_PER_CANDIDATE) {
     throw new SidecarSettlementError('provenance_too_large', '最终 provenance 超过 8192 字节', {
       status: 413,
       details: { maxBytes: B1_MAX_PROVENANCE_BYTES, evidenceBytes: byteSize(evidence) },
@@ -673,7 +673,7 @@ export function finalizeB1DetailProvenance(input: {
   let truncated = spans.length > B1_MAX_SPANS || evidenceRefs.length > B1_MAX_EVIDENCE_REFS;
   if (spans.length > B1_MAX_SPANS) spans = spans.slice(0, B1_MAX_SPANS);
   if (evidenceRefs.length > B1_MAX_EVIDENCE_REFS) evidenceRefs = evidenceRefs.slice(0, B1_MAX_EVIDENCE_REFS);
-  while ((byteSize(spans) > B1_MAX_EVIDENCE_JSON_BYTES || byteSize(evidenceRefs) > B1_MAX_EVIDENCE_JSON_BYTES
+  while ((byteSize(spans) > MAX_EVIDENCE_JSON_BYTES || byteSize(evidenceRefs) > MAX_EVIDENCE_JSON_BYTES
     || size() > B1_MAX_PROVENANCE_BYTES)
     && (spans.length > 0 || evidenceRefs.length > 0)) {
     if (evidenceRefs.length >= spans.length && evidenceRefs.length > 0) evidenceRefs = evidenceRefs.slice(0, -1);
@@ -681,7 +681,7 @@ export function finalizeB1DetailProvenance(input: {
     else break;
     truncated = true;
   }
-  if (byteSize(spans) > B1_MAX_EVIDENCE_JSON_BYTES || byteSize(evidenceRefs) > B1_MAX_EVIDENCE_JSON_BYTES
+  if (byteSize(spans) > MAX_EVIDENCE_JSON_BYTES || byteSize(evidenceRefs) > MAX_EVIDENCE_JSON_BYTES
     || size() > B1_MAX_PROVENANCE_BYTES) {
     throw new SidecarSettlementError('provenance_too_large', 'detail 最终 provenance 超过 8192 字节', {
       status: 413,
@@ -692,4 +692,4 @@ export function finalizeB1DetailProvenance(input: {
   return { spans, evidenceRefs, warnings };
 }
 
-void B1_OPEN_VALID_TO;
+void EVIDENCE_OPEN_VALID_TO;

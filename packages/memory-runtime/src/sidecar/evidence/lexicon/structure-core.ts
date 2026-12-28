@@ -4,7 +4,7 @@ import type { StepBudget } from './step-budget.js';
 import type { LexiconView } from './lexicon-view.js';
 import type { LexiconToken, TokenizerCore } from './tokenizer-core.js';
 
-export const B1_AUTH_CONTEXT_TRUNCATED_MARKER = '__B1_AUTH_CONTEXT_TRUNCATED__';
+export const EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER = '__B1_AUTH_CONTEXT_TRUNCATED__';
 
 export interface Span {
   text: string;
@@ -62,38 +62,38 @@ interface ChineseDirectiveConfig {
   readonly slotPunctCcId: string;
 }
 export interface StructureCore {
-  readonly B1_AUTH_CONTEXT_TRUNCATED_MARKER: string;
-  b1ScanLineFences(text: string, b?: StepBudget): LineFenceBlock[];
+  readonly EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER: string;
+  evidenceScanLineFences(text: string, b?: StepBudget): LineFenceBlock[];
   resolveQuoteContext(entry: QuoteContextEntry, b?: StepBudget): string;
-  compactB1Normalized(text: string, b?: StepBudget): string;
-  clauseContainsB1Value(text: string, assertedValue: string | undefined, b?: StepBudget): boolean;
-  splitB1SentenceSpans(text: string, b?: StepBudget): Span[];
-  splitB1ClauseSpans(sentence: Span, b?: StepBudget): Span[];
-  pushB1Span(out: Span[], text: string, rawStart: number, rawEnd: number, b?: StepBudget): void;
-  buildB1ClauseView(span: Span, assertedValue: string | undefined, clauseId?: string, b?: StepBudget): ClauseView;
-  buildB1SentenceView(sentence: Span, assertedValue: string | undefined, sentenceId?: string, b?: StepBudget): SentenceView;
-  b1SentenceSpansExceedCap(text: string, b?: StepBudget): boolean;
-  parseB1Structure(text: string, assertedValue: string | undefined, b?: StepBudget): SentenceView[];
-  trimB1EdgePunctuation(text: string, b?: StepBudget): string;
-  b1ListedPhrase(text: string, category: string, b?: StepBudget): string | null;
-  b1ContainsPhrase(text: string, category: string, b?: StepBudget): boolean;
-  b1TextHasClosedCue(text: string, category?: string, b?: StepBudget): boolean;
-  b1TokensHaveCategoryCue(tokens: readonly LexiconToken[], category: string, b?: StepBudget): boolean;
-  b1ClauseHasCategoryCue(clause: ClauseView, category: string, b?: StepBudget): boolean;
-  b1SentenceHasCategoryCue(sentence: SentenceView, category: string, b?: StepBudget): boolean;
-  b1TokensHaveAnomalousCue(tokens: readonly LexiconToken[], b?: StepBudget): boolean;
-  b1TokenInCategory(token: LexiconToken, category: string, b?: StepBudget): boolean;
-  b1TextHasCategoryToken(text: string, category: string, b?: StepBudget): boolean;
-  b1ClausePlainTokens(clause: ClauseView, b?: StepBudget): LexiconToken[];
-  b1SentencePlainTokens(sentence: SentenceView, b?: StepBudget): LexiconToken[];
-  b1SlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b?: StepBudget): boolean;
-  b1ClauseHasAnaphor(clause: ClauseView, b?: StepBudget): boolean;
-  b1SentenceHasAnaphor(sentence: SentenceView, b?: StepBudget): boolean;
-  b1DirectiveBareValueValid(slot: string, b?: StepBudget): boolean;
-  b1ChineseDirectiveSlotFromText(rawText: string, b?: StepBudget): string | null;
-  b1ChineseDirectiveSlotText(sentence: SentenceView, b?: StepBudget): string | null;
-  b1EnglishDirectiveSlotText(sentence: SentenceView, b?: StepBudget): string | null;
-  b1DirectiveSlotText(sentence: SentenceView, b?: StepBudget): string | null;
+  compactEvidenceNormalized(text: string, b?: StepBudget): string;
+  clauseContainsEvidenceValue(text: string, assertedValue: string | undefined, b?: StepBudget): boolean;
+  splitEvidenceSentenceSpans(text: string, b?: StepBudget): Span[];
+  splitEvidenceClauseSpans(sentence: Span, b?: StepBudget): Span[];
+  pushEvidenceSpan(out: Span[], text: string, rawStart: number, rawEnd: number, b?: StepBudget): void;
+  buildEvidenceClauseView(span: Span, assertedValue: string | undefined, clauseId?: string, b?: StepBudget): ClauseView;
+  buildEvidenceSentenceView(sentence: Span, assertedValue: string | undefined, sentenceId?: string, b?: StepBudget): SentenceView;
+  evidenceSentenceSpansExceedCap(text: string, b?: StepBudget): boolean;
+  parseEvidenceStructure(text: string, assertedValue: string | undefined, b?: StepBudget): SentenceView[];
+  trimEvidenceEdgePunctuation(text: string, b?: StepBudget): string;
+  evidenceListedPhrase(text: string, category: string, b?: StepBudget): string | null;
+  evidenceContainsPhrase(text: string, category: string, b?: StepBudget): boolean;
+  evidenceTextHasClosedCue(text: string, category?: string, b?: StepBudget): boolean;
+  evidenceTokensHaveCategoryCue(tokens: readonly LexiconToken[], category: string, b?: StepBudget): boolean;
+  evidenceClauseHasCategoryCue(clause: ClauseView, category: string, b?: StepBudget): boolean;
+  evidenceSentenceHasCategoryCue(sentence: SentenceView, category: string, b?: StepBudget): boolean;
+  evidenceTokensHaveAnomalousCue(tokens: readonly LexiconToken[], b?: StepBudget): boolean;
+  evidenceTokenInCategory(token: LexiconToken, category: string, b?: StepBudget): boolean;
+  evidenceTextHasCategoryToken(text: string, category: string, b?: StepBudget): boolean;
+  evidenceClausePlainTokens(clause: ClauseView, b?: StepBudget): LexiconToken[];
+  evidenceSentencePlainTokens(sentence: SentenceView, b?: StepBudget): LexiconToken[];
+  evidenceSlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b?: StepBudget): boolean;
+  evidenceClauseHasAnaphor(clause: ClauseView, b?: StepBudget): boolean;
+  evidenceSentenceHasAnaphor(sentence: SentenceView, b?: StepBudget): boolean;
+  evidenceDirectiveBareValueValid(slot: string, b?: StepBudget): boolean;
+  evidenceChineseDirectiveSlotFromText(rawText: string, b?: StepBudget): string | null;
+  evidenceChineseDirectiveSlotText(sentence: SentenceView, b?: StepBudget): string | null;
+  evidenceEnglishDirectiveSlotText(sentence: SentenceView, b?: StepBudget): string | null;
+  evidenceDirectiveSlotText(sentence: SentenceView, b?: StepBudget): string | null;
   chineseDirectiveSlotFromTextWithConfig(rawText: string, cfg: ChineseDirectiveConfig, b?: StepBudget): string | null;
   isB1TrueSentenceBoundaryDot(text: string, index: number, b?: StepBudget): boolean;
 }
@@ -131,7 +131,7 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     return { char: firstCh, len: runLen, rest };
   }
 
-  function b1ScanLineFences(text: string, b: StepBudget = localB()): LineFenceBlock[] {
+  function evidenceScanLineFences(text: string, b: StepBudget = localB()): LineFenceBlock[] {
     b = localB(b);
     const blocks: LineFenceBlock[] = [];
     let open: OpenFence | null = null, pos = 0;
@@ -257,7 +257,7 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     if (!chunk || typeof chunk.text !== 'string' || entry.quoteKind === deps.summaryQuoteKind) return quote;
     const start = entry.meta?.spanStart, end = entry.meta?.spanEnd;
     if (typeof start !== 'number' || typeof end !== 'number' || start < 0 || end > chunk.text.length) return quote;
-    const fenceBlocks = b1ScanLineFences(chunk.text, b);
+    const fenceBlocks = evidenceScanLineFences(chunk.text, b);
     if (fenceBlocks.some((block) => start < block.end && end > block.start)) {
       return '```' + chNewline + chunk.text.slice(Math.max(0, start - 200), Math.min(chunk.text.length, end + 120));
     }
@@ -273,38 +273,38 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     while (qi < qCps.length && C.ccKeyHas('jsWhitespace', qCps[qi]!, b)) { b.tick(); qi++; }
     const quoteInsideBlockquote = qi < qCps.length && qCps[qi]!.codePointAt(0) === cpGt;
     if (!quoteInsideBlockquote) prefix = stripBlockquoteLinesOutsideQuote(prefix, b);
-    if (prefixTruncated) prefix = `${B1_AUTH_CONTEXT_TRUNCATED_MARKER} ${prefix}`;
+    if (prefixTruncated) prefix = `${EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER} ${prefix}`;
     const quoteText = chunk.text.slice(start, end);
     let suffix = chunk.text.slice(end, end + HARD_LIMITS.windowCodeUnits);
     suffix = stripB1ClosedFenceBlocks(suffix, end, fenceBlocks, b);
     const suffixTruncated = chunk.text.length > end + HARD_LIMITS.windowCodeUnits;
-    if (suffixTruncated) suffix = `${suffix} ${B1_AUTH_CONTEXT_TRUNCATED_MARKER}`;
+    if (suffixTruncated) suffix = `${suffix} ${EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER}`;
     return prefix + quoteText + suffix;
   }
 
-  function compactB1Normalized(text: string, b: StepBudget = localB()): string {
+  function compactEvidenceNormalized(text: string, b: StepBudget = localB()): string {
     b = localB(b);
     let out = '';
     for (const ch of normalizeB1(text).toLowerCase()) { b.tick(); if (!C.ccKeyHas('jsWhitespace', ch, b)) out += ch; }
     return out;
   }
 
-  function clauseContainsB1Value(text: string, assertedValue: string | undefined, b: StepBudget = localB()): boolean {
+  function clauseContainsEvidenceValue(text: string, assertedValue: string | undefined, b: StepBudget = localB()): boolean {
     b = localB(b);
     if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return false;
     if (assertedValue.length > HARD_LIMITS.maxInputCodeUnits) return false;
-    const value = compactB1Normalized(assertedValue, b);
-    return value.length > 0 && compactB1Normalized(text, b).includes(value);
+    const value = compactEvidenceNormalized(assertedValue, b);
+    return value.length > 0 && compactEvidenceNormalized(text, b).includes(value);
   }
 
-  function pushB1Span(out: Span[], text: string, rawStart: number, rawEnd: number, b: StepBudget = localB()): void {
+  function pushEvidenceSpan(out: Span[], text: string, rawStart: number, rawEnd: number, b: StepBudget = localB()): void {
     let start = rawStart, end = rawEnd;
     while (start < end && C.ccKeyHas('jsWhitespace', text[start], b)) { b.tick(); start++; }
     while (end > start && C.ccKeyHas('jsWhitespace', text[end - 1], b)) { b.tick(); end--; }
     if (end > start) out.push({ text: text.slice(start, end), start, end });
   }
 
-  function splitB1SentenceSpans(text: string, b: StepBudget = localB()): Span[] {
+  function splitEvidenceSentenceSpans(text: string, b: StepBudget = localB()): Span[] {
     b = localB(b);
     const spans: Span[] = [];
     let start = 0;
@@ -314,39 +314,39 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
       const boundary = ch === chNewline || C.ccKeyHas('sentenceHardEnd', ch, b)
         || (ch === chDot && isB1TrueSentenceBoundaryDot(text, index, b));
       if (!boundary) continue;
-      pushB1Span(spans, text, start, index + 1, b);
+      pushEvidenceSpan(spans, text, start, index + 1, b);
       start = index + 1;
     }
-    pushB1Span(spans, text, start, text.length, b);
+    pushEvidenceSpan(spans, text, start, text.length, b);
     return spans;
   }
 
-  function splitB1ClauseSpans(sentence: Span, b: StepBudget = localB()): Span[] {
+  function splitEvidenceClauseSpans(sentence: Span, b: StepBudget = localB()): Span[] {
     b = localB(b);
     const relative: Span[] = [];
     let relativeStart = 0;
     for (let i = 0; i < sentence.text.length; i++) {
       b.tick();
       if (!C.ccKeyHas('clauseSep', sentence.text[i], b)) continue;
-      pushB1Span(relative, sentence.text, relativeStart, i, b);
+      pushEvidenceSpan(relative, sentence.text, relativeStart, i, b);
       relativeStart = i + 1;
     }
-    pushB1Span(relative, sentence.text, relativeStart, sentence.text.length, b);
+    pushEvidenceSpan(relative, sentence.text, relativeStart, sentence.text.length, b);
     return relative.map((span) => ({ text: span.text, start: sentence.start + span.start, end: sentence.start + span.end }));
   }
 
-  function buildB1ClauseView(span: Span, assertedValue: string | undefined, clauseId = 's0c0', b: StepBudget = localB()): ClauseView {
+  function buildEvidenceClauseView(span: Span, assertedValue: string | undefined, clauseId = 's0c0', b: StepBudget = localB()): ClauseView {
     b = localB(b);
-    const { tokens, capped } = tok.tokenizeB1Capped(span.text, b);
-    tok.markB1ValueOverlay(tokens, assertedValue, b);
+    const { tokens, capped } = tok.tokenizeEvidenceCapped(span.text, b);
+    tok.markEvidenceValueOverlay(tokens, assertedValue, b);
     return { ...span, clauseId, tokens, valuePresent: tokens.some((t) => t.isValue), capped };
   }
 
-  function buildB1SentenceView(sentence: Span, assertedValue: string | undefined, sentenceId = 's0', b: StepBudget = localB()): SentenceView {
+  function buildEvidenceSentenceView(sentence: Span, assertedValue: string | undefined, sentenceId = 's0', b: StepBudget = localB()): SentenceView {
     b = localB(b);
-    const clauseSpans = splitB1ClauseSpans(sentence, b);
+    const clauseSpans = splitEvidenceClauseSpans(sentence, b);
     const truncatedClauses = clauseSpans.length > HARD_LIMITS.maxClauses;
-    const clauses = clauseSpans.slice(0, HARD_LIMITS.maxClauses).map((cl, ci) => buildB1ClauseView(cl, assertedValue, `${sentenceId}c${ci}`, b));
+    const clauses = clauseSpans.slice(0, HARD_LIMITS.maxClauses).map((cl, ci) => buildEvidenceClauseView(cl, assertedValue, `${sentenceId}c${ci}`, b));
     return {
       ...sentence, sentenceId, clauses,
       valuePresent: clauses.some((cl) => cl.valuePresent),
@@ -354,18 +354,18 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     };
   }
 
-  function b1SentenceSpansExceedCap(text: string, b: StepBudget = localB()): boolean {
+  function evidenceSentenceSpansExceedCap(text: string, b: StepBudget = localB()): boolean {
     b = localB(b);
-    return splitB1SentenceSpans(text, b).length > HARD_LIMITS.maxSentenceScan;
+    return splitEvidenceSentenceSpans(text, b).length > HARD_LIMITS.maxSentenceScan;
   }
 
-  function parseB1Structure(text: string, assertedValue: string | undefined, b: StepBudget = localB()): SentenceView[] {
+  function parseEvidenceStructure(text: string, assertedValue: string | undefined, b: StepBudget = localB()): SentenceView[] {
     b = localB(b);
-    const spans = splitB1SentenceSpans(text, b);
-    return spans.slice(0, HARD_LIMITS.maxSentenceScan).map((span, i) => buildB1SentenceView(span, assertedValue, `s${i}`, b)).filter((s) => s.text.length > 0);
+    const spans = splitEvidenceSentenceSpans(text, b);
+    return spans.slice(0, HARD_LIMITS.maxSentenceScan).map((span, i) => buildEvidenceSentenceView(span, assertedValue, `s${i}`, b)).filter((s) => s.text.length > 0);
   }
 
-  function trimB1EdgePunctuation(text: string, b: StepBudget = localB()): string {
+  function trimEvidenceEdgePunctuation(text: string, b: StepBudget = localB()): string {
     b = localB(b);
     const cps = Array.from(text);
     let s = 0, e = cps.length;
@@ -374,7 +374,7 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     return cps.slice(s, e).join('');
   }
 
-  function b1ListedPhrase(text: string, category: string, b: StepBudget = localB()): string | null {
+  function evidenceListedPhrase(text: string, category: string, b: StepBudget = localB()): string | null {
     b = localB(b);
     const lower = text.toLowerCase();
     let best: string | null = null;
@@ -386,43 +386,43 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     return best;
   }
 
-  function b1TokenInCategory(token: LexiconToken, category: string, b: StepBudget = localB()): boolean {
+  function evidenceTokenInCategory(token: LexiconToken, category: string, b: StepBudget = localB()): boolean {
     b = localB(b);
     if (C.hasCat(category, token.norm, b)) return true;
-    const folded = tok.foldB1ClosedToken(token.norm, b);
+    const folded = tok.foldEvidenceClosedToken(token.norm, b);
     if (folded !== token.norm && C.hasCat(category, folded, b)) return true;
-    return token.kind === 'word' && tok.tokenMatchesB1GluedCategory(token, category, b);
+    return token.kind === 'word' && tok.tokenMatchesEvidenceGluedCategory(token, category, b);
   }
 
-  function b1TokensHaveCategoryCue(tokens: readonly LexiconToken[], category: string, b: StepBudget = localB()): boolean {
+  function evidenceTokensHaveCategoryCue(tokens: readonly LexiconToken[], category: string, b: StepBudget = localB()): boolean {
     b = localB(b);
-    return tok.b1SpanHasClosedCue(tokens, 0, tokens.length, category, b)
-      || tokens.some((t) => { b.tick(); return t.kind !== 'punct' && b1TokenInCategory(t, category, b); });
+    return tok.evidenceSpanHasClosedCue(tokens, 0, tokens.length, category, b)
+      || tokens.some((t) => { b.tick(); return t.kind !== 'punct' && evidenceTokenInCategory(t, category, b); });
   }
 
-  function b1ContainsPhrase(text: string, category: string, b: StepBudget = localB()): boolean {
+  function evidenceContainsPhrase(text: string, category: string, b: StepBudget = localB()): boolean {
     b = localB(b);
-    const { tokens } = tok.tokenizeB1Capped(text, b);
-    return b1TokensHaveCategoryCue(tokens, category, b);
+    const { tokens } = tok.tokenizeEvidenceCapped(text, b);
+    return evidenceTokensHaveCategoryCue(tokens, category, b);
   }
-  function b1TextHasClosedCue(text: string, category: string | undefined, b: StepBudget = localB()): boolean {
+  function evidenceTextHasClosedCue(text: string, category: string | undefined, b: StepBudget = localB()): boolean {
     b = localB(b);
-    const { tokens } = tok.tokenizeB1Capped(text, b);
-    return tok.b1SpanHasClosedCue(tokens, 0, tokens.length, category || undefined, b);
+    const { tokens } = tok.tokenizeEvidenceCapped(text, b);
+    return tok.evidenceSpanHasClosedCue(tokens, 0, tokens.length, category || undefined, b);
   }
-  function b1ClauseHasCategoryCue(clause: ClauseView, category: string, b: StepBudget): boolean {
-    return b1TokensHaveCategoryCue(clause.tokens, category, b);
+  function evidenceClauseHasCategoryCue(clause: ClauseView, category: string, b: StepBudget): boolean {
+    return evidenceTokensHaveCategoryCue(clause.tokens, category, b);
   }
-  function b1SentenceHasCategoryCue(sentence: SentenceView, category: string, b: StepBudget = localB()): boolean {
+  function evidenceSentenceHasCategoryCue(sentence: SentenceView, category: string, b: StepBudget = localB()): boolean {
     b = localB(b);
-    return sentence.clauses.some((c) => { b.tick(); return b1ClauseHasCategoryCue(c, category, b); });
+    return sentence.clauses.some((c) => { b.tick(); return evidenceClauseHasCategoryCue(c, category, b); });
   }
-  function b1TokensHaveAnomalousCue(tokens: readonly LexiconToken[], b: StepBudget = localB()): boolean {
+  function evidenceTokensHaveAnomalousCue(tokens: readonly LexiconToken[], b: StepBudget = localB()): boolean {
     b = localB(b);
     let cursor = 0;
     while (cursor < tokens.length) {
       b.tick();
-      const match = tok.b1SpanFindClosedCue(tokens, cursor, tokens.length, undefined, b);
+      const match = tok.evidenceSpanFindClosedCue(tokens, cursor, tokens.length, undefined, b);
       if (!match) return false;
       if (match.anomalous) {
         let hasNonValue = false;
@@ -433,43 +433,43 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     }
     return false;
   }
-  function b1TextHasCategoryToken(text: string, category: string, b: StepBudget = localB()): boolean {
+  function evidenceTextHasCategoryToken(text: string, category: string, b: StepBudget = localB()): boolean {
     b = localB(b);
-    const { tokens } = tok.tokenizeB1Capped(text, b);
-    return b1TokensHaveCategoryCue(tokens, category, b);
+    const { tokens } = tok.tokenizeEvidenceCapped(text, b);
+    return evidenceTokensHaveCategoryCue(tokens, category, b);
   }
-  function b1ClausePlainTokens(clause: ClauseView, _b: StepBudget = localB()): LexiconToken[] {
+  function evidenceClausePlainTokens(clause: ClauseView, _b: StepBudget = localB()): LexiconToken[] {
     return clause.tokens.filter((t) => t.kind !== 'punct');
   }
-  function b1SentencePlainTokens(sentence: SentenceView, b: StepBudget = localB()): LexiconToken[] {
+  function evidenceSentencePlainTokens(sentence: SentenceView, b: StepBudget = localB()): LexiconToken[] {
     b = localB(b);
-    return sentence.clauses.flatMap((c) => b1ClausePlainTokens(c, b));
+    return sentence.clauses.flatMap((c) => evidenceClausePlainTokens(c, b));
   }
 
-  function b1SlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b: StepBudget = localB()): boolean {
+  function evidenceSlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b: StepBudget = localB()): boolean {
     b = localB(b);
-    const trimmedSlot = trimB1EdgePunctuation(slot, b);
+    const trimmedSlot = trimEvidenceEdgePunctuation(slot, b);
     if (!trimmedSlot) return false;
-    if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return !tok.b1ValueTextHasBlockedStructure(trimmedSlot, b);
-    if (tok.b1ValueTextHasBlockedStructure(assertedValue, b)) return false;
-    const slotCompact = compactB1Normalized(trimmedSlot, b);
+    if (typeof assertedValue !== 'string' || assertedValue.trim().length === 0) return !tok.evidenceValueTextHasBlockedStructure(trimmedSlot, b);
+    if (tok.evidenceValueTextHasBlockedStructure(assertedValue, b)) return false;
+    const slotCompact = compactEvidenceNormalized(trimmedSlot, b);
     if (!slotCompact) return false;
-    const valueCompact = compactB1Normalized(assertedValue, b);
+    const valueCompact = compactEvidenceNormalized(assertedValue, b);
     if (!valueCompact) return true;
-    if (slotCompact === valueCompact) return !tok.b1ValueTextHasBlockedStructure(trimmedSlot, b);
+    if (slotCompact === valueCompact) return !tok.evidenceValueTextHasBlockedStructure(trimmedSlot, b);
     if (allowSchemaSuffix) {
       const cats = C.cats('slotSchemaSuffixCategories');
       for (const cat of cats) {
         for (const head of C.listCat(cat)) {
           b.tick();
-          if (slotCompact === `${valueCompact}${compactB1Normalized(head, b)}`) return true;
+          if (slotCompact === `${valueCompact}${compactEvidenceNormalized(head, b)}`) return true;
         }
       }
     }
     return false;
   }
 
-  function b1ClauseHasAnaphor(clause: ClauseView, b: StepBudget = localB()): boolean {
+  function evidenceClauseHasAnaphor(clause: ClauseView, b: StepBudget = localB()): boolean {
     b = localB(b);
     const anaphorSet = C.listSet(C.setRefId('enAnaphorPronounSet'));
     const anaphorSetObj = new Set(anaphorSet);
@@ -478,17 +478,17 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
       if (token.kind !== 'word') continue;
       if (anaphorSetObj.has(token.norm)) return true;
     }
-    return tok.b1SpanHasClosedCue(clause.tokens, 0, clause.tokens.length, C.cat('anaphorZhCategory'), b);
+    return tok.evidenceSpanHasClosedCue(clause.tokens, 0, clause.tokens.length, C.cat('anaphorZhCategory'), b);
   }
-  function b1SentenceHasAnaphor(sentence: SentenceView, b: StepBudget = localB()): boolean {
+  function evidenceSentenceHasAnaphor(sentence: SentenceView, b: StepBudget = localB()): boolean {
     b = localB(b);
-    return sentence.clauses.some((c) => { b.tick(); return b1ClauseHasAnaphor(c, b); });
+    return sentence.clauses.some((c) => { b.tick(); return evidenceClauseHasAnaphor(c, b); });
   }
 
-  function b1DirectiveBareValueValid(slot: string, b: StepBudget = localB()): boolean {
+  function evidenceDirectiveBareValueValid(slot: string, b: StepBudget = localB()): boolean {
     b = localB(b);
     if (!slot || anySpaceOrPunct(slot, b)) return false;
-    const { tokens } = tok.tokenizeB1Capped(slot, b);
+    const { tokens } = tok.tokenizeEvidenceCapped(slot, b);
     const plain = tokens.filter((t) => t.kind !== 'punct');
     if (plain.length !== 1) return false;
     const t = plain[0]!;
@@ -507,7 +507,7 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
   // Parameterized Chinese directive slot helper (takes config via pack setEntryRefs/charClassRefs/categoryLists)
   function chineseDirectiveSlotFromTextWithConfig(rawText: string, cfg: ChineseDirectiveConfig, b: StepBudget = localB()): string | null {
     b = localB(b);
-    const text = trimB1EdgePunctuation(rawText, b);
+    const text = trimEvidenceEdgePunctuation(rawText, b);
     const rem = C.listSet(cfg.rememberSetId), aft = C.listSet(cfg.afterSetId), dou = C.listSet(cfg.douSetId), use = C.listSet(cfg.useSetId), ed = C.listSet(cfg.editSetId);
     const startsWithAny = (s: string, arr: readonly string[]): string | null => arr.find((x) => s.startsWith(x)) || null;
     const r1 = startsWithAny(text, rem);
@@ -529,7 +529,7 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     const forbidCats = C.cats(cfg.forbiddenCatListKey);
     for (const cat of forbidCats) {
       b.tick();
-      if (b1TextHasCategoryToken(slot, cat, b)) return null;
+      if (evidenceTextHasCategoryToken(slot, cat, b)) return null;
     }
     return slot;
   }
@@ -547,42 +547,42 @@ export function createStructureCore(C: LexiconView, tok: TokenizerCore, deps: St
     };
   }
 
-  function b1ChineseDirectiveSlotFromText(rawText: string, b: StepBudget = localB()): string | null {
+  function evidenceChineseDirectiveSlotFromText(rawText: string, b: StepBudget = localB()): string | null {
     return chineseDirectiveSlotFromTextWithConfig(rawText, zhDirectiveConfig(), b);
   }
-  function b1ChineseDirectiveSlotText(sentence: SentenceView, b: StepBudget = localB()): string | null {
-    return b1ChineseDirectiveSlotFromText(sentence.text, b);
+  function evidenceChineseDirectiveSlotText(sentence: SentenceView, b: StepBudget = localB()): string | null {
+    return evidenceChineseDirectiveSlotFromText(sentence.text, b);
   }
 
-  function b1EnglishDirectiveSlotText(sentence: SentenceView, b: StepBudget = localB()): string | null {
+  function evidenceEnglishDirectiveSlotText(sentence: SentenceView, b: StepBudget = localB()): string | null {
     b = localB(b);
     const clause = sentence.clauses[sentence.clauses.length - 1];
     if (!clause) return null;
     const dirCat = C.cat('englishDirectiveVerbCatKey');
-    const useToken = clause.tokens.find((t) => { b.tick(); return b1TokenInCategory(t, dirCat, b); });
+    const useToken = clause.tokens.find((t) => { b.tick(); return evidenceTokenInCategory(t, dirCat, b); });
     if (!useToken) return null;
-    const slot = trimB1EdgePunctuation(clause.text.slice(useToken.end), b);
+    const slot = trimEvidenceEdgePunctuation(clause.text.slice(useToken.end), b);
     if (!slot || anyPunctIn(slot, C.ccRefId('slotEndPunct'), b)) return null;
     const forbidCats = C.cats('englishDirectiveSlotForbiddenCategories');
-    for (const cat of forbidCats) if (b1TextHasCategoryToken(slot, cat, b)) return null;
+    for (const cat of forbidCats) if (evidenceTextHasCategoryToken(slot, cat, b)) return null;
     return slot;
   }
 
-  function b1DirectiveSlotText(sentence: SentenceView, b: StepBudget = localB()): string | null {
+  function evidenceDirectiveSlotText(sentence: SentenceView, b: StepBudget = localB()): string | null {
     b = localB(b);
-    return b1ChineseDirectiveSlotText(sentence, b) || b1EnglishDirectiveSlotText(sentence, b);
+    return evidenceChineseDirectiveSlotText(sentence, b) || evidenceEnglishDirectiveSlotText(sentence, b);
   }
 
   return {
-    B1_AUTH_CONTEXT_TRUNCATED_MARKER,
-    b1ScanLineFences, resolveQuoteContext, compactB1Normalized, clauseContainsB1Value,
-    splitB1SentenceSpans, splitB1ClauseSpans, pushB1Span, buildB1ClauseView, buildB1SentenceView,
-    b1SentenceSpansExceedCap, parseB1Structure, trimB1EdgePunctuation, b1ListedPhrase,
-    b1ContainsPhrase, b1TextHasClosedCue, b1TokensHaveCategoryCue, b1ClauseHasCategoryCue,
-    b1SentenceHasCategoryCue, b1TokensHaveAnomalousCue, b1TokenInCategory, b1TextHasCategoryToken,
-    b1ClausePlainTokens, b1SentencePlainTokens, b1SlotMatchesValue, b1ClauseHasAnaphor, b1SentenceHasAnaphor,
-    b1DirectiveBareValueValid, b1ChineseDirectiveSlotFromText, b1ChineseDirectiveSlotText,
-    b1EnglishDirectiveSlotText, b1DirectiveSlotText,
+    EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER,
+    evidenceScanLineFences, resolveQuoteContext, compactEvidenceNormalized, clauseContainsEvidenceValue,
+    splitEvidenceSentenceSpans, splitEvidenceClauseSpans, pushEvidenceSpan, buildEvidenceClauseView, buildEvidenceSentenceView,
+    evidenceSentenceSpansExceedCap, parseEvidenceStructure, trimEvidenceEdgePunctuation, evidenceListedPhrase,
+    evidenceContainsPhrase, evidenceTextHasClosedCue, evidenceTokensHaveCategoryCue, evidenceClauseHasCategoryCue,
+    evidenceSentenceHasCategoryCue, evidenceTokensHaveAnomalousCue, evidenceTokenInCategory, evidenceTextHasCategoryToken,
+    evidenceClausePlainTokens, evidenceSentencePlainTokens, evidenceSlotMatchesValue, evidenceClauseHasAnaphor, evidenceSentenceHasAnaphor,
+    evidenceDirectiveBareValueValid, evidenceChineseDirectiveSlotFromText, evidenceChineseDirectiveSlotText,
+    evidenceEnglishDirectiveSlotText, evidenceDirectiveSlotText,
     chineseDirectiveSlotFromTextWithConfig,
     isB1TrueSentenceBoundaryDot,
   };

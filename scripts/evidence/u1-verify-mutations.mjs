@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { ROOT, loadBaselineAll, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, baselineDecisionToN1Expected, loadBaselineAll, writeReport } from './u1-verify-lib.mjs';
 
 const base = loadBaselineAll();
 const rows = [
@@ -39,7 +39,7 @@ const rows = [
 ];
 const vectors = rows.map(([text, value, ctx]) => ({
   text, value, ctx,
-  decisionJson: JSON.stringify(base.ev.classifyB1Evidence(text, value, ctx)),
+  decisionJson: JSON.stringify(baselineDecisionToN1Expected(base.ev.classifyB1Evidence(text, value, ctx))),
   directJson: JSON.stringify(base.ev.classifyB1Directness(text, value)),
 }));
 const tokenVectors = ['iPhone', 'MySQL', 'TheCode', 'VStheCode', '山Zed', '云Kiro', '妈妈', '和平精英', 'zedTool', 'xJohn', 'Go2Land', 'By1', 'O\u02bcBrien', 'don\'t', 'VS Code', 'dark', 'a-b', 'a\u200bb']
@@ -68,10 +68,10 @@ const MUTANTS = [
   { id: 'MUT-01-disable-negation-schedule-site', file: `${PREFIX}/evidence/lexicon/lexicon-view.ts`, find: '  const surfaceSets = new Map<string, Set<string>>();', replace: "  mergedPolicy.schedules.blockerPhaseSentenceMain = (mergedPolicy.schedules.blockerPhaseSentenceMain || []).filter((x) => x !== 'blk.site.sent-negation');\n  const surfaceSets = new Map<string, Set<string>>();" },
   { id: 'MUT-02-reverse-blocker-priority', file: `${PREFIX}/evidence/lexicon/decision-core.ts`, find: '    for (const code of priorityList) {', replace: '    for (const code of [...priorityList].reverse()) {' },
   { id: 'MUT-03-skip-summary-only-injection', file: `${PREFIX}/evidence/lexicon/decision-core.ts`, find: '    if (summaryOnly) {\n      const injected', replace: '    if (false) {\n      const injected' },
-  { id: 'MUT-04-disable-value-overlay', file: `${PREFIX}/evidence/lexicon/tokenizer-core.ts`, find: '  function markB1ValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void {', replace: '  function markB1ValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void {\n    return;' },
+  { id: 'MUT-04-disable-value-overlay', file: `${PREFIX}/evidence/lexicon/tokenizer-core.ts`, find: '  function markEvidenceValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void {', replace: '  function markEvidenceValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void {\n    return;' },
   { id: 'MUT-05-soft-fallback-reason-swapped', file: `${PREFIX}/evidence/lexicon/decision-core.ts`, find: "    return 'UNRECOGNIZED_STRUCTURE';", replace: "    return 'NO_POSITIVE_SUPPORT';" },
-  { id: 'MUT-06-slot-matches-value-always-true', file: `${PREFIX}/evidence/lexicon/structure-core.ts`, find: '  function b1SlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b: StepBudget = localB()): boolean {', replace: '  function b1SlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b: StepBudget = localB()): boolean {\n    if (slot && slot.trim().length > 0) return true;' },
-  { id: 'MUT-07-opaque-predicate-always-true', file: `${PREFIX}/evidence/lexicon/tokenizer-core.ts`, find: '  function isB1P2DbOpaqueAtomV3(value: string, b?: StepBudget): boolean {', replace: '  function isB1P2DbOpaqueAtomV3(value: string, b?: StepBudget): boolean {\n    return true;' },
+  { id: 'MUT-06-slot-matches-value-always-true', file: `${PREFIX}/evidence/lexicon/structure-core.ts`, find: '  function evidenceSlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b: StepBudget = localB()): boolean {', replace: '  function evidenceSlotMatchesValue(slot: string, assertedValue: string | undefined, allowSchemaSuffix: boolean, b: StepBudget = localB()): boolean {\n    if (slot && slot.trim().length > 0) return true;' },
+  { id: 'MUT-07-opaque-predicate-always-true', file: `${PREFIX}/evidence/lexicon/tokenizer-core.ts`, find: '  function isEvidenceP2DbOpaqueAtomV3(value: string, b?: StepBudget): boolean {', replace: '  function isEvidenceP2DbOpaqueAtomV3(value: string, b?: StepBudget): boolean {\n    return true;' },
   { id: 'MUT-08-budget-tick-never-increments-used', file: `${PREFIX}/evidence/lexicon/step-budget.ts`, find: '      used += n;', replace: '      used += 0;' },
   { id: 'MUT-09-step-budget-accepts-undefined-limit', file: `${PREFIX}/evidence/lexicon/step-budget.ts`, find: "  if (!Number.isSafeInteger(maxSteps) || maxSteps <= 0) throw new Error('INVALID_STEP_BUDGET_LIMIT:' + String(maxSteps));", replace: '' },
   { id: 'MUT-10-policy-merge-overwrites-on-conflict', file: `${PREFIX}/evidence/lexicon/lexicon-view.ts`, find: '        throw new Error(`POLICY_KEY_CONFLICT:${domain}:${k}`);', replace: '        acc[k] = v; continue;' },

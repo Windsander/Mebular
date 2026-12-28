@@ -108,13 +108,13 @@ const report = {
   schemaVersion: 'u1-static-gate-nonweakening-report-v1',
   testFilePath: STATIC_TEST_REL,
   staticGateTestFileSha256: sha256File(path.join(ROOT, STATIC_TEST_REL)),
-  staticGateTestFileSha256MatchesG0H: sha256File(path.join(ROOT, STATIC_TEST_REL)) === '79b02f477941c6e3851599a20bed2ca076e33b192d6e9ed59497c226ccb6f3ef',
-  lintFixNote: 'U1 lint-fix removed unused existsSync import and Windows fix changed node:path default import to { posix as pathPosix }; G0-H A/B scenarios re-run against current test file.',
+  staticGateTestFileSha256MatchesN1: sha256File(path.join(ROOT, STATIC_TEST_REL)) === 'be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809',
+  lintFixNote: 'N1 naming refresh updated identifiers/pins in the migrated static gate; A/B scenarios re-run against baseline and N1 test files.',
   scenarios,
   summary: expected,
   pass: Object.values(expected).every(Boolean),
 };
 const out = writeReport('docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json', report);
-console.log(JSON.stringify({ pass: report.pass, summary: expected, staticGateTestFileSha256MatchesG0H: report.staticGateTestFileSha256MatchesG0H, report: path.relative(ROOT, out) }, null, 2));
+console.log(JSON.stringify({ pass: report.pass, summary: expected, staticGateTestFileSha256MatchesN1: report.staticGateTestFileSha256MatchesN1, report: path.relative(ROOT, out) }, null, 2));
 try { fs.rmSync(work, { recursive: true, force: true }); } catch {}
 process.exit(report.pass ? 0 : 1);

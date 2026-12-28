@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "n1-track-b-p1-1-attack-reproduction-v1",
+  "baseCommit": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
+  "attack": "Delete role-policy.ts entry from scripts/evidence/zero-change-protected-files.json (10->9), append benign comment to role-policy.ts, build, then run verify runner / layout / gn1",
+  "negativeCases": [
+    {
+      "id": "repo-with-history-track-b-original-attack",
+      "buildExitCode": 0,
+      "runnerExitCode": 1,
+      "manifestWritten": false,
+      "runnerStderr": "verify-memory-extraction-b1: assertion failed: protected ledger integrity pin failed (sha=b6124e1aa517b7144906eadb597453cee97d1c97e7e202583582d4ff1f08350f expected=82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea): ledger sha256 mismatch: expected 82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea got b6124e1aa517b7144906eadb597453cee97d1c97e7e202583582d4ff1f08350f; ledger files length 9 !== 10; ledger missing path: packages/memory-runtime/src/sidecar/role-policy.ts\n",
+      "expectedErrorPresent": true,
+      "layoutExitCode": 1,
+      "layoutPass": false,
+      "layoutStderr": "",
+      "gn1ExitCode": 1,
+      "gn1Pass": false,
+      "gn1Stderr": ""
+    },
+    {
+      "id": "clean-archive-track-b-original-attack",
+      "runnerExitCode": 1,
+      "manifestWritten": false,
+      "runnerStderr": "verify-memory-extraction-b1: assertion failed: protected ledger integrity pin failed (sha=b6124e1aa517b7144906eadb597453cee97d1c97e7e202583582d4ff1f08350f expected=82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea): ledger sha256 mismatch: expected 82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea got b6124e1aa517b7144906eadb597453cee97d1c97e7e202583582d4ff1f08350f; ledger files length 9 !== 10; ledger missing path: packages/memory-runtime/src/sidecar/role-policy.ts\n",
+      "expectedErrorPresent": true
+    }
+  ],
+  "pass": true
+}

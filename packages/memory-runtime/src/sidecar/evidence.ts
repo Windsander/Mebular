@@ -28,83 +28,83 @@ import {
   verifyQuoteSpan,
 } from './normalization.js';
 import {
-  B1_MAX_EVIDENCE_JSON_BYTES,
-  B1_MAX_EVIDENCE_PER_CANDIDATE,
-  B1_MAX_QUOTE_CODE_POINTS,
-  B1_MAX_QUOTE_UTF8_BYTES,
-  B1_ROLES,
-  B1_SHA256_HEX_RE,
-  B1_SOURCE_CHUNK_ID_RE,
-  type B1DetailRef,
-  type B1EvidenceChunk,
-  type B1EvidenceMeta,
-  type B1EvidenceResolveOptions,
-  type B1EvidenceResolveReason,
-  type B1EvidenceResolution,
-  type B1EvidenceRole,
-  type B1ResolvedEvidence,
-  type B1SourceChunkInput,
+  MAX_EVIDENCE_JSON_BYTES,
+  MAX_EVIDENCE_PER_CANDIDATE,
+  MAX_EVIDENCE_QUOTE_CODE_POINTS,
+  MAX_EVIDENCE_QUOTE_UTF8_BYTES,
+  EVIDENCE_ROLES,
+  EVIDENCE_SHA256_HEX_RE,
+  EVIDENCE_SOURCE_CHUNK_ID_RE,
+  type DetailRef,
+  type EvidenceChunk,
+  type EvidenceMeta,
+  type EvidenceResolveOptions,
+  type EvidenceResolveReason,
+  type EvidenceResolution,
+  type EvidenceRole,
+  type ResolvedEvidence,
+  type SourceChunkInput,
 } from './evidence/types.js';
 import { resolveQuoteContext } from './evidence/structure.js';
-import { b1ValueTextHasBlockedStructure, markB1ValueOverlay, tokenizeB1Capped } from './evidence/tokenizer.js';
-import { isB1DirectSkillContext } from './evidence/decision.js';
+import { evidenceValueTextHasBlockedStructure, markEvidenceValueOverlay, tokenizeEvidenceCapped } from './evidence/tokenizer.js';
+import { isDirectSkillEvidenceContext } from './evidence/decision.js';
 
 export {
-  B1_EVIDENCE_VERSION,
-  B1_MAX_EVIDENCE_PER_CANDIDATE,
-  B1_MAX_QUOTE_CODE_POINTS,
-  B1_MAX_QUOTE_UTF8_BYTES,
-  B1_MAX_EVIDENCE_JSON_BYTES,
-  B1_MAX_CANDIDATES_PER_BATCH,
-  B1_OPEN_VALID_TO,
-  B1_SOURCE_CHUNK_ID_RE,
-  B1_SHA256_HEX_RE,
-  B1_ROLES,
-  B1_EVIDENCE_QUOTE_KINDS,
+  EVIDENCE_VERSION,
+  MAX_EVIDENCE_PER_CANDIDATE,
+  MAX_EVIDENCE_QUOTE_CODE_POINTS,
+  MAX_EVIDENCE_QUOTE_UTF8_BYTES,
+  MAX_EVIDENCE_JSON_BYTES,
+  MAX_EVIDENCE_CANDIDATES_PER_BATCH,
+  EVIDENCE_OPEN_VALID_TO,
+  EVIDENCE_SOURCE_CHUNK_ID_RE,
+  EVIDENCE_SHA256_HEX_RE,
+  EVIDENCE_ROLES,
+  EVIDENCE_QUOTE_KINDS,
 } from './evidence/types.js';
 export type {
-  B1EvidenceRole,
-  B1QuoteKind,
-  B1SourceChunkInput,
-  B1EvidenceRef,
-  B1DetailRef,
-  B1EvidenceMeta,
-  B1EvidenceChunk,
-  B1EvidenceResolveReason,
-  B1ResolvedEvidence,
-  B1EvidenceResolution,
-  B1EvidenceResolveOptions,
-  B1DirectnessRuleId,
-  B1DirectnessClassification,
-  B1EvidenceOutcome,
-  B1EvidenceProfile,
-  B1EvidenceBlockerCode,
-  B1EvidenceSupportCode,
-  B1EvidenceReason,
-  B1EvidenceBlocker,
-  B1EvidenceSupport,
-  B1EvidenceScope,
-  B1EvidenceDecision,
-  B1ClassifyEvidenceOptions,
-  B1EvidenceContextInput,
-  B1Stage2Output,
-  B1Stage2Route,
+  EvidenceRole,
+  QuoteKind,
+  SourceChunkInput,
+  EvidenceRef,
+  DetailRef,
+  EvidenceMeta,
+  EvidenceChunk,
+  EvidenceResolveReason,
+  ResolvedEvidence,
+  EvidenceResolution,
+  EvidenceResolveOptions,
+  EvidenceDirectnessRuleId,
+  EvidenceDirectnessClassification,
+  EvidenceOutcome,
+  EvidenceProfile,
+  EvidenceBlockerCode,
+  EvidenceSupportCode,
+  EvidenceReason,
+  EvidenceBlocker,
+  EvidenceSupport,
+  EvidenceScope,
+  EvidenceDecision,
+  EvidenceClassifyOptions,
+  EvidenceContextInput,
+  EvidenceStage2Output,
+  EvidenceStage2Route,
 } from './evidence/types.js';
-export { B1_STAGE2_OUTPUTS, B1_STAGE2_ELIGIBLE_REASONS } from './evidence/types.js';
+export { EVIDENCE_STAGE2_OUTPUTS, EVIDENCE_STAGE2_ELIGIBLE_REASONS } from './evidence/types.js';
 export { resolveQuoteContext } from './evidence/structure.js';
 export {
-  classifyB1Directness,
+  classifyEvidenceDirectness,
   hasPastedExternalContent,
   isDirectUserStatementContext,
-  classifyB1Evidence,
+  classifyEvidence,
   routeUndecided,
-  parseB1Stage2Output,
+  parseEvidenceStage2Output,
   stage2OutputCanGrantExplicit,
-  isB1Stage2Output,
+  isEvidenceStage2Output,
 } from './evidence/decision.js';
 
 /** `sourceChunkId = "c_" + sha256(agentId\0threadId\0messageId\0role\0chunkIndex\0contentHash).slice(0,40)`. */
-export function computeB1SourceChunkId(input: B1SourceChunkInput): string {
+export function computeEvidenceSourceChunkId(input: SourceChunkInput): string {
   const material = [
     String(input.agentId ?? ''),
     String(input.threadId ?? ''),
@@ -117,7 +117,7 @@ export function computeB1SourceChunkId(input: B1SourceChunkInput): string {
 }
 
 /** Content hash used by sourceChunkId / detail/evidence metadata (raw sha256 hex). */
-export function b1ContentHashHex(text: string): string {
+export function evidenceContentHashHex(text: string): string {
   return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
 }
 
@@ -130,17 +130,17 @@ function unicodeSupported(override: boolean | undefined): boolean {
   return override === undefined ? normalizeB1RuntimeSupported() : override === true;
 }
 
-function roleOf(value: unknown): B1EvidenceRole | null {
-  return typeof value === 'string' && (B1_ROLES as readonly string[]).includes(value)
-    ? value as B1EvidenceRole
+function roleOf(value: unknown): EvidenceRole | null {
+  return typeof value === 'string' && (EVIDENCE_ROLES as readonly string[]).includes(value)
+    ? value as EvidenceRole
     : null;
 }
 
 /** Validate chunk metadata and enforce stable sourceChunkId / ambiguity rules. */
-export function validateB1ChunkForEvidence(
-  chunk: Partial<B1EvidenceChunk> & { text: string },
+export function validateEvidenceChunkForEvidence(
+  chunk: Partial<EvidenceChunk> & { text: string },
   context: { agentId: string; threadId: string },
-): { ok: true; chunk: B1EvidenceChunk } | { ok: false; reason: B1EvidenceResolveReason } {
+): { ok: true; chunk: EvidenceChunk } | { ok: false; reason: EvidenceResolveReason } {
   const role = roleOf(chunk.role);
   if (!role) return { ok: false, reason: 'evidence_metadata_invalid' };
   const messageId = chunk.messageId;
@@ -150,15 +150,15 @@ export function validateB1ChunkForEvidence(
   const chunkIndex = typeof chunk.chunkIndex === 'number' && Number.isInteger(chunk.chunkIndex) && chunk.chunkIndex >= 0
     ? chunk.chunkIndex
     : 0;
-  const contentHash = typeof chunk.contentHash === 'string' && B1_SHA256_HEX_RE.test(chunk.contentHash)
+  const contentHash = typeof chunk.contentHash === 'string' && EVIDENCE_SHA256_HEX_RE.test(chunk.contentHash)
     ? chunk.contentHash
-    : b1ContentHashHex(chunk.text);
-  const actualHash = b1ContentHashHex(chunk.text);
+    : evidenceContentHashHex(chunk.text);
+  const actualHash = evidenceContentHashHex(chunk.text);
   if (contentHash !== actualHash) return { ok: false, reason: 'evidence_metadata_invalid' };
-  if (typeof chunk.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(chunk.sourceChunkId)) {
+  if (typeof chunk.sourceChunkId !== 'string' || !EVIDENCE_SOURCE_CHUNK_ID_RE.test(chunk.sourceChunkId)) {
     return { ok: false, reason: 'evidence_chunk_ambiguous' };
   }
-  const expected = computeB1SourceChunkId({
+  const expected = computeEvidenceSourceChunkId({
     agentId: context.agentId,
     threadId: context.threadId,
     messageId,
@@ -193,15 +193,15 @@ export function validateB1ChunkForEvidence(
 }
 
 /** Build and validate the batch B1 chunk index; duplicate/ambiguous ids fail closed. */
-export function buildB1ChunkIndex(
-  chunks: ReadonlyArray<Partial<B1EvidenceChunk> & { text: string }>,
+export function buildEvidenceChunkIndex(
+  chunks: ReadonlyArray<Partial<EvidenceChunk> & { text: string }>,
   context: { agentId: string; threadId: string },
-): { ok: true; chunks: Map<string, B1EvidenceChunk>; chunkList: B1EvidenceChunk[] }
-  | { ok: false; reason: B1EvidenceResolveReason } {
-  const map = new Map<string, B1EvidenceChunk>();
-  const list: B1EvidenceChunk[] = [];
+): { ok: true; chunks: Map<string, EvidenceChunk>; chunkList: EvidenceChunk[] }
+  | { ok: false; reason: EvidenceResolveReason } {
+  const map = new Map<string, EvidenceChunk>();
+  const list: EvidenceChunk[] = [];
   for (const raw of chunks) {
-    const validated = validateB1ChunkForEvidence(raw, context);
+    const validated = validateEvidenceChunkForEvidence(raw, context);
     if (!validated.ok) return validated;
     if (map.has(validated.chunk.sourceChunkId)) {
       return { ok: false, reason: 'evidence_chunk_ambiguous' };
@@ -216,7 +216,7 @@ export function buildB1ChunkIndex(
 export function isMessageIdAmbiguous(
   messageId: unknown,
   role: unknown,
-  chunks: readonly B1EvidenceChunk[],
+  chunks: readonly EvidenceChunk[],
 ): boolean {
   if (typeof messageId !== 'string' || messageId.length === 0) return false;
   const matches = chunks.filter((chunk) => chunk.messageId === messageId
@@ -227,8 +227,8 @@ export function isMessageIdAmbiguous(
 export function quoteLimitsOk(quote: string): boolean {
   if (typeof quote !== 'string' || quote.length === 0) return false;
   const codePoints = Array.from(quote).length;
-  if (codePoints > B1_MAX_QUOTE_CODE_POINTS) return false;
-  return Buffer.byteLength(quote, 'utf8') <= B1_MAX_QUOTE_UTF8_BYTES;
+  if (codePoints > MAX_EVIDENCE_QUOTE_CODE_POINTS) return false;
+  return Buffer.byteLength(quote, 'utf8') <= MAX_EVIDENCE_QUOTE_UTF8_BYTES;
 }
 
 function codePointCount(value: string): number {
@@ -236,7 +236,7 @@ function codePointCount(value: string): number {
 }
 
 /** Strip untrusted model-supplied evidence fields (never trust offsets/role/at/hash). */
-export function sanitizeB1EvidenceInput(raw: unknown): {
+export function sanitizeEvidenceInput(raw: unknown): {
   evidence: Array<Record<string, unknown>>;
   warnings: string[];
 } {
@@ -260,7 +260,7 @@ export function sanitizeB1EvidenceInput(raw: unknown): {
   return { evidence, warnings: [...new Set(warnings)] };
 }
 
-function visibleLimit(chunk: B1EvidenceChunk): number {
+function visibleLimit(chunk: EvidenceChunk): number {
   if (typeof chunk.transcriptVisibleChars === 'number' && Number.isFinite(chunk.transcriptVisibleChars)) {
     return Math.min(Math.max(0, Math.floor(chunk.transcriptVisibleChars)), chunk.text.length);
   }
@@ -273,9 +273,9 @@ function visibleLimit(chunk: B1EvidenceChunk): number {
  */
 export function resolveCandidateEvidence(
   rawEvidence: unknown,
-  chunks: readonly B1EvidenceChunk[],
-  options: B1EvidenceResolveOptions,
-): B1EvidenceResolution {
+  chunks: readonly EvidenceChunk[],
+  options: EvidenceResolveOptions,
+): EvidenceResolution {
   if (!unicodeSupported(options.runtimeUnicodeSupported)) {
     return { ok: false, reason: 'evidence_unicode_unsupported' };
   }
@@ -284,20 +284,20 @@ export function resolveCandidateEvidence(
   if (rawList.length === 0) {
     return requireEvidence ? { ok: false, reason: 'evidence_missing' } : { ok: true, evidence: [] };
   }
-  if (rawList.length > B1_MAX_EVIDENCE_PER_CANDIDATE) {
+  if (rawList.length > MAX_EVIDENCE_PER_CANDIDATE) {
     return { ok: false, reason: 'evidence_too_many' };
   }
-  if (Buffer.byteLength(JSON.stringify(rawEvidence), 'utf8') > B1_MAX_EVIDENCE_JSON_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(rawEvidence), 'utf8') > MAX_EVIDENCE_JSON_BYTES) {
     return { ok: false, reason: 'evidence_payload_too_large' };
   }
-  const bySource = new Map<string, B1EvidenceChunk>();
+  const bySource = new Map<string, EvidenceChunk>();
   for (const chunk of chunks) {
     if (bySource.has(chunk.sourceChunkId)) {
       return { ok: false, reason: 'evidence_chunk_ambiguous' };
     }
     bySource.set(chunk.sourceChunkId, chunk);
   }
-  const resolved: B1ResolvedEvidence[] = [];
+  const resolved: ResolvedEvidence[] = [];
   const seenEvidenceKeys = new Set<string>();
   for (let index = 0; index < rawList.length; index += 1) {
     const raw = rawList[index];
@@ -310,7 +310,7 @@ export function resolveCandidateEvidence(
       }
       return { ok: false, reason: 'evidence_missing', evidenceIndex: index };
     }
-    if (!B1_SOURCE_CHUNK_ID_RE.test(sourceChunkId)) {
+    if (!EVIDENCE_SOURCE_CHUNK_ID_RE.test(sourceChunkId)) {
       return { ok: false, reason: 'evidence_chunk_ambiguous', evidenceIndex: index };
     }
     const chunk = bySource.get(sourceChunkId);
@@ -356,7 +356,7 @@ export function resolveCandidateEvidence(
       return { ok: false, reason: 'evidence_quote_ambiguous', evidenceIndex: index };
     }
     seenEvidenceKeys.add(duplicateKey);
-    const detailRef: B1DetailRef = {
+    const detailRef: DetailRef = {
       detailDomain: options.detailDomain,
       detailKind: chunk.detailKind ?? (chunk.role === 'tool' ? 'tool_output' : 'raw_chunk'),
       threadId: options.threadId,
@@ -455,24 +455,24 @@ export function candidateValueMatchesQuote(
 ): boolean {
   const value = kind === 'fact' ? content.object : kind === 'preference' ? content.value : null;
   if (typeof value !== 'string' || value.length === 0) return false;
-  if (b1ValueTextHasBlockedStructure(value)) return false;
+  if (evidenceValueTextHasBlockedStructure(value)) return false;
   const normalizedValue = normalizeB1(value);
   if (normalizedValue.length === 0 || quote.length > 8192) return false;
   if (!normalizeB1(quote).includes(normalizedValue)) return false;
-  const { tokens, capped } = tokenizeB1Capped(quote);
+  const { tokens, capped } = tokenizeEvidenceCapped(quote);
   if (capped || tokens.length === 0) return false;
-  markB1ValueOverlay(tokens, value);
+  markEvidenceValueOverlay(tokens, value);
   return tokens.some((token) => token.isValue);
 }
 
 export function validateSkillEvidence(
-  evidence: readonly B1ResolvedEvidence[],
+  evidence: readonly ResolvedEvidence[],
   candidateName: string | undefined = undefined,
-): { ok: true } | { ok: false; reason: B1EvidenceResolveReason } {
+): { ok: true } | { ok: false; reason: EvidenceResolveReason } {
   if (evidence.some((entry) => entry.quotedRole !== 'user')) {
     return { ok: false, reason: 'evidence_role_not_allowed' };
   }
-  const hasPasted = evidence.some((entry) => !isB1DirectSkillContext(resolveQuoteContext({
+  const hasPasted = evidence.some((entry) => !isDirectSkillEvidenceContext(resolveQuoteContext({
     quote: entry.quote,
     quoteKind: entry.quoteKind,
     chunk: entry.chunk,
@@ -481,7 +481,7 @@ export function validateSkillEvidence(
   if (hasPasted) return { ok: false, reason: 'pasted_external_content_untrusted' };
   const directives = evidence.filter((entry) => entry.quotedRole === 'user'
     && entry.verification === 'verified'
-    && isB1DirectSkillContext(entry.quote, candidateName));
+    && isDirectSkillEvidenceContext(entry.quote, candidateName));
   if (directives.length === 0) {
     return { ok: false, reason: 'skill_requires_user_directive' };
   }
@@ -492,7 +492,7 @@ export function isUserDirectiveQuote(
   quote: string,
   candidateName: string | undefined = undefined,
 ): boolean {
-  return isB1DirectSkillContext(quote, candidateName);
+  return isDirectSkillEvidenceContext(quote, candidateName);
 }
 
 export function ensureEvidenceMetaNoQuote(meta: Record<string, unknown>): boolean {
@@ -503,14 +503,14 @@ export function ensureEvidenceMetaNoQuote(meta: Record<string, unknown>): boolea
   return true;
 }
 
-export function validateEvidenceMetaShape(value: unknown): value is B1EvidenceMeta {
+export function validateEvidenceMetaShape(value: unknown): value is EvidenceMeta {
   if (!isObject(value)) return false;
   if (!ensureEvidenceMetaNoQuote(value)) return false;
-  if (typeof value.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(value.sourceChunkId)) return false;
+  if (typeof value.sourceChunkId !== 'string' || !EVIDENCE_SOURCE_CHUNK_ID_RE.test(value.sourceChunkId)) return false;
   if (typeof value.messageId !== 'string' || value.messageId.length === 0) return false;
   if (!roleOf(value.role)) return false;
   if (!Number.isSafeInteger(value.chunkIndex) || (value.chunkIndex as number) < 0) return false;
-  if (typeof value.contentHash !== 'string' || !B1_SHA256_HEX_RE.test(value.contentHash)) return false;
+  if (typeof value.contentHash !== 'string' || !EVIDENCE_SHA256_HEX_RE.test(value.contentHash)) return false;
   if (value.normalizationVersion !== B1_NORMALIZATION_VERSION) return false;
   if (value.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) return false;
   if (value.quoteKind !== 'quote' && value.quoteKind !== 'summary') return false;
@@ -522,7 +522,7 @@ export function validateEvidenceMetaShape(value: unknown): value is B1EvidenceMe
   if ((value.spanEnd as number) - (value.spanStart as number) !== (value.quoteLength as number)) return false;
   if (value.quoteKind === 'quote' && value.verification === 'verified') {
     if ((value.quoteLength as number) <= 0) return false;
-    if (typeof value.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(value.quoteHash)) return false;
+    if (typeof value.quoteHash !== 'string' || !EVIDENCE_SHA256_HEX_RE.test(value.quoteHash)) return false;
   } else if (value.quoteHash !== null && typeof value.quoteHash !== 'string') {
     return false;
   }

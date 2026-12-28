@@ -64,16 +64,16 @@ export interface DecisionDeps {
   readonly onBudgetCreated?: (b: StepBudget) => void;
 }
 export interface DecisionCore {
-  classifyB1Evidence(text: unknown, assertedValue?: unknown, optionsOrContext?: unknown, maybeOptions?: unknown, b?: StepBudget): Decision;
-  classifyB1Directness(text: unknown, assertedValue?: unknown, _options?: unknown, b?: StepBudget): { trusted: boolean; ruleId: string };
+  classifyEvidence(text: unknown, assertedValue?: unknown, optionsOrContext?: unknown, maybeOptions?: unknown, b?: StepBudget): Decision;
+  classifyEvidenceDirectness(text: unknown, assertedValue?: unknown, _options?: unknown, b?: StepBudget): { trusted: boolean; ruleId: string };
   hasPastedExternalContent(text: unknown, assertedValue?: unknown, options?: unknown, b?: StepBudget): boolean;
   isDirectUserStatementContext(context: unknown, assertedValue?: unknown, options?: unknown, b?: StepBudget): boolean;
-  b1DirectiveSlotMatchesSkillCandidate(slot: string, candidateName: string | undefined, b?: StepBudget): boolean;
-  isB1DirectSkillContext(context: string, candidateName?: string, b?: StepBudget): boolean;
+  evidenceDirectiveSlotMatchesSkillCandidate(slot: string, candidateName: string | undefined, b?: StepBudget): boolean;
+  isDirectSkillEvidenceContext(context: string, candidateName?: string, b?: StepBudget): boolean;
   routeUndecided(decision: Decision): Stage2Route;
-  parseB1Stage2Output(raw: unknown): Stage2Output;
+  parseEvidenceStage2Output(raw: unknown): Stage2Output;
   stage2OutputCanGrantExplicit(_output?: unknown): false;
-  isB1Stage2Output(value: unknown): value is Stage2Output;
+  isEvidenceStage2Output(value: unknown): value is Stage2Output;
   detectB1SoftReason(text: string, assertedValue: string | undefined, b?: StepBudget): string;
   runSoftBuiltin(builtinId: string, a: readonly SoftBuiltinArg[], ints: readonly number[], sentence: SentenceView, b?: StepBudget): boolean;
 }
@@ -84,7 +84,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
   const summaryKind = deps.summaryQuoteKind || 'summary';
   const skillProfile = deps.skillProfile || 'skill';
   const assertionProfile = deps.assertionProfile || 'assertion';
-  const rulePrefix = C.compatibility.rulePrefix || 'b1-auth-v1:';
+  const rulePrefix = C.compatibility.rulePrefix || 'evidence-auth-v1:';
   const priorityList = C.policy.blockerPriority;
   const legacyMap = C.policy.legacyRuleByBlocker;
 
@@ -99,17 +99,17 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
   }
 
   function computeB1Scope(text: string, value: string | undefined, list: readonly DecisionBlocker[], collectionCapped: boolean, b: StepBudget): DecisionScope {
-    const scan = tok.scanB1Delimiters(text, b);
-    const sentences = st.parseB1Structure(text, value, b);
+    const scan = tok.scanEvidenceDelimiters(text, b);
+    const sentences = st.parseEvidenceStructure(text, value, b);
     let tokenCount = 0, clauseCount = 0;
     for (const s of sentences) {
       b.tick();
       clauseCount += s.clauses.length;
       for (const cl of s.clauses) { b.tick(); tokenCount += cl.tokens.length; }
     }
-    const capped = collectionCapped || st.b1SentenceSpansExceedCap(text, b) || scan.overflow
+    const capped = collectionCapped || st.evidenceSentenceSpansExceedCap(text, b) || scan.overflow
       || tokenCount > HARD_LIMITS.maxTokens || clauseCount > HARD_LIMITS.maxClauses || sentences.some((s) => s.capped);
-    const truncated = capped || scan.unclosed || text.includes(st.B1_AUTH_CONTEXT_TRUNCATED_MARKER);
+    const truncated = capped || scan.unclosed || text.includes(st.EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER);
     return Object.freeze({
       start: 0, end: text.length, truncated, capped, windowCodeUnits: HARD_LIMITS.windowCodeUnits,
       tokenCount, clauseCount, sentenceCount: sentences.length, maxNesting: scan.maxNesting, blockerCount: list.length,
@@ -157,7 +157,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
     switch (builtinId) {
       case 'evidence.soft.ambiguous-coord': {
         if (!sentence.valuePresent) return false;
-        const tokens = st.b1SentencePlainTokens(sentence, b);
+        const tokens = st.evidenceSentencePlainTokens(sentence, b);
         if (tokens.length < ints[0]!) return false;
         const first = tokens[0]!, second = tokens[1]!;
         if (!(first.kind === 'word' && C.setForArg(a[0]!.id).has(first.norm))) return false;
@@ -168,7 +168,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
       }
       case 'evidence.soft.loose-possessive': {
         if (!sentence.valuePresent) return false;
-        const tokens = st.b1SentencePlainTokens(sentence, b);
+        const tokens = st.evidenceSentencePlainTokens(sentence, b);
         if (tokens.length === 0) return false;
         const first = tokens[0]!;
         if (first.kind === 'word' && C.setForArg(a[0]!.id).has(first.norm)) {
@@ -176,8 +176,8 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
           let si = -1, ci = -1;
           for (let i = 1; i < tokens.length; i++) {
             b.tick();
-            if (si < 0 && tokens[i]!.kind === 'word' && st.b1TokenInCategory(tokens[i]!, a[1]!.id, b)) si = i;
-            if (ci < 0 && tokens[i]!.kind === 'word' && st.b1TokenInCategory(tokens[i]!, a[2]!.id, b)) ci = i;
+            if (si < 0 && tokens[i]!.kind === 'word' && st.evidenceTokenInCategory(tokens[i]!, a[1]!.id, b)) si = i;
+            if (ci < 0 && tokens[i]!.kind === 'word' && st.evidenceTokenInCategory(tokens[i]!, a[2]!.id, b)) ci = i;
           }
           if (si > 1 && ci > si && vi > ci) return true;
         }
@@ -198,9 +198,9 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
       }
       case 'evidence.soft.bare-evaluation': {
         if (!sentence.valuePresent) return false;
-        const tokens = st.b1SentencePlainTokens(sentence, b);
+        const tokens = st.evidenceSentencePlainTokens(sentence, b);
         if (tokens.length === 0 || !tokens[0]!.isValue) return false;
-        return tokens.some((t) => { b.tick(); return t.kind === 'word' && st.b1TokenInCategory(t, a[0]!.id, b); });
+        return tokens.some((t) => { b.tick(); return t.kind === 'word' && st.evidenceTokenInCategory(t, a[0]!.id, b); });
       }
       default:
         throw new Error(`UNKNOWN_SOFT_BUILTIN:${builtinId}`);
@@ -209,7 +209,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
 
   function detectB1SoftReason(text: string, value: string | undefined, b: StepBudget = localB()): string {
     b = localB(b);
-    const sentences = st.parseB1Structure(text, value, b);
+    const sentences = st.parseEvidenceStructure(text, value, b);
     const specs = C.policy.softReasonSpecs || [];
     for (const spec of specs) {
       b.tick();
@@ -243,7 +243,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
       const scope = computeB1Scope(safeText, value, [], false, b);
       return governanceDecision('undecided', 'EMPTY', 'EMPTY', [], [], scope);
     }
-    const collected = blockers.collectB1Blockers(safeText, value, trimmed, profile, b);
+    const collected = blockers.collectEvidenceBlockers(safeText, value, trimmed, profile, b);
     let blockersList = collected.hits.map((hit) => { b.tick(); return Object.freeze({ code: hit.code, clauseId: hit.clauseId, offset: hit.offset }); });
     let collectionCapped = collected.capped;
     if (summaryOnly) {
@@ -257,13 +257,13 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
       return governanceDecision('not_direct', primary!.code, primary!.code, blockersList, [], scope);
     }
     if (scope.capped || scope.truncated) return governanceDecision('undecided', 'SCOPE_OR_TOKEN_CAP', 'SCOPE_OR_TOKEN_CAP', [], [], scope);
-    const positive = rules.matchB1PositiveRules(safeText, value, profile, b);
+    const positive = rules.matchEvidencePositiveRules(safeText, value, profile, b);
     if (positive) return governanceDecision('direct', positive.ruleId, 'DIRECT', [], [Object.freeze({ code: positive.supports, clauseId: positive.clauseId })], scope);
     const reason = detectB1SoftReason(safeText, value, b);
     return governanceDecision('undecided', reason, reason, [], [], scope);
   }
 
-  function classifyB1Evidence(text: unknown, assertedValue?: unknown, optionsOrContext?: unknown, maybeOptions?: unknown, b?: StepBudget): Decision {
+  function classifyEvidence(text: unknown, assertedValue?: unknown, optionsOrContext?: unknown, maybeOptions?: unknown, b?: StepBudget): Decision {
     b = b || (currentStepBudget() || createStepBudget(C.maxDecisionSharedSteps || HARD_LIMITS.maxDecisionSharedSteps));
     if (deps.onBudgetCreated) deps.onBudgetCreated(b);
     try {
@@ -287,45 +287,45 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
     return 'missing_direct_support';
   }
 
-  function classifyB1Directness(text: unknown, assertedValue?: unknown, _options?: unknown, b?: StepBudget): { trusted: boolean; ruleId: string } {
+  function classifyEvidenceDirectness(text: unknown, assertedValue?: unknown, _options?: unknown, b?: StepBudget): { trusted: boolean; ruleId: string } {
     b = localB(b);
     const safeText = typeof text === 'string' ? text : '';
     const decision = safeText.length > HARD_LIMITS.maxInputCodeUnits
-      ? classifyB1Evidence(safeText, assertedValue, { profile: assertionProfile }, undefined, b)
-      : classifyB1Evidence(tok.normalizeB1PossessiveSpacing(safeText, b), assertedValue, { profile: assertionProfile }, undefined, b);
+      ? classifyEvidence(safeText, assertedValue, { profile: assertionProfile }, undefined, b)
+      : classifyEvidence(tok.normalizeEvidencePossessiveSpacing(safeText, b), assertedValue, { profile: assertionProfile }, undefined, b);
     return { trusted: decision.outcome === 'direct', ruleId: directnessRuleIdFor(decision, b) };
   }
 
   function hasPastedExternalContent(text: unknown, assertedValue?: unknown, options?: unknown, b?: StepBudget): boolean {
-    return !classifyB1Directness(text, assertedValue, options, b).trusted;
+    return !classifyEvidenceDirectness(text, assertedValue, options, b).trusted;
   }
   function isDirectUserStatementContext(context: unknown, assertedValue?: unknown, options?: unknown, b?: StepBudget): boolean {
     return !hasPastedExternalContent(context, assertedValue, options, b);
   }
 
-  function b1DirectiveSlotMatchesSkillCandidate(slot: string, candidateName: string | undefined, b?: StepBudget): boolean {
+  function evidenceDirectiveSlotMatchesSkillCandidate(slot: string, candidateName: string | undefined, b?: StepBudget): boolean {
     b = localB(b);
-    if (!st.b1DirectiveBareValueValid(slot, b)) return false;
+    if (!st.evidenceDirectiveBareValueValid(slot, b)) return false;
     if (candidateName === undefined) return true;
     if (typeof candidateName !== 'string') return false;
     const nc = normalizeB1(candidateName).toLowerCase();
     return nc.length > 0 && normalizeB1(slot).toLowerCase() === nc;
   }
 
-  function isB1DirectSkillContext(context: string, candidateName?: string, b?: StepBudget): boolean {
+  function isDirectSkillEvidenceContext(context: string, candidateName?: string, b?: StepBudget): boolean {
     b = localB(b);
     const trimmed = context.trim();
     if (!trimmed) return false;
-    const normalized = tok.normalizeB1PossessiveSpacing(trimmed, b);
+    const normalized = tok.normalizeEvidencePossessiveSpacing(trimmed, b);
     let slot = null;
-    for (const sentence of st.parseB1Structure(normalized, undefined, b)) {
+    for (const sentence of st.parseEvidenceStructure(normalized, undefined, b)) {
       b.tick();
-      if (!rules.matchB1S4Directive(sentence, undefined, b)) continue;
-      slot = st.b1DirectiveSlotText(sentence, b);
+      if (!rules.matchEvidenceS4Directive(sentence, undefined, b)) continue;
+      slot = st.evidenceDirectiveSlotText(sentence, b);
       if (slot) break;
     }
-    if (!slot || !b1DirectiveSlotMatchesSkillCandidate(slot, candidateName, b)) return false;
-    return classifyB1Evidence(normalized, slot, { profile: skillProfile }, undefined, b).outcome === 'direct';
+    if (!slot || !evidenceDirectiveSlotMatchesSkillCandidate(slot, candidateName, b)) return false;
+    return classifyEvidence(normalized, slot, { profile: skillProfile }, undefined, b).outcome === 'direct';
   }
 
   function routeUndecided(decision: Decision): Stage2Route {
@@ -333,7 +333,7 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
     if (!STAGE2_ELIGIBLE_REASONS.includes(decision.reason)) return 'none';
     return 'stage2_eligible';
   }
-  function parseB1Stage2Output(raw: unknown): Stage2Output {
+  function parseEvidenceStage2Output(raw: unknown): Stage2Output {
     if (typeof raw === 'string') return (STAGE2_OUTPUTS as readonly string[]).includes(raw) ? raw as Stage2Output : 'abstain';
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'abstain';
     const keys = Reflect.ownKeys(raw);
@@ -342,12 +342,12 @@ export function createDecisionCore(C: LexiconView, tok: TokenizerCore, st: Struc
     return typeof value === 'string' && (STAGE2_OUTPUTS as readonly string[]).includes(value) ? value as Stage2Output : 'abstain';
   }
   function stage2OutputCanGrantExplicit(): false { return false; }
-  function isB1Stage2Output(value: unknown): value is Stage2Output { return typeof value === 'string' && (STAGE2_OUTPUTS as readonly string[]).includes(value); }
+  function isEvidenceStage2Output(value: unknown): value is Stage2Output { return typeof value === 'string' && (STAGE2_OUTPUTS as readonly string[]).includes(value); }
 
   return {
-    classifyB1Evidence, classifyB1Directness, hasPastedExternalContent, isDirectUserStatementContext,
-    b1DirectiveSlotMatchesSkillCandidate, isB1DirectSkillContext, routeUndecided, parseB1Stage2Output,
-    stage2OutputCanGrantExplicit, isB1Stage2Output,
+    classifyEvidence, classifyEvidenceDirectness, hasPastedExternalContent, isDirectUserStatementContext,
+    evidenceDirectiveSlotMatchesSkillCandidate, isDirectSkillEvidenceContext, routeUndecided, parseEvidenceStage2Output,
+    stage2OutputCanGrantExplicit, isEvidenceStage2Output,
     detectB1SoftReason, runSoftBuiltin,
   };
 }

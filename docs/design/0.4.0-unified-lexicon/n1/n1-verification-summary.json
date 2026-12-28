@@ -1,0 +1,433 @@
+{
+  "schemaVersion": "unified-lexicon-n1-verification-summary-v1",
+  "branch": "feat/0.4-n1-naming-cleanup",
+  "baseMainCommit": "42e32824eb6d476cb510e02cbc1ac3dab1f45ecf",
+  "baselineV35Commit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "mappingTable": {
+    "path": "scripts/evidence/n1-naming-mapping-table.json",
+    "sha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+    "summary": {
+      "totalDistinctSymbolsInventoried": 215,
+      "symbolsToRenameInN1": 189,
+      "symbolsAlreadyGenericKeepName": 26,
+      "collisionsAmongNewNames": 0,
+      "keepLegacyAliasForAllRenames": true,
+      "fiveFlaggedConstsMapped": true
+    }
+  },
+  "protectedLedger": {
+    "path": "scripts/evidence/zero-change-protected-files.json",
+    "sha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "expectedSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ok": true,
+    "errors": [],
+    "count": 10,
+    "paths": [
+      "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "packages/memory-runtime/src/sidecar/normalization.ts",
+      "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "tests/mcp/memory-capability-ab.test.mjs"
+    ],
+    "hardcodedProtectedFileCount": 10
+  },
+  "protectedFilesAllPass": true,
+  "fixturesAllPass": true,
+  "frozenDocsAllPass": true,
+  "seedPackMigration": {
+    "packs": [
+      {
+        "packId": "und-core",
+        "contentHashBefore": "00be34483d7e8b135beaa1020a21f7cd137ff88ead28e5d38f47af7d0b673281",
+        "contentHashAfter": "37786ac08a9b88bdfb56c2df3fff0a3c8146cdfe10adde1b0c22fb579b4ce7d7",
+        "grammarVersionBefore": "b1-evidence-grammar-v4",
+        "grammarVersionAfter": "evidence-grammar-v4",
+        "rulePrefixBefore": "b1-auth-v1:",
+        "rulePrefixAfter": "evidence-auth-v1:",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "trustPolicyVersion": "b1-trust-v1",
+        "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c"
+      },
+      {
+        "packId": "en-core",
+        "contentHashBefore": "505967a24b8b7b4ce9e728c66c2eaa8d43488e3f9fc10ba6a58566a34a97d229",
+        "contentHashAfter": "fd5ba3439f57c5d6d6512832c035ca3b1cbd2139fece89528a822a21ee38fcfd",
+        "grammarVersionBefore": "b1-evidence-grammar-v4",
+        "grammarVersionAfter": "evidence-grammar-v4",
+        "rulePrefixBefore": "b1-auth-v1:",
+        "rulePrefixAfter": "evidence-auth-v1:",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "trustPolicyVersion": "b1-trust-v1",
+        "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c"
+      },
+      {
+        "packId": "zh-core",
+        "contentHashBefore": "c20d1b3c8e97c97fd91cdd7bf1a6f4dbe36cb8065eb1b3cbd352a13a8fbc825e",
+        "contentHashAfter": "a46c8701c507f98c12dbe45634f0f0f999ed5f1b61788836a3cc734fa0347fec",
+        "grammarVersionBefore": "b1-evidence-grammar-v4",
+        "grammarVersionAfter": "evidence-grammar-v4",
+        "rulePrefixBefore": "b1-auth-v1:",
+        "rulePrefixAfter": "evidence-auth-v1:",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "trustPolicyVersion": "b1-trust-v1",
+        "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c"
+      }
+    ],
+    "registryActiveCanonical": [
+      {
+        "lang": "und",
+        "packId": "und-core",
+        "packVersion": "1.0.0",
+        "contentHash": "37786ac08a9b88bdfb56c2df3fff0a3c8146cdfe10adde1b0c22fb579b4ce7d7"
+      },
+      {
+        "lang": "en",
+        "packId": "en-core",
+        "packVersion": "1.0.0",
+        "contentHash": "fd5ba3439f57c5d6d6512832c035ca3b1cbd2139fece89528a822a21ee38fcfd"
+      },
+      {
+        "lang": "zh",
+        "packId": "zh-core",
+        "packVersion": "1.0.0",
+        "contentHash": "a46c8701c507f98c12dbe45634f0f0f999ed5f1b61788836a3cc734fa0347fec"
+      }
+    ],
+    "fallbackCanonicalCompositionHashBefore": "e92a7819abfa031cc56414b0369490c9c7b1f5df50bf0a580a9ef942030196c1",
+    "fallbackCanonicalCompositionHashAfter": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+    "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c",
+    "budgetPolicyHash": "14d04068d784ba3f3dfc63ab1a75a8f469d26f23a6ba351a3fd3b04fa64d408a",
+    "mergeSemanticsVersion": "unified-lexicon-merge-semantics-v4.1",
+    "n1SchemaConsts": {
+      "grammarVersion": "evidence-grammar-v4",
+      "rulePrefix": "evidence-auth-v1:"
+    }
+  },
+  "evidence": {
+    "gn1NamingGate": {
+      "pass": true,
+      "totalChecks": 10,
+      "passedChecks": 10,
+      "failedChecks": 0,
+      "scannedSourceFileCount": 21,
+      "scannedTestFileCount": 59,
+      "scannedFilesManifestHash": "8e06f47139044e715cfe7bcb27525b8cf08e6d812a4fb4c5daea3cbf0f92a83e"
+    },
+    "protectedGolden": {
+      "pass": true,
+      "checkedCount": 59,
+      "failedCount": 0,
+      "vectorsHashMatches": true
+    },
+    "interfaces": {
+      "pass": true,
+      "facadePublicFunctionCount": 24,
+      "decisionPublicFunctionCount": 10,
+      "shapePass": true,
+      "seedO1Values": {
+        "grammarVersion": "evidence-grammar-v4",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "ruleId": "evidence-auth-v1:S1_FIRST_PERSON_ASSERTION",
+        "pass": true
+      }
+    },
+    "protectedLayout": {
+      "pass": true,
+      "totalChecks": 29,
+      "passedChecks": 29,
+      "failedChecks": []
+    },
+    "staticGateNonWeakening": {
+      "pass": true,
+      "summary": {
+        "cleanControlBaseline": true,
+        "cleanControlU1": true,
+        "mutAOnBaseline": true,
+        "mutAOnU1": true,
+        "mutBOnBaseline": true,
+        "mutBOnU1": true
+      },
+      "staticGateTestFileSha256": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809"
+    },
+    "mutations": {
+      "pass": true,
+      "killedMutants": 15,
+      "totalMutants": 15,
+      "harnessErrorCount": 0,
+      "cleanControlPass": true
+    },
+    "budgetBoundary": {
+      "pass": true,
+      "boundaryN": 88,
+      "boundaryDiffCount": 0,
+      "checksPassed": 13,
+      "checksTotal": 13
+    },
+    "o2_90k": {
+      "pass": true,
+      "corpusSize": 90000,
+      "corpusSha256": "07d4e9465a6a009c80f90dedc0789f273fec47ee5517ae7c460658258a7f529a",
+      "vectorDiffCount": 0,
+      "criticalZeroPass": true,
+      "countersEqualBase": true,
+      "frozenChecks": {
+        "corpusSize": {
+          "expected": 90000,
+          "observed": 90000,
+          "pass": true
+        },
+        "predTrueCount": {
+          "expected": 14475,
+          "observed": 14475,
+          "pass": true
+        },
+        "domCount": {
+          "expected": 83087,
+          "observed": 83087,
+          "pass": true
+        },
+        "cleanDomCount": {
+          "expected": 60992,
+          "observed": 60992,
+          "pass": true
+        },
+        "roleCheckedPredTrue": {
+          "expected": 4859,
+          "observed": 4859,
+          "pass": true
+        },
+        "guardBlockedCount": {
+          "expected": 72553,
+          "observed": 72553,
+          "pass": true
+        },
+        "guardBlockedCheckedClassify": {
+          "expected": 90535,
+          "observed": 90535,
+          "pass": true
+        },
+        "preSeedMixedCount": {
+          "expected": 306,
+          "observed": 306,
+          "pass": true
+        },
+        "preSeedMixedPredTrue": {
+          "expected": 198,
+          "observed": 198,
+          "pass": true
+        }
+      },
+      "p3d": {
+        "positivesCount": 157,
+        "positivesPass": 157,
+        "negativesCount": 36,
+        "negativesPredFalse": 36,
+        "cjkRetainedCount": 9,
+        "cjkRetainedPredFalse": 9
+      },
+      "nonSeedCompositionO1O2": {
+        "isSeed": false,
+        "decisionGrammarVersion": "evidence-lexicon-v4",
+        "decisionGrammarHash": "2d69cf75439f437cf3467fb49cecebfcaee5a2060346c3d1544b125d47b5614b",
+        "expectedActiveCompositionHash": "2d69cf75439f437cf3467fb49cecebfcaee5a2060346c3d1544b125d47b5614b",
+        "grammarFieldsMatchO1": true,
+        "isEvidenceP2DbOpaqueAtomV3DiffCountVsSeed90k": 0,
+        "latticeUpwardViolations": 0,
+        "strictTighteningCount": 2,
+        "explicitTightProbePass": true,
+        "tightenPairProof": {
+          "input": "I use VS Code zxqtrigger99",
+          "seedOutcome": "undecided",
+          "tightOutcome": "not_direct",
+          "tightReason": "TOOL_PAYLOAD",
+          "routeUndecidedSeed": "stage2_eligible",
+          "routeUndecidedTight": "none"
+        }
+      }
+    },
+    "fullDiff60k": {
+      "pass": true,
+      "N": 60000,
+      "totalMismatchCount": 0,
+      "budgetSharing": true,
+      "budgetExhaustion": true
+    },
+    "tokenizerDiff300k": {
+      "pass": true,
+      "N": 300000,
+      "totalDiffCount": 0,
+      "rawGrammarListDiff": 0
+    },
+    "structureDiff200k": {
+      "pass": true,
+      "N": 200000,
+      "totalDiffCount": 0
+    },
+    "fastDiff5m": {
+      "pass": true,
+      "N": 5000000,
+      "totalMismatchCount": 0
+    },
+    "evaluate200k": {
+      "pass": true,
+      "N": 200000,
+      "mismatchCount": 0
+    },
+    "jestSummary": {
+      "pass": true,
+      "totalExpectedTests": 211,
+      "totalTests": 211,
+      "totalPassed": 211,
+      "totalFailed": 0,
+      "totalBlocked": 0,
+      "groups": {
+        "evidence-7-suites": {
+          "expectedTotal": 175,
+          "total": 175,
+          "passed": 175,
+          "failed": 0,
+          "blocked": 0,
+          "pass": true
+        },
+        "verify-runner": {
+          "expectedTotal": 9,
+          "total": 9,
+          "passed": 9,
+          "failed": 0,
+          "blocked": 0,
+          "pass": true
+        },
+        "integration-memory-extraction-b1": {
+          "expectedTotal": 27,
+          "total": 27,
+          "passed": 27,
+          "failed": 0,
+          "blocked": 0,
+          "pass": true
+        }
+      },
+      "blockedSuites": [],
+      "contractConflict": null,
+      "perfThresholdsUnchanged": true,
+      "perfLowHeapTestPresent": true
+    },
+    "cleanArchive": {
+      "pass": true,
+      "commitSha": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
+      "buildExitCode": 0,
+      "runnerExitCode": 0,
+      "staticGateJestPassed": 4,
+      "staticGateJestTotal": 4
+    },
+    "trackBP1AttackReproduction": {
+      "pass": true,
+      "negativeCases": [
+        {
+          "id": "repo-with-history-track-b-original-attack",
+          "runnerExitCode": 1,
+          "manifestWritten": false,
+          "expectedErrorPresent": true
+        },
+        {
+          "id": "clean-archive-track-b-original-attack",
+          "runnerExitCode": 1,
+          "manifestWritten": false,
+          "expectedErrorPresent": true
+        }
+      ]
+    },
+    "verifyManifest": {
+      "dirty": false,
+      "exitCode": 0,
+      "buildHash": "91b201804e94b89e5294e8226c934b793fe3e588627375b2c3f85f27e296e498",
+      "expectedFiles": 99,
+      "expectedAllFiles": 396,
+      "fixtureCount": 4,
+      "grammarVersion": "evidence-grammar-v4",
+      "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+      "seedO1Anchor": true,
+      "nonSeedO1Composition": true,
+      "packTamperRejected": true
+    }
+  },
+  "evidenceReports": {
+    "gn1NamingGate": "docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json",
+    "budgetBoundary": "docs/design/0.4.0-unified-lexicon/u1/budget-boundary-verification.json",
+    "protectedGolden": "docs/design/0.4.0-unified-lexicon/u1/protected-golden-verification.json",
+    "interfaces": "docs/design/0.4.0-unified-lexicon/u1/interfaces-verification.json",
+    "protectedLayout": "docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json",
+    "staticGateNonWeakening": "docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json",
+    "mutations": "docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json",
+    "o2_90k": "docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json",
+    "fullDiff60k": "docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json",
+    "tokenizerDiff300k": "docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json",
+    "structureDiff200k": "docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json",
+    "fastDiff5m": "docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json",
+    "evaluate200k": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
+    "jestSummary": "docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json",
+    "cleanArchive": "docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json",
+    "verifyManifest": "docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json",
+    "trackBP1AttackReproduction": "docs/design/0.4.0-unified-lexicon/n1/track-b-p1-1-attack-reproduction.json"
+  },
+  "decisionRecord": {
+    "id": "CD-N1-01",
+    "path": "docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md",
+    "sha256": "3174f506bbfa6152e6e917185901db52d4fab860567a2177cc5655a138c042f2",
+    "summary": "Protected integration test authorized for one-time identifier-only AST codemod of computeB1SourceChunkId→computeEvidenceSourceChunkId and evaluateB1Candidate→evaluateEvidenceCandidate; reverse projection must equal W1 patched sha256 45451412…; no legacy aliases; frozen G0 docs unchanged."
+  },
+  "integrationTestCodemodProof": {
+    "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+    "baseBeforeSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "n1AfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "reverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "reverseProjectionMatchesW1Patched": true,
+    "reverseRule": "replaceAll computeEvidenceSourceChunkId→computeB1SourceChunkId; evaluateEvidenceCandidate→evaluateB1Candidate"
+  },
+  "protectedBoundaryPins": {
+    "ledgerSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ledgerExpectedSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "rolePolicyBeforeSha256": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+    "rolePolicyAfterSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+    "integrationTestBeforeSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "integrationTestAfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "hardcodedManifestPath": "scripts/evidence/n1-protected-manifest.mjs",
+    "ledgerIntegrityOk": true
+  },
+  "evidenceCommitSemantics": {
+    "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.",
+    "codeCommitTestedByCleanArchive": "8585b01572fedaa9f4f28e14ce7c798a68074ffa",
+    "verifyManifestCommit": "2cf621f5390300aa20dc935810f15cb95de83e3d",
+    "finalEvidenceCommit": "reported separately (cannot embed own commit sha without self-reference)"
+  },
+  "openItems": [],
+  "acceptedNonBlocking": [
+    {
+      "id": "P2-4",
+      "status": "accepted-non-blocking",
+      "detail": "Private/legacy B1/b1 identifiers and comments outside the 215-symbol mapping (e.g., computeB1Scope, isB1ClosedWord, b1-ingest/candidates exports, protected normalization/trust-score exports) are not old export aliases and do not affect NC-2/G-N1; no behavior change in this slice."
+    }
+  ],
+  "p2Closure": {
+    "P2-1": "gn1 check 5 now pins role-policy exact after-sha 29cf26ad… and full hardcoded 10-file manifest + ledger integrity.",
+    "P2-2": "commit semantics documented in evidenceCommitSemantics (code commit vs evidence commit / self-referential fields).",
+    "P2-3": "gn1 check 9 directly validates formal docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json enum/const zero b1 and const values, in addition to baseline simulation.",
+    "P2-4": "recorded as accepted/non-blocking above."
+  },
+  "resolvedItems": [
+    {
+      "id": "PROTECTED_INTEGRATION_TEST_LEGACY_IMPORTS_CONFLICT",
+      "resolution": "CD-N1-01",
+      "detail": "Resolved by pinned reversible two-identifier AST codemod in protected integration test; 12 integration tests pass (208/208 Jest)."
+    },
+    {
+      "id": "MAPPING_NEW_NAME_COLLISION_WITH_CANDIDATES_TS",
+      "severity": "resolved-minimal",
+      "detail": "Mapping B1CandidateKind→CandidateKind and B1Confirmation→Confirmation collided in sidecar barrel index.ts with pre-existing identical types in candidates.ts; resolved by explicit role-policy re-export list omitting duplicate type names (no aliases, no API semantic change)."
+    }
+  ]
+}

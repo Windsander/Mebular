@@ -8,13 +8,13 @@ import type { ClauseView, SentenceView, StructureCore } from './structure-core.j
 // Pack-driven blocker collection: 37 active push sites resolved by pack schedules (phase -> ordered entry IDs).
 // Each site is a blockerSpec.condition builtin-predicate whose args supply all categories/sets/char-classes.
 
-export interface B1BlockerHit {
+export interface BlockerHit {
   readonly code: string;
   readonly clauseId: string;
   readonly offset: number;
 }
-export interface B1BlockerCollection {
-  readonly hits: B1BlockerHit[];
+export interface BlockerCollection {
+  readonly hits: BlockerHit[];
   readonly capped: boolean;
   readonly rawCount: number;
 }
@@ -58,48 +58,48 @@ interface ZhThirdCfg {
   readonly zhAttrMarkers: string;
 }
 export interface BlockerCore {
-  collectB1Blockers(text: string, assertedValue: string | undefined, trimmed: string, profile: string, b?: StepBudget): B1BlockerCollection;
-  collectStructuralOnly(text: string, assertedValue: string | undefined, profile: string, b?: StepBudget): B1BlockerHit[];
-  formattingHitsOnly(text: string, assertedValue: string | undefined, trimmed: string, b?: StepBudget): B1BlockerHit[];
+  collectEvidenceBlockers(text: string, assertedValue: string | undefined, trimmed: string, profile: string, b?: StepBudget): BlockerCollection;
+  collectStructuralOnly(text: string, assertedValue: string | undefined, profile: string, b?: StepBudget): BlockerHit[];
+  formattingHitsOnly(text: string, assertedValue: string | undefined, trimmed: string, b?: StepBudget): BlockerHit[];
   runBlockerSiteBuiltin(builtinId: string, a: readonly BlockerRefArg[], spec: LexiconBlockerSpec, ints: readonly number[], ctx: BlockerContext, b?: StepBudget): BlockerEvalResult;
   evalSiteEntry(entry: LexiconEntry | undefined, ctx: BlockerContext, b?: StepBudget): BlockerEvalResult;
-  b1HasUnsupportedToken(token: LexiconToken, b?: StepBudget): boolean;
-  sentenceHasB1UnsupportedContent(sentence: SentenceView, b?: StepBudget): boolean;
-  clauseHasB1HanThirdPartySubject(clause: ClauseView, b?: StepBudget): boolean;
-  clauseHasB1VendorOrigin(clause: ClauseView, b?: StepBudget): boolean;
-  hasB1NegationCue(sentence: SentenceView, b?: StepBudget): boolean;
-  hasB1HistoryCue(sentence: SentenceView, b?: StepBudget): boolean;
-  hasB1QuestionCue(sentence: SentenceView, b?: StepBudget): boolean;
-  hasB1ConditionalCue(sentence: SentenceView, b?: StepBudget): boolean;
-  hasB1ModalCue(sentence: SentenceView, b?: StepBudget): boolean;
-  sentenceHasB1PassiveByAttribution(sentence: SentenceView, b?: StepBudget): boolean;
-  sentenceHasB1ThirdPartyPossessive(sentence: SentenceView, b?: StepBudget): boolean;
-  sentenceHasB1PrepositionalAttribution(sentence: SentenceView, b?: StepBudget): boolean;
-  sentenceHasB1SchemaHeadReference(sentence: SentenceView, b?: StepBudget): boolean;
-  sentenceHasB1ReportVerb(sentence: SentenceView, b?: StepBudget): boolean;
-  sentenceHasB1PerceptionCue(sentence: SentenceView, b?: StepBudget): boolean;
-  b1SentenceHasFirstPersonMarker(sentence: SentenceView, b?: StepBudget): boolean;
-  collectStructuralBlockerHits(text: string, assertedValue: string | undefined, profile: string, b?: StepBudget): B1BlockerHit[];
-  textHasB1ExternalSourceFrame(text: string, b?: StepBudget): boolean;
-  collectFormattingBlockerHits(text: string, trimmed: string, assertedValue: string | undefined, b?: StepBudget): B1BlockerHit[];
+  evidenceHasUnsupportedToken(token: LexiconToken, b?: StepBudget): boolean;
+  sentenceHasEvidenceUnsupportedContent(sentence: SentenceView, b?: StepBudget): boolean;
+  clauseHasEvidenceHanThirdPartySubject(clause: ClauseView, b?: StepBudget): boolean;
+  clauseHasEvidenceVendorOrigin(clause: ClauseView, b?: StepBudget): boolean;
+  hasEvidenceNegationCue(sentence: SentenceView, b?: StepBudget): boolean;
+  hasEvidenceHistoryCue(sentence: SentenceView, b?: StepBudget): boolean;
+  hasEvidenceQuestionCue(sentence: SentenceView, b?: StepBudget): boolean;
+  hasEvidenceConditionalCue(sentence: SentenceView, b?: StepBudget): boolean;
+  hasEvidenceModalCue(sentence: SentenceView, b?: StepBudget): boolean;
+  sentenceHasEvidencePassiveByAttribution(sentence: SentenceView, b?: StepBudget): boolean;
+  sentenceHasEvidenceThirdPartyPossessive(sentence: SentenceView, b?: StepBudget): boolean;
+  sentenceHasEvidencePrepositionalAttribution(sentence: SentenceView, b?: StepBudget): boolean;
+  sentenceHasEvidenceSchemaHeadReference(sentence: SentenceView, b?: StepBudget): boolean;
+  sentenceHasEvidenceReportVerb(sentence: SentenceView, b?: StepBudget): boolean;
+  sentenceHasEvidencePerceptionCue(sentence: SentenceView, b?: StepBudget): boolean;
+  evidenceSentenceHasFirstPersonMarker(sentence: SentenceView, b?: StepBudget): boolean;
+  collectStructuralBlockerHits(text: string, assertedValue: string | undefined, profile: string, b?: StepBudget): BlockerHit[];
+  textHasEvidenceExternalSourceFrame(text: string, b?: StepBudget): boolean;
+  collectFormattingBlockerHits(text: string, trimmed: string, assertedValue: string | undefined, b?: StepBudget): BlockerHit[];
 }
 
 export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: StructureCore): BlockerCore {
   const localB = (b?: StepBudget): StepBudget => b || (currentStepBudget() || createStepBudget(HARD_LIMITS.maxDecisionSharedSteps));
 
-  function plainTokensOfClause(cl: ClauseView, b: StepBudget = localB()): LexiconToken[] { return st.b1ClausePlainTokens(cl, b); }
-  function plainTokensOfSentence(s: SentenceView, b: StepBudget = localB()): LexiconToken[] { return st.b1SentencePlainTokens(s, b); }
+  function plainTokensOfClause(cl: ClauseView, b: StepBudget = localB()): LexiconToken[] { return st.evidenceClausePlainTokens(cl, b); }
+  function plainTokensOfSentence(s: SentenceView, b: StepBudget = localB()): LexiconToken[] { return st.evidenceSentencePlainTokens(s, b); }
   function rawClauseTokens(cl: ClauseView): LexiconToken[] { return cl.tokens.filter((t) => t.kind !== 'punct'); }
 
   function sentenceClausesHaveCat(s: SentenceView, cat: string, b: StepBudget = localB()): boolean {
-    return s.clauses.some((cl) => { b.tick(); return st.b1ClauseHasCategoryCue(cl, cat, b); });
+    return s.clauses.some((cl) => { b.tick(); return st.evidenceClauseHasCategoryCue(cl, cat, b); });
   }
 
   function clauseHasAnomalousCatCue(cl: ClauseView, cat: string, cue: string | undefined, b: StepBudget = localB()): boolean {
     let cursor = 0;
     while (cursor < cl.tokens.length) {
       b.tick();
-      const match = tok.b1SpanFindClosedCue(cl.tokens, cursor, cl.tokens.length, cat, b);
+      const match = tok.evidenceSpanFindClosedCue(cl.tokens, cursor, cl.tokens.length, cat, b);
       if (!match) return false;
       if (match.anomalous && (!cue || match.cue === cue)) {
         let hasNonValue = false;
@@ -166,7 +166,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       b.tick();
       const token = tokens[i]!;
       if (token.kind !== 'word') continue;
-      const gluedBy = tok.tokenMatchesB1GluedCategory(token, attrPrepCat, b) && token.norm.startsWith(byStr);
+      const gluedBy = tok.tokenMatchesEvidenceGluedCategory(token, attrPrepCat, b) && token.norm.startsWith(byStr);
       if (token.norm !== byStr && !gluedBy) continue;
       if (gluedBy) return true;
       if (i + 1 >= tokens.length) continue;
@@ -187,8 +187,8 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     for (let i = 0; i < tokens.length; i++) {
       b.tick();
       const token = tokens[i]!;
-      if (token.kind !== 'word' || !st.b1TokenInCategory(token, prepCat, b)) continue;
-      if (tok.tokenMatchesB1GluedCategory(token, prepCat, b)) return true;
+      if (token.kind !== 'word' || !st.evidenceTokenInCategory(token, prepCat, b)) continue;
+      if (tok.tokenMatchesEvidenceGluedCategory(token, prepCat, b)) return true;
       if (i + 1 >= tokens.length) continue;
       const next = tokens[i + 1]!;
       if (!perHas(token.norm) && (C.hasCat(fpCat, next.norm, b) || C.hasCat(detCat, next.norm, b))) continue;
@@ -240,12 +240,12 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
   function zhTextStartsWithThirdParty(text: string, cfg: ZhThirdCfg, b: StepBudget, depth = 0): boolean {
     b.tick();
     if (depth > 8) return false; // bounded recursion (zhHedge prefixes finite <= text len anyway; tick budget guards)
-    const trimmed = st.trimB1EdgePunctuation(text, b).trim();
+    const trimmed = st.trimEvidenceEdgePunctuation(text, b).trim();
     if (!trimmed) return false;
-    const hedge = st.b1ListedPhrase(trimmed, cfg.zhHedge, b);
+    const hedge = st.evidenceListedPhrase(trimmed, cfg.zhHedge, b);
     if (hedge) return zhTextStartsWithThirdParty(trimmed.slice(hedge.length).trim(), cfg, b, depth + 1);
-    const subject = st.b1ListedPhrase(trimmed, cfg.zhFirstPerson, b);
-    const bContains = (s: string, cat: string): boolean => st.b1ContainsPhrase(s, cat, b);
+    const subject = st.evidenceListedPhrase(trimmed, cfg.zhFirstPerson, b);
+    const bContains = (s: string, cat: string): boolean => st.evidenceContainsPhrase(s, cat, b);
     if (!subject) {
       const ch0 = String.fromCodePoint(trimmed.codePointAt(0)!);
       if (!C.ccHas(cfg.hanCc, ch0, b)) return false;
@@ -255,7 +255,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     const deFirst = C.setEntryFirst(cfg.deSetId);
     if (rest.startsWith(deFirst)) {
       rest = rest.slice(deFirst.length);
-      const schema = st.b1ListedPhrase(rest, cfg.schemaZh, b);
+      const schema = st.evidenceListedPhrase(rest, cfg.schemaZh, b);
       if (schema) {
         const tail = rest.slice(schema.length);
         return bContains(tail, cfg.zhAssertVerbs) || bContains(tail, cfg.zhHedge) || tail.includes(deFirst);
@@ -264,9 +264,9 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       return rest.includes(deFirst);
     }
     if (!rest) return false;
-    if (st.b1ListedPhrase(rest, cfg.zhAssertAux, b) || st.b1ListedPhrase(rest, cfg.zhAssertVerbs, b)) return false;
-    if (st.b1ListedPhrase(rest, cfg.zhHedge, b) || bContains(rest, cfg.zhHedge)) return false;
-    if (st.b1ListedPhrase(rest, cfg.zhNeg, b)) return false;
+    if (st.evidenceListedPhrase(rest, cfg.zhAssertAux, b) || st.evidenceListedPhrase(rest, cfg.zhAssertVerbs, b)) return false;
+    if (st.evidenceListedPhrase(rest, cfg.zhHedge, b) || bContains(rest, cfg.zhHedge)) return false;
+    if (st.evidenceListedPhrase(rest, cfg.zhNeg, b)) return false;
     const cp = rest.codePointAt(0);
     if (cp === undefined) return false;
     const ch = String.fromCodePoint(cp);
@@ -291,12 +291,12 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       b.tick();
       const t = tokens[i]!;
       if (t.isValue && valueIndex === -1) valueIndex = i;
-      if (schemaIndex === -1 && t.kind === 'word' && st.b1TokenInCategory(t, a[2]!.id, b)) schemaIndex = i;
+      if (schemaIndex === -1 && t.kind === 'word' && st.evidenceTokenInCategory(t, a[2]!.id, b)) schemaIndex = i;
     }
     if (schemaIndex < 1 || valueIndex <= schemaIndex) return false;
     for (let i = schemaIndex + 1; i < valueIndex; i++) {
       b.tick();
-      if (!(tokens[i]!.kind === 'word' && st.b1TokenInCategory(tokens[i]!, a[3]!.id, b))) return false;
+      if (!(tokens[i]!.kind === 'word' && st.evidenceTokenInCategory(tokens[i]!, a[3]!.id, b))) return false;
     }
     return true;
   }
@@ -306,8 +306,8 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     const limit = valueIndex < 0 ? tokens.length : valueIndex;
     const youSet = C.setForArg(a[4]!.id);
     const dirFrame = profile === 'skill'
-      && tokens.some((t) => t.kind === 'word' && st.b1TokenInCategory(t, a[8]!.id, b))
-      && tokens.some((t) => t.kind === 'word' && st.b1TokenInCategory(t, a[9]!.id, b));
+      && tokens.some((t) => t.kind === 'word' && st.evidenceTokenInCategory(t, a[8]!.id, b))
+      && tokens.some((t) => t.kind === 'word' && st.evidenceTokenInCategory(t, a[9]!.id, b));
     for (let i = 0; i < limit; i++) {
       b.tick();
       const token = tokens[i]!;
@@ -315,9 +315,9 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
         if (dirFrame) continue;
         return true;
       }
-      if (token.kind === 'word' && st.b1TokenInCategory(token, a[5]!.id, b)) return true;
-      const isHedge = (token.kind === 'word' && st.b1TokenInCategory(token, a[6]!.id, b))
-        || (token.kind === 'cjk' && st.b1ContainsPhrase(clauseTokenText(tokens), a[7]!.id, b));
+      if (token.kind === 'word' && st.evidenceTokenInCategory(token, a[5]!.id, b)) return true;
+      const isHedge = (token.kind === 'word' && st.evidenceTokenInCategory(token, a[6]!.id, b))
+        || (token.kind === 'cjk' && st.evidenceContainsPhrase(clauseTokenText(tokens), a[7]!.id, b));
       if (!isHedge) continue;
       for (let inner = i + 1; inner < limit; inner++) { b.tick(); if (isContentWord(tokens[inner]!, b)) return true; }
     }
@@ -332,11 +332,11 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       case 'evidence.blk.value-blocked-param': {
         const v = ctx.value;
         if (typeof v !== 'string' || v.trim().length === 0) return { hit: false };
-        const hit = tok.b1ValueTextHasBlockedStructure(v, b);
+        const hit = tok.evidenceValueTextHasBlockedStructure(v, b);
         return { hit, offset: hit ? Math.max(0, ctx.text.indexOf(v)) : 0, clauseId: 's0c0' };
       }
       case 'evidence.fmt.fence': {
-        const blocks = st.b1ScanLineFences(ctx.text, b);
+        const blocks = st.evidenceScanLineFences(ctx.text, b);
         return { hit: blocks.length > 0, offset: blocks[0] ? blocks[0]!.start : 0, clauseId: 's0c0' };
       }
       case 'evidence.fmt.blockquote': {
@@ -363,7 +363,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
         return { hit: false };
       }
       case 'evidence.fmt.external-source': {
-        const hit = st.b1ContainsPhrase(ctx.text, a[0]!.id, b) || externalSourceFrameScan(ctx.text, a, ints[0]!, b);
+        const hit = st.evidenceContainsPhrase(ctx.text, a[0]!.id, b) || externalSourceFrameScan(ctx.text, a, ints[0]!, b);
         return { hit, offset: 0, clauseId: 's0c0' };
       }
       case 'evidence.fmt.quoted-full': {
@@ -386,8 +386,8 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
         return { hit, offset: hit ? 0 : 0, clauseId: 's0c0' };
       }
       case 'evidence.fmt.colon': {
-        const { tokens } = tok.tokenizeB1Capped(ctx.text, b);
-        tok.markB1ValueOverlay(tokens, ctx.value, b);
+        const { tokens } = tok.tokenizeEvidenceCapped(ctx.text, b);
+        tok.markEvidenceValueOverlay(tokens, ctx.value, b);
         const set = C.setForArg(a[0]!.id);
         for (const t of tokens) {
           b.tick();
@@ -406,21 +406,21 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       }
       case 'evidence.blk.possessive-owner': {
         const s = ctx.sentence!;
-        return { hit: possessiveOwnerScan(tok.foldB1SurfaceText(s.text, b), a, ints, b), offset: s.start, clauseId: s.sentenceId };
+        return { hit: possessiveOwnerScan(tok.foldEvidenceSurfaceText(s.text, b), a, ints, b), offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.perception': {
         const s = ctx.sentence!, cat = a[0]!.id;
-        const hit = s.clauses.some((cl) => st.b1ClauseHasCategoryCue(cl, cat, b) || cl.tokens.some((t) => {
+        const hit = s.clauses.some((cl) => st.evidenceClauseHasCategoryCue(cl, cat, b) || cl.tokens.some((t) => {
           b.tick();
-          return t.kind === 'word' && !t.isValue && (st.b1TokenInCategory(t, cat, b) || tok.tokenIsInflectedClosedVerb(t.norm, cat, b));
+          return t.kind === 'word' && !t.isValue && (st.evidenceTokenInCategory(t, cat, b) || tok.tokenIsInflectedClosedVerb(t.norm, cat, b));
         }));
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.report-verb': {
         const s = ctx.sentence!, cat = a[0]!.id;
-        const hit = s.clauses.some((cl) => st.b1ClauseHasCategoryCue(cl, cat, b) || cl.tokens.some((t) => {
+        const hit = s.clauses.some((cl) => st.evidenceClauseHasCategoryCue(cl, cat, b) || cl.tokens.some((t) => {
           b.tick();
-          return t.kind === 'word' && !t.isValue && (st.b1TokenInCategory(t, cat, b) || tok.tokenIsInflectedClosedVerb(t.norm, undefined, b));
+          return t.kind === 'word' && !t.isValue && (st.evidenceTokenInCategory(t, cat, b) || tok.tokenIsInflectedClosedVerb(t.norm, undefined, b));
         }));
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
@@ -438,38 +438,38 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       }
       case 'evidence.blk.history': {
         const s = ctx.sentence!;
-        const hit = st.b1ContainsPhrase(s.text, a[0]!.id, b) || st.b1SentenceHasCategoryCue(s, a[1]!.id, b);
+        const hit = st.evidenceContainsPhrase(s.text, a[0]!.id, b) || st.evidenceSentenceHasCategoryCue(s, a[1]!.id, b);
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.question': {
         const s = ctx.sentence!, text = s.text.trim();
         const hasQ = anyCharInCc(text, a[0]!.id, b);
-        const hit = hasQ || st.b1ContainsPhrase(text, a[1]!.id, b);
+        const hit = hasQ || st.evidenceContainsPhrase(text, a[1]!.id, b);
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.conditional': {
         const s = ctx.sentence!;
-        let hit = st.b1ContainsPhrase(s.text, a[0]!.id, b) || st.b1ContainsPhrase(s.text, a[1]!.id, b);
+        let hit = st.evidenceContainsPhrase(s.text, a[0]!.id, b) || st.evidenceContainsPhrase(s.text, a[1]!.id, b);
         if (!hit) {
           hit = s.clauses.some((cl) => plainTokensOfClause(cl, b).some((t) => {
             b.tick();
-            return C.hasSet(a[2]!.id, t.norm) || st.b1TokenInCategory(t, a[3]!.id, b);
+            return C.hasSet(a[2]!.id, t.norm) || st.evidenceTokenInCategory(t, a[3]!.id, b);
           }));
         }
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.modal': {
         const s = ctx.sentence!;
-        return { hit: st.b1ContainsPhrase(s.text, a[0]!.id, b) || st.b1ContainsPhrase(s.text, a[1]!.id, b), offset: s.start, clauseId: s.sentenceId };
+        return { hit: st.evidenceContainsPhrase(s.text, a[0]!.id, b) || st.evidenceContainsPhrase(s.text, a[1]!.id, b), offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.reason': {
         const s = ctx.sentence!;
-        return { hit: st.b1ContainsPhrase(s.text, a[0]!.id, b) || sentenceClausesHaveCat(s, a[1]!.id, b), offset: s.start, clauseId: s.sentenceId };
+        return { hit: st.evidenceContainsPhrase(s.text, a[0]!.id, b) || sentenceClausesHaveCat(s, a[1]!.id, b), offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.zh-attr-prep': {
         const s = ctx.sentence!;
         const prep = sentenceClausesHaveCat(s, a[0]!.id, b), perc = sentenceClausesHaveCat(s, a[1]!.id, b);
-        const hit = (!prep && !perc) ? false : (perc ? true : (sentenceClausesHaveCat(s, a[2]!.id, b) || st.b1ContainsPhrase(s.text, a[3]!.id, b)));
+        const hit = (!prep && !perc) ? false : (perc ? true : (sentenceClausesHaveCat(s, a[2]!.id, b) || st.evidenceContainsPhrase(s.text, a[3]!.id, b)));
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.generic-you': {
@@ -490,7 +490,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
         return { hit: prepAttributionCheck(ctx.sentence!, a, b), offset: ctx.sentence!.start, clauseId: ctx.sentence!.sentenceId };
       }
       case 'evidence.blk.anaphor': {
-        return { hit: st.b1SentenceHasAnaphor(ctx.sentence!, b), offset: ctx.sentence!.start, clauseId: ctx.sentence!.sentenceId };
+        return { hit: st.evidenceSentenceHasAnaphor(ctx.sentence!, b), offset: ctx.sentence!.start, clauseId: ctx.sentence!.sentenceId };
       }
       case 'evidence.blk.bracket': {
         return bracketScan(ctx.sentence!, a, spec, b);
@@ -498,19 +498,19 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       case 'evidence.blk.first-person-marker': {
         const s = ctx.sentence!, set = C.setForArg(a[0]!.id);
         const hit = s.clauses.some((cl) => cl.tokens.some((t) => { b.tick(); return t.kind === 'word' && set.has(t.norm); }))
-          || st.b1ListedPhrase(s.text.trim(), a[1]!.id, b) !== null;
+          || st.evidenceListedPhrase(s.text.trim(), a[1]!.id, b) !== null;
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.schema-head-ref': {
         const s = ctx.sentence!;
-        const hit = s.clauses.some((cl) => cl.tokens.some((t) => { b.tick(); return t.kind === 'word' && !t.isValue && st.b1TokenInCategory(t, a[0]!.id, b); }));
+        const hit = s.clauses.some((cl) => cl.tokens.some((t) => { b.tick(); return t.kind === 'word' && !t.isValue && st.evidenceTokenInCategory(t, a[0]!.id, b); }));
         return { hit, offset: s.start, clauseId: s.sentenceId };
       }
       case 'evidence.blk.han-third-party': {
         const cl = ctx.clause!, toks = plainTokensOfClause(cl, b);
         if (toks.length === 0 || toks[0]!.isValue || toks[0]!.kind !== 'cjk') return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         const text = cl.text.trim();
-        if (st.b1ListedPhrase(text, a[0]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
+        if (st.evidenceListedPhrase(text, a[0]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         const slot = st.chineseDirectiveSlotFromTextWithConfig(text, zhDirCfgFromArgs(a, 1, 6, 7), b);
         return { hit: slot === null, clauseId: cl.clauseId, offset: cl.start };
       }
@@ -518,14 +518,14 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
         const cl = ctx.clause!, plain = plainTokensOfClause(cl, b);
         if (plain.length > 0 && plain[0]!.isValue) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         const text = cl.text.trim();
-        if (!st.b1ListedPhrase(text, a[0]!.id, b) && !st.b1ListedPhrase(text, a[1]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
+        if (!st.evidenceListedPhrase(text, a[0]!.id, b) && !st.evidenceListedPhrase(text, a[1]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         return { hit: zhTextStartsWithThirdParty(text, zhFirstThirdCfgFromClauseArgs(a), b), clauseId: cl.clauseId, offset: cl.start };
       }
       case 'evidence.blk.vendor-origin': {
         const cl = ctx.clause!;
         if (!cl.valuePresent) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         const toks = plainTokensOfClause(cl, b);
-        if (st.b1ListedPhrase(cl.text.trim(), a[0]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
+        if (st.evidenceListedPhrase(cl.text.trim(), a[0]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         const vpSet = C.setForArg(a[1]!.id);
         for (let i = 0; i < toks.length - 1; i++) {
           b.tick();
@@ -558,13 +558,13 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
           b.tick();
           const after = text.slice(it.pos + it.len).trim();
           if (!after) continue;
-          if (st.b1ListedPhrase(after, a[2]!.id, b)) continue;
-          if (st.b1ListedPhrase(after, a[3]!.id, b)) continue;
-          if (st.b1ContainsPhrase(after, a[4]!.id, b)) return { hit: true, clauseId: cl.clauseId, offset: cl.start };
+          if (st.evidenceListedPhrase(after, a[2]!.id, b)) continue;
+          if (st.evidenceListedPhrase(after, a[3]!.id, b)) continue;
+          if (st.evidenceContainsPhrase(after, a[4]!.id, b)) return { hit: true, clauseId: cl.clauseId, offset: cl.start };
           const deIndex = after.indexOf(deS);
           if (deIndex >= 0) {
             const tail = after.slice(deIndex + deS.length);
-            if (!st.b1ListedPhrase(tail, a[6]!.id, b)) return { hit: true, clauseId: cl.clauseId, offset: cl.start };
+            if (!st.evidenceListedPhrase(tail, a[6]!.id, b)) return { hit: true, clauseId: cl.clauseId, offset: cl.start };
           }
         }
         return { hit: false, clauseId: cl.clauseId, offset: cl.start };
@@ -573,24 +573,24 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
         const cl = ctx.clause!, tokens = rawClauseTokens(cl);
         const first = tokens[0]!;
         if (first && first.kind === 'word' && C.setForArg(a[0]!.id).has(first.norm)
-          && tokens[1]! && tokens[1]!.kind === 'word' && st.b1TokenInCategory(tokens[1]!, a[1]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
+          && tokens[1]! && tokens[1]!.kind === 'word' && st.evidenceTokenInCategory(tokens[1]!, a[1]!.id, b)) return { hit: false, clauseId: cl.clauseId, offset: cl.start };
         let seenConj = false;
         for (const token of tokens) {
           b.tick();
           if (token.isValue || token.kind !== 'word') continue;
-          if (st.b1TokenInCategory(token, a[1]!.id, b)) { seenConj = true; continue; }
+          if (st.evidenceTokenInCategory(token, a[1]!.id, b)) { seenConj = true; continue; }
           if (!seenConj) continue;
-          if (st.b1TokenInCategory(token, a[2]!.id, b) || st.b1TokenInCategory(token, a[3]!.id, b)
-            || st.b1TokenInCategory(token, a[4]!.id, b) || tok.tokenIsInflectedClosedVerb(token.norm, undefined, b)
+          if (st.evidenceTokenInCategory(token, a[2]!.id, b) || st.evidenceTokenInCategory(token, a[3]!.id, b)
+            || st.evidenceTokenInCategory(token, a[4]!.id, b) || tok.tokenIsInflectedClosedVerb(token.norm, undefined, b)
             || isContentWord(token, b)) return { hit: true, clauseId: cl.clauseId, offset: cl.start };
         }
         return { hit: false, clauseId: cl.clauseId, offset: cl.start };
       }
       case 'evidence.blk.glued-or-trailing-gerund': {
         const cl = ctx.clause!;
-        const glued = st.b1TokensHaveAnomalousCue(cl.tokens, b)
-          || tok.b1SpanHasLeadingDetArticleGlue(cl.tokens, 0, cl.tokens.length, b)
-          || cl.tokens.some((t) => { b.tick(); return !t.isValue && t.kind === 'word' && tok.tokenHasB1GluedClosedStructure(t, b); });
+        const glued = st.evidenceTokensHaveAnomalousCue(cl.tokens, b)
+          || tok.evidenceSpanHasLeadingDetArticleGlue(cl.tokens, 0, cl.tokens.length, b)
+          || cl.tokens.some((t) => { b.tick(); return !t.isValue && t.kind === 'word' && tok.tokenHasEvidenceGluedClosedStructure(t, b); });
         let trailing = false;
         if (!glued) {
           const tokens = cl.tokens.filter((t) => t.kind !== 'punct');
@@ -627,7 +627,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
   }
 
   function externalSourceFrameScan(text: string, a: readonly BlockerRefArg[], maxWords: number, b: StepBudget): boolean {
-    const tokens = tok.tokenizeB1Capped(text, b).tokens;
+    const tokens = tok.tokenizeEvidenceCapped(text, b).tokens;
     for (let index = 0; index < tokens.length; index++) {
       b.tick();
       const token = tokens[index]!;
@@ -661,7 +661,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       const plain = plainTokensOfClause(cl, b);
       if (plain.length > 0 && plain[0]!.isValue) return false;
       const text = cl.text.trim();
-      if (!st.b1ListedPhrase(text, a[7]!.id, b) && !st.b1ListedPhrase(text, a[19]!.id, b)) return false;
+      if (!st.evidenceListedPhrase(text, a[7]!.id, b) && !st.evidenceListedPhrase(text, a[19]!.id, b)) return false;
       return zhStartsThird(text);
     };
 
@@ -677,7 +677,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       b.tick();
       if (token.isValue) break;
       if (token.kind === 'word' && youSet.has(token.norm) && profile !== 'skill') return true;
-      if (token.kind === 'word' && st.b1TokenInCategory(token, a[5]!.id, b)) return true;
+      if (token.kind === 'word' && st.evidenceTokenInCategory(token, a[5]!.id, b)) return true;
       if (isContentWord(token, b)) return true;
     }
     return false;
@@ -719,14 +719,14 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     const site = siteConfig(builtinId);
     return runBlockerSiteBuiltin(builtinId, site.args, site.entry.blockerSpec!, site.ints, ctx, budget);
   }
-  function b1HasUnsupportedToken(token: LexiconToken, b: StepBudget = localB()): boolean {
+  function evidenceHasUnsupportedToken(token: LexiconToken, b: StepBudget = localB()): boolean {
     const budget = localB(b);
     const site = siteConfig('evidence.blk.unsupported');
     return b1HasUnsupportedTokenWithArgs(token, site.args, budget);
   }
-  function sentenceHasB1UnsupportedContent(sentence: SentenceView, b: StepBudget = localB()): boolean {
+  function sentenceHasEvidenceUnsupportedContent(sentence: SentenceView, b: StepBudget = localB()): boolean {
     const budget = localB(b);
-    return sentence.clauses.some((clause) => clause.tokens.some((token) => { budget.tick(); return b1HasUnsupportedToken(token, budget); }));
+    return sentence.clauses.some((clause) => clause.tokens.some((token) => { budget.tick(); return evidenceHasUnsupportedToken(token, budget); }));
   }
   function sentenceHelper(builtinId: string, sentence: SentenceView, b: StepBudget = localB()): boolean {
     return evalBuiltinForHelper(builtinId, { text: sentence.text, value: undefined, trimmed: sentence.text, profile: 'assertion', sentence }, b).hit;
@@ -734,47 +734,47 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
   function clauseHelper(builtinId: string, clause: ClauseView, b: StepBudget = localB()): boolean {
     return evalBuiltinForHelper(builtinId, { text: clause.text, value: undefined, trimmed: clause.text, profile: 'assertion', clause }, b).hit;
   }
-  function clauseHasB1HanThirdPartySubject(clause: ClauseView, b: StepBudget = localB()): boolean { return clauseHelper('evidence.blk.han-third-party', clause, b); }
-  function clauseHasB1VendorOrigin(clause: ClauseView, b: StepBudget = localB()): boolean { return clauseHelper('evidence.blk.vendor-origin', clause, b); }
-  function hasB1NegationCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.negation', sentence, b); }
-  function hasB1HistoryCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.history', sentence, b); }
-  function hasB1QuestionCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.question', sentence, b); }
-  function hasB1ConditionalCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.conditional', sentence, b); }
-  function hasB1ModalCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.modal', sentence, b); }
-  function sentenceHasB1PassiveByAttribution(sentence: SentenceView, b: StepBudget = localB()): boolean {
+  function clauseHasEvidenceHanThirdPartySubject(clause: ClauseView, b: StepBudget = localB()): boolean { return clauseHelper('evidence.blk.han-third-party', clause, b); }
+  function clauseHasEvidenceVendorOrigin(clause: ClauseView, b: StepBudget = localB()): boolean { return clauseHelper('evidence.blk.vendor-origin', clause, b); }
+  function hasEvidenceNegationCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.negation', sentence, b); }
+  function hasEvidenceHistoryCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.history', sentence, b); }
+  function hasEvidenceQuestionCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.question', sentence, b); }
+  function hasEvidenceConditionalCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.conditional', sentence, b); }
+  function hasEvidenceModalCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.modal', sentence, b); }
+  function sentenceHasEvidencePassiveByAttribution(sentence: SentenceView, b: StepBudget = localB()): boolean {
     const budget = localB(b);
     const site = siteConfig('evidence.blk.passive-by');
     return passiveByCheck(sentence, site.args, budget);
   }
-  function sentenceHasB1ThirdPartyPossessive(sentence: SentenceView, b: StepBudget = localB()): boolean {
+  function sentenceHasEvidenceThirdPartyPossessive(sentence: SentenceView, b: StepBudget = localB()): boolean {
     const budget = localB(b);
     const site = siteConfig('evidence.blk.possessive-owner');
-    return possessiveOwnerScan(tok.foldB1SurfaceText(sentence.text, budget), site.args, site.ints, budget);
+    return possessiveOwnerScan(tok.foldEvidenceSurfaceText(sentence.text, budget), site.args, site.ints, budget);
   }
-  function sentenceHasB1PrepositionalAttribution(sentence: SentenceView, b: StepBudget = localB()): boolean {
+  function sentenceHasEvidencePrepositionalAttribution(sentence: SentenceView, b: StepBudget = localB()): boolean {
     const budget = localB(b);
     const site = siteConfig('evidence.blk.prep-attribution');
     return prepAttributionCheck(sentence, site.args, budget);
   }
-  function sentenceHasB1SchemaHeadReference(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.schema-head-ref', sentence, b); }
-  function sentenceHasB1ReportVerb(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.report-verb', sentence, b); }
-  function sentenceHasB1PerceptionCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.perception', sentence, b); }
-  function b1SentenceHasFirstPersonMarker(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.first-person-marker', sentence, b); }
-  function collectStructuralBlockerHits(text: string, assertedValue: string | undefined, profile: string, b: StepBudget = localB()): B1BlockerHit[] {
+  function sentenceHasEvidenceSchemaHeadReference(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.schema-head-ref', sentence, b); }
+  function sentenceHasEvidenceReportVerb(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.report-verb', sentence, b); }
+  function sentenceHasEvidencePerceptionCue(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.perception', sentence, b); }
+  function evidenceSentenceHasFirstPersonMarker(sentence: SentenceView, b: StepBudget = localB()): boolean { return sentenceHelper('evidence.blk.first-person-marker', sentence, b); }
+  function collectStructuralBlockerHits(text: string, assertedValue: string | undefined, profile: string, b: StepBudget = localB()): BlockerHit[] {
     return collectStructuralOnly(text, assertedValue, profile, b);
   }
-  function textHasB1ExternalSourceFrame(text: string, b: StepBudget = localB()): boolean {
+  function textHasEvidenceExternalSourceFrame(text: string, b: StepBudget = localB()): boolean {
     const budget = localB(b);
     const site = siteConfig('evidence.fmt.external-source');
     return externalSourceFrameScan(text, site.args, site.ints[0]!, budget);
   }
-  function collectFormattingBlockerHits(text: string, trimmed: string, assertedValue: string | undefined, b: StepBudget = localB()): B1BlockerHit[] {
+  function collectFormattingBlockerHits(text: string, trimmed: string, assertedValue: string | undefined, b: StepBudget = localB()): BlockerHit[] {
     return formattingHitsOnly(text, assertedValue, trimmed, b);
   }
 
-  function collectB1Blockers(text: string, assertedValue: string | undefined, trimmed: string, profile: string, b: StepBudget = localB()): B1BlockerCollection {
+  function collectEvidenceBlockers(text: string, assertedValue: string | undefined, trimmed: string, profile: string, b: StepBudget = localB()): BlockerCollection {
     b = localB(b);
-    const raw: B1BlockerHit[] = [];
+    const raw: BlockerHit[] = [];
     const valueCtx = { text, value: assertedValue, trimmed, profile };
     for (const id of C.policy.schedules.blockerPhaseValuePre) {
       b.tick();
@@ -788,7 +788,7 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
       if (r.hit) raw.push({ code: r.code || entry.blockerSpec!.code, clauseId: r.clauseId || 's0c0', offset: r.offset !== undefined ? Math.max(0, r.offset) : 0 });
     }
 
-    const sentences = st.parseB1Structure(text, assertedValue, b);
+    const sentences = st.parseEvidenceStructure(text, assertedValue, b);
     const hasDeclaredValue = typeof assertedValue === 'string' && assertedValue.trim().length > 0;
     const hasAnchor = sentences.some((s) => { b.tick(); return s.valuePresent; });
     const firstAnchor = sentences.findIndex((s) => s.valuePresent);
@@ -836,10 +836,10 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     return { hits: cappedHits, capped: true, rawCount: raw.length };
   }
 
-  function collectStructuralOnly(text: string, assertedValue: string | undefined, profile: string, b: StepBudget = localB()): B1BlockerHit[] {
+  function collectStructuralOnly(text: string, assertedValue: string | undefined, profile: string, b: StepBudget = localB()): BlockerHit[] {
     b = localB(b);
-    const raw: B1BlockerHit[] = [];
-    const sentences = st.parseB1Structure(text, assertedValue, b);
+    const raw: BlockerHit[] = [];
+    const sentences = st.parseEvidenceStructure(text, assertedValue, b);
     const hasDeclaredValue = typeof assertedValue === 'string' && assertedValue.trim().length > 0;
     const hasAnchor = sentences.some((s) => s.valuePresent);
     const firstAnchor = sentences.findIndex((s) => s.valuePresent);
@@ -856,9 +856,9 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     }
     return raw;
   }
-  function formattingHitsOnly(text: string, assertedValue: string | undefined, trimmed: string, b: StepBudget = localB()): B1BlockerHit[] {
+  function formattingHitsOnly(text: string, assertedValue: string | undefined, trimmed: string, b: StepBudget = localB()): BlockerHit[] {
     b = localB(b);
-    const raw: B1BlockerHit[] = [];
+    const raw: BlockerHit[] = [];
     for (const id of C.policy.schedules.blockerPhaseFormatting) {
       const entry = C.getEntry(id)!, r = evalSiteEntry(entry, { text, value: assertedValue, trimmed, profile: 'assertion' }, b);
       if (r.hit) raw.push({ code: r.code || entry.blockerSpec!.code, clauseId: r.clauseId || 's0c0', offset: Math.max(0, r.offset !== undefined ? r.offset : 0) });
@@ -866,11 +866,11 @@ export function createBlockerCore(C: LexiconView, tok: TokenizerCore, st: Struct
     return raw;
   }
   return {
-    collectB1Blockers, collectStructuralOnly, formattingHitsOnly, runBlockerSiteBuiltin, evalSiteEntry,
-    b1HasUnsupportedToken, sentenceHasB1UnsupportedContent, clauseHasB1HanThirdPartySubject, clauseHasB1VendorOrigin,
-    hasB1NegationCue, hasB1HistoryCue, hasB1QuestionCue, hasB1ConditionalCue, hasB1ModalCue,
-    sentenceHasB1PassiveByAttribution, sentenceHasB1ThirdPartyPossessive, sentenceHasB1PrepositionalAttribution,
-    sentenceHasB1SchemaHeadReference, sentenceHasB1ReportVerb, sentenceHasB1PerceptionCue, b1SentenceHasFirstPersonMarker,
-    collectStructuralBlockerHits, textHasB1ExternalSourceFrame, collectFormattingBlockerHits,
+    collectEvidenceBlockers, collectStructuralOnly, formattingHitsOnly, runBlockerSiteBuiltin, evalSiteEntry,
+    evidenceHasUnsupportedToken, sentenceHasEvidenceUnsupportedContent, clauseHasEvidenceHanThirdPartySubject, clauseHasEvidenceVendorOrigin,
+    hasEvidenceNegationCue, hasEvidenceHistoryCue, hasEvidenceQuestionCue, hasEvidenceConditionalCue, hasEvidenceModalCue,
+    sentenceHasEvidencePassiveByAttribution, sentenceHasEvidenceThirdPartyPossessive, sentenceHasEvidencePrepositionalAttribution,
+    sentenceHasEvidenceSchemaHeadReference, sentenceHasEvidenceReportVerb, sentenceHasEvidencePerceptionCue, evidenceSentenceHasFirstPersonMarker,
+    collectStructuralBlockerHits, textHasEvidenceExternalSourceFrame, collectFormattingBlockerHits,
   };
 }

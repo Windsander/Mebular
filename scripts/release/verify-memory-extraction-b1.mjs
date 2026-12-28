@@ -20,6 +20,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  PROTECTED_FILE_PINS, ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+  ROLE_POLICY_REL, ROLE_POLICY_BEFORE_SHA256, ROLE_POLICY_N1_SHA256,
+  INTEGRATION_TEST_REL as CD_INTEGRATION_TEST_REL,
+  INTEGRATION_TEST_BEFORE_SHA256, INTEGRATION_TEST_N1_SHA256,
+  readAndValidateProtectedLedger, reverseN1IntegrationIdentifiers,
+} from '../evidence/n1-protected-manifest.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(__filename), '..', '..');
@@ -90,6 +97,21 @@ const U1_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/u1-verify-tokenizer-300k.mjs',
   'scripts/evidence/zero-change-protected-files.json',
 ]);
+const N1_VERIFICATION_FILES = Object.freeze([
+  'scripts/evidence/n1-naming-mapping-table.json',
+  'scripts/evidence/n1-unified-lexicon-v4.schema.json',
+  'scripts/evidence/n1-verify-gn1-naming.mjs',
+  'docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json',
+  'docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json',
+  'docs/design/0.4.0-unified-lexicon/n1/n1-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json',
+  'docs/design/0.4.0-unified-lexicon/n1/category-registry.json',
+  'docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md',
+  'docs/design/0.4.0-unified-lexicon/n1/track-b-p1-1-attack-reproduction.json',
+  'scripts/evidence/n1-build-evidence.mjs',
+  'scripts/evidence/n1-protected-manifest.mjs',
+]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
 const U1_CI_WORKFLOW_SHA256 = '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2';
 const U1_CI_SCOPE_FILES = Object.freeze([
@@ -122,6 +144,11 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence.ts',
   ...UNIFIED_LEXICON_MODULE_PATHS,
   'packages/memory-runtime/src/sidecar/role-policy.ts',
+  'packages/memory-runtime/src/sidecar/b1-ingest.ts',
+  'packages/memory-runtime/src/sidecar/candidates.ts',
+  'packages/memory-runtime/src/sidecar/ingest.ts',
+  'packages/memory-runtime/src/sidecar/recall.ts',
+  'packages/memory-runtime/src/sidecar/index.ts',
   'packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts',
   'packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts',
   'packages/memory-runtime/tests/sidecar/evidence-properties.test.ts',
@@ -133,18 +160,22 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   ...UNIFIED_LEXICON_MODULE_PATHS,
   ...UNIFIED_LEXICON_DOC_PATHS,
   ...U1_VERIFICATION_FILES,
+  ...N1_VERIFICATION_FILES,
   ...U1_CI_SCOPE_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
 const W1_INTEGRATION_PATCHED_SHA256 = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
+const W1_INTEGRATION_N1_SHA256 = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
+const U1_BASELINE_COMMIT = '5f55d1d39636114cbca6a3cadbd0eb158008237b';
+const W1_ROLE_POLICY_BASE_SHA256 = '73c94a7a95c2169a928f50dbd875502978a1d3fb47bd33c7b89252796de878f0';
 const W1_AB_TEST_REL = 'tests/mcp/memory-capability-ab.test.mjs';
 const W1_AB_TEST_SHA256 = '44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a';
 const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.ts';
 const W1_NORMALIZATION_SHA256 = '301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0';
 const W1_EVIDENCE_DECISION_REL = 'packages/memory-runtime/src/sidecar/evidence/decision.ts';
 // Base tree hash excluding the authorized U1 file set (including .github/workflows/ci.yml added by the 35m CI timeout fix).
-const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = 'db5401ce7340357abf8891bb8e09ab1ff983aec8b1843d1ec09ae6488c028f43';
+const W1_BASE_NON_AUTHORIZED_TREE_SHA256 = '1cfa5d0f6357e7e2d9282dbccf78d41dd95ffc2e48633ab280cf7af73de0a605';
 const W1_OLD_TUPLE_LINE = "      ['predicate_quote_mismatch', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_NEW_TUPLE_LINE = "      ['pasted_external_content_untrusted', { entity: 'user', preferenceType: 'editor', value: 'a text tool' }, 'I use a text tool'],";
 const W1_OLD_NEXT_ID_LINE = "  return `${prefix}_${seq}_${Date.now().toString(36)}`;";
@@ -358,6 +389,12 @@ function w1TupleIntegrationPatchConstraint(baseText, patchedText) {
   return { ok, checks, addedLineCount };
 }
 
+function w1RevertN1IntegrationIdentifierRename(patchedText) {
+  return patchedText
+    .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
+    .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+}
+
 function verifyW1ScopeStatic() {
   const baseExists = gitRefExists(`${W1_GIT_BASE}^{commit}`);
   let changedFiles = [];
@@ -394,24 +431,39 @@ function verifyW1ScopeStatic() {
   const currentIntegBuf = readFileSync(join(ROOT, W1_INTEGRATION_TEST_REL));
   const currentIntegSha = sha256Buffer(currentIntegBuf);
   let integrationOk = false;
+  let n1IntegrationCodemodOk = false;
+  let integrationProjectionSha256 = null;
   if (baseExists && !changedFiles.includes(W1_INTEGRATION_TEST_REL)) {
     integrationOk = currentIntegSha === W1_INTEGRATION_BASE_SHA256;
+    integrationProjectionSha256 = currentIntegSha;
   } else if (!baseExists && currentIntegSha === W1_INTEGRATION_BASE_SHA256) {
     integrationOk = true;
+    integrationProjectionSha256 = currentIntegSha;
   } else {
-    assert(currentIntegSha === W1_INTEGRATION_PATCHED_SHA256, 'W1 integration test patched sha256 pin');
+    let w1PatchedText;
+    if (currentIntegSha === W1_INTEGRATION_N1_SHA256) {
+      w1PatchedText = w1RevertN1IntegrationIdentifierRename(currentIntegBuf.toString('utf8'));
+      assert(sha256Buffer(Buffer.from(w1PatchedText, 'utf8')) === W1_INTEGRATION_PATCHED_SHA256,
+        'N1 integration test reverse-projected sha256 must equal W1 patched pin (CD-N1-01)');
+      n1IntegrationCodemodOk = true;
+    } else {
+      assert(currentIntegSha === W1_INTEGRATION_PATCHED_SHA256, 'W1 integration test patched sha256 pin');
+      w1PatchedText = currentIntegBuf.toString('utf8');
+    }
+    integrationProjectionSha256 = sha256Buffer(Buffer.from(w1PatchedText, 'utf8'));
+    assert(integrationProjectionSha256 === W1_INTEGRATION_PATCHED_SHA256, 'W1 integration test W1-patched projection sha256 pin');
     let baseText;
     if (baseExists) {
       const baseBuf = gitBuffer(['show', `${W1_GIT_BASE}:${W1_INTEGRATION_TEST_REL}`]);
       assert(sha256Buffer(baseBuf) === W1_INTEGRATION_BASE_SHA256, 'W1 integration test base sha256 pin');
       baseText = baseBuf.toString('utf8');
     } else {
-      baseText = w1RevertTupleIntegrationPatch(currentIntegBuf.toString('utf8'));
+      baseText = w1RevertTupleIntegrationPatch(w1PatchedText);
       assert(sha256Buffer(Buffer.from(baseText, 'utf8')) === W1_INTEGRATION_BASE_SHA256, 'W1 integration reverted base sha256 pin');
     }
-    const constraint = w1TupleIntegrationPatchConstraint(baseText, currentIntegBuf.toString('utf8'));
+    const constraint = w1TupleIntegrationPatchConstraint(baseText, w1PatchedText);
     assert(constraint.ok, `W1 integration tuple patch constraint failed: ${JSON.stringify(constraint.checks)}`);
-    integrationOk = constraint.ok === true && currentIntegSha === W1_INTEGRATION_PATCHED_SHA256;
+    integrationOk = constraint.ok === true && integrationProjectionSha256 === W1_INTEGRATION_PATCHED_SHA256;
   }
   assert(integrationOk, 'W1 integration test tuple patch scope');
 
@@ -458,6 +510,44 @@ function verifyW1ScopeStatic() {
   const normalizationOk = normSha === W1_NORMALIZATION_SHA256 && normBaseOk;
   assert(normalizationOk, 'W1 normalization.ts sha256 pin and zero diff');
 
+  // N1 Track B P1-1 fail-closed protected boundary: validate writable ledger against hardcoded pins,
+  // pin ledger bytes and role-policy/integration after-shas, and verify git base role-policy when history exists.
+  const protectedLedgerValidation = readAndValidateProtectedLedger(ROOT);
+  assert(protectedLedgerValidation.ok,
+    `protected ledger integrity pin failed (sha=${protectedLedgerValidation.sha256} expected=${ZERO_CHANGE_PROTECTED_LEDGER_SHA256}): ${protectedLedgerValidation.errors.join('; ')}`);
+  assert(protectedLedgerValidation.sha256 === ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+    `ZERO_CHANGE_PROTECTED_LEDGER_SHA256_MISMATCH: expected=${ZERO_CHANGE_PROTECTED_LEDGER_SHA256} actual=${protectedLedgerValidation.sha256}`);
+  assert(protectedLedgerValidation.shape?.count === PROTECTED_FILE_PINS.length,
+    `protected ledger count mismatch: expected=${PROTECTED_FILE_PINS.length} actual=${String(protectedLedgerValidation.shape?.count)}`);
+  for (const pin of PROTECTED_FILE_PINS) {
+    const abs = join(ROOT, pin.path);
+    assert(existsSync(abs), `protected file missing: ${pin.path}`);
+    const actualSha = sha256File(abs);
+    assert(actualSha === pin.afterSha256,
+      `PROTECTED_FILE_PIN_MISMATCH:${pin.path} expected=${pin.afterSha256} actual=${actualSha}`);
+  }
+  const rolePolicyCurrentSha = sha256File(join(ROOT, ROLE_POLICY_REL));
+  assert(rolePolicyCurrentSha === ROLE_POLICY_N1_SHA256,
+    `ROLE_POLICY_N1_SHA256_MISMATCH: expected=${ROLE_POLICY_N1_SHA256} actual=${rolePolicyCurrentSha}`);
+  const integrationTestCurrentSha = sha256File(join(ROOT, W1_INTEGRATION_TEST_REL));
+  assert(W1_INTEGRATION_TEST_REL === CD_INTEGRATION_TEST_REL && integrationTestCurrentSha === INTEGRATION_TEST_N1_SHA256,
+    `INTEGRATION_TEST_N1_SHA256_MISMATCH: expected=${INTEGRATION_TEST_N1_SHA256} actual=${integrationTestCurrentSha}`);
+  const integrationReverseSha = sha256Buffer(Buffer.from(reverseN1IntegrationIdentifiers(readFileSync(join(ROOT, W1_INTEGRATION_TEST_REL), 'utf8')), 'utf8'));
+  assert(integrationReverseSha === INTEGRATION_TEST_BEFORE_SHA256,
+    `INTEGRATION_TEST_REVERSE_PROJECTION_MISMATCH: expected=${INTEGRATION_TEST_BEFORE_SHA256} actual=${integrationReverseSha}`);
+  let rolePolicyBaseOk = true;
+  let rolePolicyBaseSha256 = ROLE_POLICY_BEFORE_SHA256;
+  if (baseExists) {
+    assert(gitRefExists(`${U1_BASELINE_COMMIT}^{commit}`), 'U1 baseline git object required for role-policy base pin');
+    const baseRoleBuf = gitBuffer(['show', `${U1_BASELINE_COMMIT}:${ROLE_POLICY_REL}`]);
+    rolePolicyBaseSha256 = sha256Buffer(baseRoleBuf);
+    assert(rolePolicyBaseSha256 === ROLE_POLICY_BEFORE_SHA256,
+      `ROLE_POLICY_BEFORE_SHA256_MISMATCH: expected=${ROLE_POLICY_BEFORE_SHA256} actual=${rolePolicyBaseSha256}`);
+    const w1RoleSha = sha256Buffer(gitBuffer(['show', `${W1_GIT_BASE}:${ROLE_POLICY_REL}`]));
+    assert(w1RoleSha === W1_ROLE_POLICY_BASE_SHA256,
+      `W1_ROLE_POLICY_BASE_SHA256_MISMATCH: expected=${W1_ROLE_POLICY_BASE_SHA256} actual=${w1RoleSha}`);
+  }
+
   const sidecarRoot = join(ROOT, 'packages/memory-runtime/src/sidecar');
   const sidecarRootTsFiles = readdirSync(sidecarRoot).filter((name) => name.endsWith('.ts')).sort();
   const lexiconDir = join(sidecarRoot, 'evidence', 'lexicon');
@@ -473,6 +563,19 @@ function verifyW1ScopeStatic() {
     changedFiles,
     whitelistOk,
     integrationOk,
+    integrationTestSha256: currentIntegSha,
+    integrationProjectionSha256,
+    n1IntegrationCodemodOk,
+    rolePolicyCurrentSha256: rolePolicyCurrentSha,
+    rolePolicyBaseSha256,
+    rolePolicyBeforeSha256: ROLE_POLICY_BEFORE_SHA256,
+    rolePolicyN1Sha256: ROLE_POLICY_N1_SHA256,
+    rolePolicyPinOk: true,
+    rolePolicyBaseOk,
+    protectedLedgerSha256: protectedLedgerValidation.sha256,
+    protectedLedgerPinOk: protectedLedgerValidation.ok,
+    protectedLedgerCount: protectedLedgerValidation.shape?.count,
+    protectedFilesPinOk: true,
     abOk,
     syncOk,
     normalizationOk,
@@ -771,7 +874,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   const sidecarAttestation = await import(pathToFileURL(join(tempOutDir, 'sidecar', 'provenance-attestation.js')).href);
   const sourceText = '😀 I use VS Code 编辑器';
   const sourceHash = sidecarHmac.canonicalSha256HexUtf8(sourceText);
-  const sourceChunkId = sidecarEvidence.computeB1SourceChunkId({
+  const sourceChunkId = sidecarEvidence.computeEvidenceSourceChunkId({
     agentId: 'opencode', threadId: 'th_v', messageId: 'm1', role: 'user', chunkIndex: 0, contentHash: sourceHash,
   });
   assert(sourceChunkId.startsWith('c_') && sourceChunkId.length === 42, 'sourceChunkId formula shape');
@@ -841,7 +944,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   // PR-3 S1 evidence engine basics: v4 grammar pin, tri-state decision, value guard core and role-policy.
   const makingChunk = (text, messageId, role = 'user') => {
     const contentHash = sidecarHmac.canonicalSha256HexUtf8(text);
-    const sourceChunkId = sidecarEvidence.computeB1SourceChunkId({
+    const sourceChunkId = sidecarEvidence.computeEvidenceSourceChunkId({
       agentId: 'opencode', threadId: 'th_v', messageId, role, chunkIndex: 0, contentHash,
     });
     return {
@@ -850,7 +953,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
       transcriptVisibleChars: text.length, transcriptTruncated: false,
     };
   };
-  const evaluateEvidence = (kind, chunk, quote, content, quoteKind = 'quote') => sidecarRole.evaluateB1Candidate({
+  const evaluateEvidence = (kind, chunk, quote, content, quoteKind = 'quote') => sidecarRole.evaluateEvidenceCandidate({
     kind,
     content,
     rawEvidence: [{
@@ -864,48 +967,48 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     receivedAt: 1000,
     runtimeUnicodeSupported: true,
   });
-  const grammarMeta = sidecarGrammar.b1GrammarMeta();
-  const grammarView = sidecarGrammar.B1_EVIDENCE_GRAMMAR_V1;
-  assert(grammarMeta.version === 'b1-evidence-grammar-v4'
+  const grammarMeta = sidecarGrammar.evidenceGrammarMeta();
+  const grammarView = sidecarGrammar.EVIDENCE_GRAMMAR_V1;
+  assert(grammarMeta.version === 'evidence-grammar-v4'
     && grammarMeta.hash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
     && grammarMeta.entries === 220 && grammarMeta.bytes === 3122 && grammarMeta.rules === 5,
   'PR-3 pinned grammar budget/hash');
-  assert(sidecarGrammar.B1_CATEGORY_META_HASH === 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0',
+  assert(sidecarGrammar.EVIDENCE_CATEGORY_META_HASH === 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0',
     'PR-3 pinned category metadata role/lang mapping hash');
   assert(Object.isFrozen(grammarView) && Object.isFrozen(grammarMeta)
     && !Object.values(grammarView).some((value) => value instanceof Set)
     && Object.isFrozen(grammarView.entries) && Object.isFrozen(grammarView.rules),
   'PR-3 grammar immutable view without writable Sets');
-  const pr3Direct = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code');
-  const pr3SelfPossessive = sidecarEvidence.classifyB1Evidence('My editor is VS Code', 'VS Code');
-  const pr3Skill = sidecarEvidence.classifyB1Evidence('Please use Vim', 'Vim', { profile: 'skill' });
-  const pr3NotDirect = sidecarEvidence.classifyB1Evidence("John's decision. My editor is VS Code.", 'My editor is VS Code');
-  const pr3Undecided = sidecarEvidence.classifyB1Evidence('VS Code is fast', 'VS Code');
-  assert(pr3Direct.outcome === 'direct' && pr3Direct.ruleId === 'b1-auth-v1:S1_FIRST_PERSON_ASSERTION'
+  const pr3Direct = sidecarEvidence.classifyEvidence('I use VS Code', 'VS Code');
+  const pr3SelfPossessive = sidecarEvidence.classifyEvidence('My editor is VS Code', 'VS Code');
+  const pr3Skill = sidecarEvidence.classifyEvidence('Please use Vim', 'Vim', { profile: 'skill' });
+  const pr3NotDirect = sidecarEvidence.classifyEvidence("John's decision. My editor is VS Code.", 'My editor is VS Code');
+  const pr3Undecided = sidecarEvidence.classifyEvidence('VS Code is fast', 'VS Code');
+  assert(pr3Direct.outcome === 'direct' && pr3Direct.ruleId === 'evidence-auth-v1:S1_FIRST_PERSON_ASSERTION'
     && pr3Direct.supports.some((support) => support.code === 'S1_FIRST_PERSON_ASSERTION')
     && pr3Direct.blockers.length === 0, 'PR-3 S1 direct decision');
-  assert(pr3SelfPossessive.outcome === 'direct' && pr3SelfPossessive.ruleId === 'b1-auth-v1:S2_SELF_POSSESSIVE', 'PR-3 S2 direct decision');
-  assert(pr3Skill.outcome === 'direct' && pr3Skill.ruleId === 'b1-auth-v1:S4_DIRECTIVE', 'PR-3 S4 directive decision');
+  assert(pr3SelfPossessive.outcome === 'direct' && pr3SelfPossessive.ruleId === 'evidence-auth-v1:S2_SELF_POSSESSIVE', 'PR-3 S2 direct decision');
+  assert(pr3Skill.outcome === 'direct' && pr3Skill.ruleId === 'evidence-auth-v1:S4_DIRECTIVE', 'PR-3 S4 directive decision');
   assert(pr3NotDirect.outcome === 'not_direct' && pr3NotDirect.blockers.length > 0, 'PR-3 hard blocker decision');
   assert(pr3Undecided.outcome === 'undecided' && pr3Undecided.reason === 'NO_POSITIVE_SUPPORT'
     && pr3Undecided.blockers.length === 0, 'PR-3 undecided decision');
-  assert(pr3Direct.grammarVersion === 'b1-evidence-grammar-v4' && pr3Direct.grammarHash === grammarMeta.hash, 'PR-3 grammar version/hash');
-  assert(sidecarEvidence.classifyB1Directness('I use VS Code', 'VS Code').trusted === true, 'PR-3 legacy direct compat');
-  assert(sidecarEvidence.classifyB1Directness('VS Code is fast', 'VS Code').ruleId === 'missing_direct_support', 'PR-3 legacy undecided fail-closed');
+  assert(pr3Direct.grammarVersion === 'evidence-grammar-v4' && pr3Direct.grammarHash === grammarMeta.hash, 'PR-3 grammar version/hash');
+  assert(sidecarEvidence.classifyEvidenceDirectness('I use VS Code', 'VS Code').trusted === true, 'PR-3 legacy direct compat');
+  assert(sidecarEvidence.classifyEvidenceDirectness('VS Code is fast', 'VS Code').ruleId === 'missing_direct_support', 'PR-3 legacy undecided fail-closed');
   assert(sidecarEvidence.routeUndecided(pr3Undecided) === 'stage2_eligible'
     && sidecarEvidence.routeUndecided(pr3Direct) === 'none'
     && sidecarEvidence.routeUndecided(pr3NotDirect) === 'none', 'PR-3 Stage-2 route guard direct/not_direct never routed');
-  assert(sidecarEvidence.parseB1Stage2Output({ output: 'observation_only' }) === 'observation_only'
-    && sidecarEvidence.parseB1Stage2Output({ output: 'reject', confidence: 0.99 }) === 'abstain'
-    && sidecarEvidence.parseB1Stage2Output({ output: 'observation_only', extra: true }) === 'abstain'
+  assert(sidecarEvidence.parseEvidenceStage2Output({ output: 'observation_only' }) === 'observation_only'
+    && sidecarEvidence.parseEvidenceStage2Output({ output: 'reject', confidence: 0.99 }) === 'abstain'
+    && sidecarEvidence.parseEvidenceStage2Output({ output: 'observation_only', extra: true }) === 'abstain'
     && sidecarEvidence.stage2OutputCanGrantExplicit('observation_only') === false, 'PR-3 Stage-2 schema/authority guard');
-  const pr3ValueCore = sidecarTokenizer.isB1P2DbOpaqueAtomV3('canvas') === true
-    && sidecarTokenizer.isB1P2DbOpaqueAtomV3('GoLand') === true
-    && sidecarTokenizer.isB1P2DbOpaqueAtomV3('VStheCode') === false
-    && sidecarTokenizer.b1ValueTextHasBlockedStructure('canvas') === false
-    && sidecarTokenizer.b1ValueTextHasBlockedStructure('VStheCode') === true
-    && sidecarEvidence.classifyB1Evidence('I use canvas', 'canvas').outcome === 'direct'
-    && sidecarEvidence.classifyB1Evidence('I use VStheCode', 'VStheCode').outcome === 'not_direct';
+  const pr3ValueCore = sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3('canvas') === true
+    && sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3('GoLand') === true
+    && sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3('VStheCode') === false
+    && sidecarTokenizer.evidenceValueTextHasBlockedStructure('canvas') === false
+    && sidecarTokenizer.evidenceValueTextHasBlockedStructure('VStheCode') === true
+    && sidecarEvidence.classifyEvidence('I use canvas', 'canvas').outcome === 'direct'
+    && sidecarEvidence.classifyEvidence('I use VStheCode', 'VStheCode').outcome === 'not_direct';
   assert(pr3ValueCore, 'PR-3 single-group predicate/value guard core');
   const pr3DirectEval = evaluateEvidence('preference', makingChunk('I use VS Code', 'm_pr3_direct'), 'I use VS Code', {
     entity: 'user', preferenceType: 'editor', value: 'VS Code',
@@ -935,7 +1038,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     entity: 'user', preferenceType: 'editor', value: 'VS Code',
   }, 'summary');
   assert(!pr3SummaryEval.ok && !('confirmation' in pr3SummaryEval), 'PR-3 summary-only evidence rejected');
-  const pr3HugeContext = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code', {
+  const pr3HugeContext = sidecarEvidence.classifyEvidence('I use VS Code', 'VS Code', {
     chunk: { text: '```\n' + 'x'.repeat(100000) },
     quoteKind: 'quote',
     meta: { spanStart: 0, spanEnd: 14 },
@@ -966,7 +1069,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     { text: "John's editor is not Brin because it is dark https://x.yz", value: 'Brin', mustContain: ['URL', 'NEGATION', 'THIRD_PARTY_OWNER'] },
   ];
   for (const vector of q4MultiVectors) {
-    const decision = sidecarEvidence.classifyB1Evidence(vector.text, vector.value);
+    const decision = sidecarEvidence.classifyEvidence(vector.text, vector.value);
     const codes = decision.blockers.map((blocker) => blocker.code);
     const expectedPrimary = primaryCodeOf(decision);
     q4Ok = q4Ok
@@ -977,8 +1080,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
       && vector.mustContain.every((code) => codes.includes(code))
       && expectedPrimary !== undefined
       && decision.reason === expectedPrimary
-      && decision.ruleId === `b1-auth-v1:${expectedPrimary}`
-      && sidecarEvidence.classifyB1Directness(vector.text, vector.value).trusted === false;
+      && decision.ruleId === `evidence-auth-v1:${expectedPrimary}`
+      && sidecarEvidence.classifyEvidenceDirectness(vector.text, vector.value).trusted === false;
     if (vector.firstCollected !== undefined) {
       q4Ok = q4Ok && decision.blockers[0].code === vector.firstCollected;
     }
@@ -990,33 +1093,33 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     ['I use Zed and Vim', 'Zed', 'THIRD_PARTY_MATRIX_EMBEDDED'],
   ];
   for (const [text, value, expectedCode] of q4SingleVectors) {
-    const decision = sidecarEvidence.classifyB1Evidence(text, value);
+    const decision = sidecarEvidence.classifyEvidence(text, value);
     q4Ok = q4Ok
       && decision.outcome === 'not_direct'
       && decision.blockers.length === 1
       && decision.blockers[0].code === expectedCode
       && decision.reason === decision.blockers[0].code
       && decision.reason === expectedCode
-      && decision.ruleId === `b1-auth-v1:${expectedCode}`;
+      && decision.ruleId === `evidence-auth-v1:${expectedCode}`;
   }
   const q4MultiBlockerPriorityAndSingleReason = q4Ok === true;
   assert(q4MultiBlockerPriorityAndSingleReason, 'W1 Q4 multi-blocker priority + single-cause reason');
 
-  const directnessFn = /export function classifyB1Directness\([\s\S]*?\n\}/u.exec(decisionSource);
+  const directnessFn = /export function classifyEvidenceDirectness\([\s\S]*?\n\}/u.exec(decisionSource);
   const directnessBody = directnessFn ? directnessFn[0] : '';
   const countIn = (text, needle) => text.split(needle).length - 1;
-  const q6SkillDecision = sidecarEvidence.classifyB1Evidence('Please use Zed', 'Zed', { profile: 'skill' });
-  const q6LegacyDecision = sidecarEvidence.classifyB1Directness('Please use Zed', 'Zed');
-  const q6LegacyOptionDecision = sidecarEvidence.classifyB1Directness('Please use Zed', 'Zed', { requireDirectSupport: false });
-  const q6DirectDecision = sidecarEvidence.classifyB1Directness('I use Zed', 'Zed');
-  const q6DirectOptionDecision = sidecarEvidence.classifyB1Directness('I use Zed', 'Zed', { requireDirectSupport: false });
+  const q6SkillDecision = sidecarEvidence.classifyEvidence('Please use Zed', 'Zed', { profile: 'skill' });
+  const q6LegacyDecision = sidecarEvidence.classifyEvidenceDirectness('Please use Zed', 'Zed');
+  const q6LegacyOptionDecision = sidecarEvidence.classifyEvidenceDirectness('Please use Zed', 'Zed', { requireDirectSupport: false });
+  const q6DirectDecision = sidecarEvidence.classifyEvidenceDirectness('I use Zed', 'Zed');
+  const q6DirectOptionDecision = sidecarEvidence.classifyEvidenceDirectness('I use Zed', 'Zed', { requireDirectSupport: false });
   const q6LegacyAssertionProfile = directnessBody.length > 0
-    && countIn(directnessBody, 'classifyB1Evidence(') === 2
+    && countIn(directnessBody, 'classifyEvidence(') === 2
     && countIn(directnessBody, "{ profile: 'assertion' }") === 2
     && !directnessBody.includes("{ profile: 'skill' }")
-    && sidecarEvidence.classifyB1Directness.length === 3
+    && sidecarEvidence.classifyEvidenceDirectness.length === 3
     && q6SkillDecision.outcome === 'direct'
-    && q6SkillDecision.ruleId === 'b1-auth-v1:S4_DIRECTIVE'
+    && q6SkillDecision.ruleId === 'evidence-auth-v1:S4_DIRECTIVE'
     && q6LegacyDecision.trusted === false
     && q6LegacyDecision.ruleId === 'missing_direct_support'
     && q6LegacyOptionDecision.trusted === false
@@ -1024,26 +1127,26 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && q6DirectOptionDecision.trusted === true;
   assert(q6LegacyAssertionProfile, 'W1 Q6 legacy assertion profile pin and behavior');
 
-  const q7TextDecision = sidecarEvidence.classifyB1Evidence(`I use ${'q'.repeat(9000)}`, 'Zed');
-  const q7TextDirectness = sidecarEvidence.classifyB1Directness(`I use ${'q'.repeat(9000)}`, 'Zed');
-  const q7ChunkDecision = sidecarEvidence.classifyB1Evidence('I use Zed', 'Zed', {
+  const q7TextDecision = sidecarEvidence.classifyEvidence(`I use ${'q'.repeat(9000)}`, 'Zed');
+  const q7TextDirectness = sidecarEvidence.classifyEvidenceDirectness(`I use ${'q'.repeat(9000)}`, 'Zed');
+  const q7ChunkDecision = sidecarEvidence.classifyEvidence('I use Zed', 'Zed', {
     chunk: { text: `I use Zed ${'z'.repeat(9000)}` },
     quoteKind: 'quote',
     meta: { spanStart: 0, spanEnd: 9 },
   });
-  const q7TokenDecision = sidecarEvidence.classifyB1Evidence(
+  const q7TokenDecision = sidecarEvidence.classifyEvidence(
     `I use Zed ${Array.from({ length: 300 }, (_, index) => `w${index}`).join(' ')}`,
     'Zed',
   );
   const q7OverValue = 'q'.repeat(8193);
-  const q7ValueDecision = sidecarEvidence.classifyB1Evidence('I use Zed', q7OverValue);
+  const q7ValueDecision = sidecarEvidence.classifyEvidence('I use Zed', q7OverValue);
   const q7ValueRole = evaluateEvidence('preference', makingChunk('I use Zed', 'm_q7_value'), 'I use Zed', {
     entity: 'user', preferenceType: 'editor', value: q7OverValue,
   });
-  const q7BothDecision = sidecarEvidence.classifyB1Evidence(`I use ${'q'.repeat(8193)}`, 'q'.repeat(8193));
+  const q7BothDecision = sidecarEvidence.classifyEvidence(`I use ${'q'.repeat(8193)}`, 'q'.repeat(8193));
   const q7TextOk = q7TextDecision.outcome === 'undecided'
     && q7TextDecision.reason === 'SCOPE_OR_TOKEN_CAP'
-    && q7TextDecision.ruleId === 'b1-auth-v1:SCOPE_OR_TOKEN_CAP'
+    && q7TextDecision.ruleId === 'evidence-auth-v1:SCOPE_OR_TOKEN_CAP'
     && q7TextDecision.blockers.length === 0
     && q7TextDecision.scope.blockerCount === 0
     && q7TextDecision.scope.capped === true
@@ -1053,13 +1156,13 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && q7TextDirectness.ruleId === 'scope_truncated';
   const q7ChunkOk = q7ChunkDecision.outcome === 'undecided'
     && q7ChunkDecision.reason === 'SCOPE_OR_TOKEN_CAP'
-    && q7ChunkDecision.ruleId === 'b1-auth-v1:SCOPE_OR_TOKEN_CAP'
+    && q7ChunkDecision.ruleId === 'evidence-auth-v1:SCOPE_OR_TOKEN_CAP'
     && q7ChunkDecision.blockers.length === 0
     && q7ChunkDecision.scope.capped === true
     && q7ChunkDecision.scope.truncated === true;
   const q7TokenOk = q7TokenDecision.outcome === 'undecided'
     && q7TokenDecision.reason === 'SCOPE_OR_TOKEN_CAP'
-    && q7TokenDecision.ruleId === 'b1-auth-v1:SCOPE_OR_TOKEN_CAP'
+    && q7TokenDecision.ruleId === 'evidence-auth-v1:SCOPE_OR_TOKEN_CAP'
     && q7TokenDecision.blockers.length === 0
     && q7TokenDecision.scope.capped === true
     && q7TokenDecision.scope.tokenCount === 256;
@@ -1068,9 +1171,9 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && q7ValueDecision.blockers.length === 1
     && q7ValueDecision.blockers[0].code === 'VALUE_IN_BLOCKED_CLAUSE'
     && q7ValueDecision.scope.capped === false
-    && sidecarTokenizer.b1ValueTextHasBlockedStructure(q7OverValue) === true
+    && sidecarTokenizer.evidenceValueTextHasBlockedStructure(q7OverValue) === true
     && sidecarEvidence.candidateValueMatchesQuote('preference', { value: q7OverValue }, 'I use Zed') === false
-    && sidecarEvidence.classifyB1Directness('I use Zed', q7OverValue).trusted === false
+    && sidecarEvidence.classifyEvidenceDirectness('I use Zed', q7OverValue).trusted === false
     && !q7ValueRole.ok && !('confirmation' in q7ValueRole);
   const q7BothOk = q7BothDecision.outcome === 'undecided'
     && q7BothDecision.reason === 'SCOPE_OR_TOKEN_CAP'
@@ -1136,8 +1239,8 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     modelExtractor: null,
     receivedAt: 1000,
   };
-  const q11RoleTrue = sidecarRole.evaluateB1Candidate({ ...q11RoleInput, runtimeUnicodeSupported: true });
-  const q11RoleFalse = sidecarRole.evaluateB1Candidate({ ...q11RoleInput, runtimeUnicodeSupported: false });
+  const q11RoleTrue = sidecarRole.evaluateEvidenceCandidate({ ...q11RoleInput, runtimeUnicodeSupported: true });
+  const q11RoleFalse = sidecarRole.evaluateEvidenceCandidate({ ...q11RoleInput, runtimeUnicodeSupported: false });
   const q11RoleOk = q11RoleTrue.ok === true
     && q11RoleTrue.confirmation === 'explicit'
     && q11RoleTrue.evidenceStatus === 'verified'
@@ -1149,16 +1252,16 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(q11RuntimeUnicodeExplicitOverride, 'W1 Q11 runtimeUnicodeSupported explicit override');
 
   const w1TitleCase = (text) => text.slice(0, 1).toUpperCase() + text.slice(1);
-  const w1Neg = sidecarGrammar.b1GrammarList('enNeg')[0];
-  const w1Conj = sidecarGrammar.b1GrammarList('enConj')[0];
-  const w1Det = sidecarGrammar.b1GrammarList('enDet')[0];
-  const w1Reason = sidecarGrammar.b1GrammarList('enReason')[0];
-  const w1Prep = sidecarGrammar.b1GrammarList('enAttributionPreps')[0];
-  const w1GrammarDerived = sidecarGrammar.isB1GrammarToken('enNeg', w1Neg)
-    && sidecarGrammar.isB1GrammarToken('enConj', w1Conj)
-    && sidecarGrammar.isB1GrammarToken('enDet', w1Det)
-    && sidecarGrammar.isB1GrammarToken('enReason', w1Reason)
-    && sidecarGrammar.isB1GrammarToken('enAttributionPreps', w1Prep);
+  const w1Neg = sidecarGrammar.evidenceGrammarList('enNeg')[0];
+  const w1Conj = sidecarGrammar.evidenceGrammarList('enConj')[0];
+  const w1Det = sidecarGrammar.evidenceGrammarList('enDet')[0];
+  const w1Reason = sidecarGrammar.evidenceGrammarList('enReason')[0];
+  const w1Prep = sidecarGrammar.evidenceGrammarList('enAttributionPreps')[0];
+  const w1GrammarDerived = sidecarGrammar.isEvidenceGrammarToken('enNeg', w1Neg)
+    && sidecarGrammar.isEvidenceGrammarToken('enConj', w1Conj)
+    && sidecarGrammar.isEvidenceGrammarToken('enDet', w1Det)
+    && sidecarGrammar.isEvidenceGrammarToken('enReason', w1Reason)
+    && sidecarGrammar.isEvidenceGrammarToken('enAttributionPreps', w1Prep);
   const w1SinglePositives = ['Zed', 'Brin', 'Talo', '山Zed'];
   const w1SingleNegatives = [
     `${w1TitleCase(w1Det)}Zed`,
@@ -1181,26 +1284,26 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   ];
   const w1SampledValues = [...w1SinglePositives, ...w1SingleNegatives];
   const w1PredicateDomainEq = w1SampledValues.every((value) => (
-    sidecarTokenizer.isB1P2DbOpaqueAtomV3(value) === !sidecarTokenizer.b1ValueTextHasBlockedStructure(value)
-  )) && sidecarTokenizer.isB1P2DbOpaqueAtomV3.length === 1;
+    sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3(value) === !sidecarTokenizer.evidenceValueTextHasBlockedStructure(value)
+  )) && sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3.length === 1;
   const w1PositivesOk = w1SinglePositives.every((value) => {
-    const decision = sidecarEvidence.classifyB1Evidence(`I use ${value}`, value);
-    return sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === false
-      && sidecarTokenizer.isB1P2DbOpaqueAtomV3(value) === true
+    const decision = sidecarEvidence.classifyEvidence(`I use ${value}`, value);
+    return sidecarTokenizer.evidenceValueTextHasBlockedStructure(value) === false
+      && sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3(value) === true
       && decision.outcome === 'direct'
-      && sidecarEvidence.classifyB1Directness(`I use ${value}`, value).trusted === true
+      && sidecarEvidence.classifyEvidenceDirectness(`I use ${value}`, value).trusted === true
       && sidecarEvidence.candidateValueMatchesQuote('preference', { value }, `I use ${value}`) === true;
   });
   const w1NegativesOk = w1SingleNegatives.every((value) => {
-    const decision = sidecarEvidence.classifyB1Evidence(`I use ${value}`, value);
-    return sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === true
-      && sidecarTokenizer.isB1P2DbOpaqueAtomV3(value) === false
+    const decision = sidecarEvidence.classifyEvidence(`I use ${value}`, value);
+    return sidecarTokenizer.evidenceValueTextHasBlockedStructure(value) === true
+      && sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3(value) === false
       && decision.outcome === 'not_direct'
       && decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')
-      && sidecarEvidence.classifyB1Directness(`I use ${value}`, value).trusted === false
+      && sidecarEvidence.classifyEvidenceDirectness(`I use ${value}`, value).trusted === false
       && sidecarEvidence.candidateValueMatchesQuote('preference', { value }, `I use ${value}`) === false;
   });
-  const w1FacadeNotReexported = !Object.prototype.hasOwnProperty.call(sidecarEvidence, 'isB1P2DbOpaqueAtomV3');
+  const w1FacadeNotReexported = !Object.prototype.hasOwnProperty.call(sidecarEvidence, 'isEvidenceP2DbOpaqueAtomV3');
   const w1V3SingleGroupPredicateOnly = w1GrammarDerived
     && w1PredicateDomainEq
     && w1PositivesOk
@@ -1215,21 +1318,26 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     'theZed', 'notZed', '山TheZed', '山Zed-Tool', '山Zed\u200bTool',
   ];
   const w1P3dPositiveOk = w1P3dPositives.every((value) => (
-    sidecarTokenizer.isB1P2DbOpaqueAtomV3(value) === true
-    && sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === false
-    && sidecarEvidence.classifyB1Evidence(`I use ${value}`, value).outcome === 'direct'
-    && sidecarEvidence.classifyB1Directness(`I use ${value}`, value).trusted === true
+    sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3(value) === true
+    && sidecarTokenizer.evidenceValueTextHasBlockedStructure(value) === false
+    && sidecarEvidence.classifyEvidence(`I use ${value}`, value).outcome === 'direct'
+    && sidecarEvidence.classifyEvidenceDirectness(`I use ${value}`, value).trusted === true
   ));
   const w1P3dNegativeOk = w1P3dNegatives.every((value) => (
-    sidecarTokenizer.isB1P2DbOpaqueAtomV3(value) === false
-    && sidecarTokenizer.b1ValueTextHasBlockedStructure(value) === true
-    && sidecarEvidence.classifyB1Evidence(`I use ${value}`, value).outcome === 'not_direct'
-    && sidecarEvidence.classifyB1Directness(`I use ${value}`, value).trusted === false
+    sidecarTokenizer.isEvidenceP2DbOpaqueAtomV3(value) === false
+    && sidecarTokenizer.evidenceValueTextHasBlockedStructure(value) === true
+    && sidecarEvidence.classifyEvidence(`I use ${value}`, value).outcome === 'not_direct'
+    && sidecarEvidence.classifyEvidenceDirectness(`I use ${value}`, value).trusted === false
   ));
   const w1PredicateOk = w1P3dPositiveOk && w1P3dNegativeOk;
   assert(w1PredicateOk, 'W1 rev8 P3(d) predicate positive/negative behavior');
   const w1Rev8ScopeBoundaryIntact = w1ScopeStatic.whitelistOk === true
     && w1ScopeStatic.integrationOk === true
+    && w1ScopeStatic.n1IntegrationCodemodOk === true
+    && w1ScopeStatic.rolePolicyPinOk === true
+    && w1ScopeStatic.rolePolicyBaseOk === true
+    && w1ScopeStatic.protectedLedgerPinOk === true
+    && w1ScopeStatic.protectedFilesPinOk === true
     && w1ScopeStatic.abOk === true
     && w1ScopeStatic.syncOk === true
     && w1ScopeStatic.normalizationOk === true
@@ -1238,10 +1346,10 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   assert(w1Rev8ScopeBoundaryIntact, 'W1 rev8 scope boundary + predicate intact');
 
   // U1 O-1 seed anchor / non-seed active canonical / pack tamper rejection:
-  const seedAnchorDecision = sidecarEvidence.classifyB1Evidence('I use VS Code', 'VS Code');
-  const seedO1Anchor = seedAnchorDecision.grammarVersion === 'b1-evidence-grammar-v4'
+  const seedAnchorDecision = sidecarEvidence.classifyEvidence('I use VS Code', 'VS Code');
+  const seedO1Anchor = seedAnchorDecision.grammarVersion === 'evidence-grammar-v4'
     && seedAnchorDecision.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
-    && seedAnchorDecision.ruleId.startsWith('b1-auth-v1:');
+    && seedAnchorDecision.ruleId.startsWith('evidence-auth-v1:');
   assert(seedO1Anchor, 'U1 seed O-1 grammarVersion/grammarHash/rulePrefix anchor');
   const extraPack = JSON.parse(JSON.stringify(seedPacks[0]));
   extraPack.packId = 'zz-u1-non-seed-extra';
@@ -1256,7 +1364,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     normalizeB1: sidecarNormalization.normalizeB1,
     registry: { activeCanonical: sidecarEngineSingleton.E.view.activePackRecords },
   });
-  const nonSeedDecision = nonSeedEngine.classifyB1Evidence('I use VS Code', 'VS Code');
+  const nonSeedDecision = nonSeedEngine.classifyEvidence('I use VS Code', 'VS Code');
   assert(nonSeedDecision.grammarVersion === 'evidence-lexicon-v4'
     && nonSeedDecision.grammarHash === nonSeedView.activeCompositionHash, 'U1 non-seed classify O-1 metadata');
   const tamperedPack = JSON.parse(JSON.stringify(seedPacks[0]));
@@ -1281,6 +1389,17 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     seedO1Anchor,
     nonSeedO1Composition,
     packTamperRejected,
+    n1IntegrationTestSha256: w1ScopeStatic.integrationTestSha256,
+    n1IntegrationReverseProjectionSha256: w1ScopeStatic.integrationProjectionSha256,
+    n1IntegrationCodemodOk: w1ScopeStatic.n1IntegrationCodemodOk,
+    rolePolicyCurrentSha256: w1ScopeStatic.rolePolicyCurrentSha256,
+    rolePolicyBaseSha256: w1ScopeStatic.rolePolicyBaseSha256,
+    rolePolicyPinOk: w1ScopeStatic.rolePolicyPinOk,
+    rolePolicyBaseOk: w1ScopeStatic.rolePolicyBaseOk,
+    protectedLedgerSha256: w1ScopeStatic.protectedLedgerSha256,
+    protectedLedgerPinOk: w1ScopeStatic.protectedLedgerPinOk,
+    protectedLedgerCount: w1ScopeStatic.protectedLedgerCount,
+    protectedFilesPinOk: w1ScopeStatic.protectedFilesPinOk,
     blockerPriorityCount: blockerPriority.length,
     noTsNocheck: true,
   });
@@ -1293,7 +1412,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     grammarBytes: grammarMeta.bytes,
     grammarRules: grammarMeta.rules,
     grammarImmutable: true,
-    grammarMetaHash: sidecarGrammar.B1_CATEGORY_META_HASH,
+    grammarMetaHash: sidecarGrammar.EVIDENCE_CATEGORY_META_HASH,
     grammarMetaPinned: true,
     triState: ['direct', 'not_direct', 'undecided'],
     directRules: ['S1_FIRST_PERSON_ASSERTION', 'S2_SELF_POSSESSIVE', 'S3_VALUE_FIRST_RELATIVE', 'S4_DIRECTIVE', 'S6_SELF_HEDGE'],

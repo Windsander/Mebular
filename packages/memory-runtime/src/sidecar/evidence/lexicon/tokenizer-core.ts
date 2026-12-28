@@ -71,26 +71,26 @@ interface GroupSurfaceParts {
   cuts: number[];
 }
 export interface TokenizerCore {
-  normalizeB1PossessiveSpacing(input: string, b?: StepBudget): string;
-  normalizeB1TokenNorm(raw: string, b?: StepBudget): string;
-  isB1HanChar(ch: string, b?: StepBudget): boolean;
-  consumeB1LatinAtom(text: string, start: number, b?: StepBudget): number;
-  consumeB1SymbolCluster(text: string, start: number, b?: StepBudget): number;
-  foldB1ClosedToken(norm: string, b?: StepBudget): string;
-  foldB1SurfaceText(text: string, b?: StepBudget): string;
-  b1TextHasPossessiveCue(text: string, b?: StepBudget): boolean;
+  normalizeEvidencePossessiveSpacing(input: string, b?: StepBudget): string;
+  normalizeEvidenceTokenNorm(raw: string, b?: StepBudget): string;
+  isEvidenceHanChar(ch: string, b?: StepBudget): boolean;
+  consumeEvidenceLatinAtom(text: string, start: number, b?: StepBudget): number;
+  consumeEvidenceSymbolCluster(text: string, start: number, b?: StepBudget): number;
+  foldEvidenceClosedToken(norm: string, b?: StepBudget): string;
+  foldEvidenceSurfaceText(text: string, b?: StepBudget): string;
+  evidenceTextHasPossessiveCue(text: string, b?: StepBudget): boolean;
   tokenIsInflectedClosedVerb(norm: string, category?: string, b?: StepBudget): boolean;
   tokenIsGerundClosedVerb(norm: string, b?: StepBudget): boolean;
-  b1SpanFindClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): LexiconClosedCueMatch | null;
-  b1SpanHasClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): boolean;
-  b1SpanHasLeadingDetArticleGlue(tokens: readonly LexiconToken[], start: number, end: number, b?: StepBudget): boolean;
-  isB1P2DbOpaqueAtomV3(value: string | undefined, b?: StepBudget): boolean;
-  b1ValueTextHasBlockedStructure(value: string | undefined, b?: StepBudget): boolean;
-  tokenMatchesB1GluedCategory(token: LexiconToken, category: string, b?: StepBudget): boolean;
-  tokenHasB1GluedClosedStructure(token: LexiconToken, b?: StepBudget): boolean;
-  markB1ValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void;
-  scanB1Delimiters(text: string, b?: StepBudget): LexiconDelimiterScan;
-  tokenizeB1Capped(text: string, b?: StepBudget): { tokens: LexiconToken[]; capped: boolean };
+  evidenceSpanFindClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): LexiconClosedCueMatch | null;
+  evidenceSpanHasClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): boolean;
+  evidenceSpanHasLeadingDetArticleGlue(tokens: readonly LexiconToken[], start: number, end: number, b?: StepBudget): boolean;
+  isEvidenceP2DbOpaqueAtomV3(value: string | undefined, b?: StepBudget): boolean;
+  evidenceValueTextHasBlockedStructure(value: string | undefined, b?: StepBudget): boolean;
+  tokenMatchesEvidenceGluedCategory(token: LexiconToken, category: string, b?: StepBudget): boolean;
+  tokenHasEvidenceGluedClosedStructure(token: LexiconToken, b?: StepBudget): boolean;
+  markEvidenceValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void;
+  scanEvidenceDelimiters(text: string, b?: StepBudget): LexiconDelimiterScan;
+  tokenizeEvidenceCapped(text: string, b?: StepBudget): { tokens: LexiconToken[]; capped: boolean };
   b1ValueMetasAllowed(metas: TokenMeta[], vs: number, ve: number, b?: StepBudget): boolean;
   b1GroupValueOk(g: readonly TokenMeta[], b?: StepBudget): boolean;
   buildB1TokenMeta(tokens: readonly LexiconToken[], b?: StepBudget): TokenMeta[];
@@ -131,7 +131,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   };
   const asciiDigitsOnly = (s: string, b: StepBudget): boolean => s.length > 0 && allCp(s, 'asciiDigit', b);
 
-  function normalizeB1PossessiveSpacing(input: string, b?: StepBudget): string {
+  function normalizeEvidencePossessiveSpacing(input: string, b?: StepBudget): string {
     b = localB(b);
     const cps = Array.from(input);
     let out = '';
@@ -160,7 +160,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return out;
   }
 
-  function normalizeB1TokenNorm(raw: string, b?: StepBudget): string {
+  function normalizeEvidenceTokenNorm(raw: string, b?: StepBudget): string {
     b = localB(b);
     let out = '';
     for (const ch of normalizeB1(raw).toLowerCase()) {
@@ -170,12 +170,12 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return out;
   }
 
-  function isB1HanChar(ch: string, b?: StepBudget): boolean {
+  function isEvidenceHanChar(ch: string, b?: StepBudget): boolean {
     b = localB(b);
     return C.ccKeyHas('hanCharExact', ch, b);
   }
 
-  function consumeB1LatinAtom(text: string, start: number, b?: StepBudget): number {
+  function consumeEvidenceLatinAtom(text: string, start: number, b?: StepBudget): number {
     b = localB(b);
     let index = start;
     while (index < text.length) {
@@ -192,7 +192,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return index;
   }
 
-  function consumeB1SymbolCluster(text: string, start: number, b?: StepBudget): number {
+  function consumeEvidenceSymbolCluster(text: string, start: number, b?: StepBudget): number {
     b = localB(b);
     const first = text.codePointAt(start);
     if (first === undefined) return start + 1;
@@ -221,7 +221,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return index;
   }
 
-  function foldB1ClosedToken(norm: string, b?: StepBudget): string {
+  function foldEvidenceClosedToken(norm: string, b?: StepBudget): string {
     b = localB(b);
     let ascii = true;
     for (let i = 0; i < norm.length; i++) { b.tick(); if (!ccSetAsciiPrint.has(norm.charCodeAt(i)!)) { ascii = false; break; } }
@@ -249,11 +249,11 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return out;
   }
 
-  function foldB1SurfaceText(text: string, b?: StepBudget): string {
+  function foldEvidenceSurfaceText(text: string, b?: StepBudget): string {
     return foldB1SurfaceForPossessive(text, b);
   }
 
-  function b1TextHasPossessiveCue(text: string, b?: StepBudget): boolean {
+  function evidenceTextHasPossessiveCue(text: string, b?: StepBudget): boolean {
     b = localB(b);
     if (typeof text !== 'string' || text.length === 0) return false;
     if (!anyCp(text, 'possessiveTriggerApostrophe', b)) return false;
@@ -314,7 +314,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
 
   function tokenIsInflectedClosedVerb(norm: string, category?: string, b?: StepBudget): boolean {
     b = localB(b);
-    return tokenIsInflectedFolded(foldB1ClosedToken(norm, b), category || undefined, b);
+    return tokenIsInflectedFolded(foldEvidenceClosedToken(norm, b), category || undefined, b);
   }
 
   function tokenIsGerundFolded(folded: string, b?: StepBudget): boolean {
@@ -328,7 +328,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
 
   function tokenIsGerundClosedVerb(norm: string, b?: StepBudget): boolean {
     b = localB(b);
-    return tokenIsGerundFolded(foldB1ClosedToken(norm, b), b);
+    return tokenIsGerundFolded(foldEvidenceClosedToken(norm, b), b);
   }
 
   // Precomputed canonical cue index (one-time at view compile)
@@ -338,8 +338,8 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   const pronOnlySet = new Set(C.cats('pronOnlyCategories'));
   for (const category of gluedBlockedCategories) {
     for (const entry of C.listCat(category)) {
-      const parts = entry.split(/\s+/u).filter(Boolean).map((p) => foldB1ClosedToken(p, compileB));
-      const cue = foldB1ClosedToken(entry, compileB);
+      const parts = entry.split(/\s+/u).filter(Boolean).map((p) => foldEvidenceClosedToken(p, compileB));
+      const cue = foldEvidenceClosedToken(entry, compileB);
       if (!cue) continue;
       let rec = canonCues.get(cue);
       const singlePart = parts.length === 1;
@@ -377,7 +377,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   const toWordsSet = (() => {
     const out = new Set();
     for (const w of C.listCat(C.cat('exemptToMarkerCategory'))) {
-      const f = foldB1ClosedToken(w, compileB);
+      const f = foldEvidenceClosedToken(w, compileB);
       if (C.hasCat(C.cat('exemptToPrepCategory'), f)) out.add(f);
     }
     return out;
@@ -397,7 +397,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     b = localB(b);
     return tokens.map((token, index) => {
       b.tick();
-      const folded = foldB1ClosedToken(token.norm, b);
+      const folded = foldEvidenceClosedToken(token.norm, b);
       const rcParts: string[] = [];
       for (const ch of token.raw) { b.tick(); if (!ccSetRawCleanStrip.has(ch.codePointAt(0)!)) rcParts.push(ch); }
       const rawClean = rcParts.join('').toLowerCase();
@@ -511,7 +511,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     if (category) {
       catPrefixes = new Set();
       for (const entry of C.listCat(category)) {
-        const f = foldB1ClosedToken(entry, b);
+        const f = foldEvidenceClosedToken(entry, b);
         for (let len = 1; len <= f.length; len++) catPrefixes.add(f.slice(0, len));
       }
     }
@@ -532,16 +532,16 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return null;
   }
 
-  function b1SpanFindClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): LexiconClosedCueMatch | null {
+  function evidenceSpanFindClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): LexiconClosedCueMatch | null {
     b = localB(b);
     return b1SpanFindClosedCueMeta(buildB1TokenMeta(tokens, b), start, end, category || undefined, b);
   }
-  function b1SpanHasClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): boolean {
+  function evidenceSpanHasClosedCue(tokens: readonly LexiconToken[], start: number, end: number, category?: string, b?: StepBudget): boolean {
     b = localB(b);
     return b1SpanFindClosedCueMeta(buildB1TokenMeta(tokens, b), start, end, category || undefined, b) !== null;
   }
 
-  function b1SpanHasLeadingDetArticleGlue(tokens: readonly LexiconToken[], start: number, end: number, b?: StepBudget): boolean {
+  function evidenceSpanHasLeadingDetArticleGlue(tokens: readonly LexiconToken[], start: number, end: number, b?: StepBudget): boolean {
     b = localB(b);
     const metas = buildB1TokenMeta(tokens, b);
     const boundEnd = Math.min(metas.length, end), detCat = C.cat('detCategory');
@@ -606,7 +606,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   function isOneLetterPron1Cue(folded: string, b: StepBudget): boolean {
     for (const w of C.listCat(C.cat('pron1Category'))) {
       b.tick();
-      if (Array.from(w).length === 1 && foldB1ClosedToken(w, b) === folded) return true;
+      if (Array.from(w).length === 1 && foldEvidenceClosedToken(w, b) === folded) return true;
     }
     return false;
   }
@@ -650,8 +650,8 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return totalInvisible <= HARD_LIMITS.maxInvisiblePerInput;
   }
   function b1ValuePossessiveFree(sub: readonly TokenMeta[], b: StepBudget): boolean {
-    return !b1TextHasPossessiveCue(sub.map((m) => m.token.raw).join(''), b)
-      && !b1TextHasPossessiveCue(sub.map((m) => m.token.raw).join(' '), b);
+    return !evidenceTextHasPossessiveCue(sub.map((m) => m.token.raw).join(''), b)
+      && !evidenceTextHasPossessiveCue(sub.map((m) => m.token.raw).join(' '), b);
   }
   function b1VisibleConnectorsOk(sub: readonly TokenMeta[], b: StepBudget): boolean {
     const n = sub.length;
@@ -693,7 +693,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     for (const ch of raw.normalize('NFKC')) { b.tick(); if (!C.ccKeyHas('atomPartStrip', ch, b)) surf += ch; }
     for (const ch of splitByCc(surf, 'chunkSplitSep', b)) {
       for (const part of camelSegments(ch, b)) {
-        const pf = foldB1ClosedToken(part, b);
+        const pf = foldEvidenceClosedToken(part, b);
         if (pf && !asciiDigitsOnly(pf, b) && b1ClosedFoldTokenOrPartBlocked(pf, true, b)) return false;
       }
     }
@@ -738,7 +738,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   function b1GroupLowerHeadCamelOk(segLists: string[][], noisy: boolean, hasCombiningMark: boolean, b: StepBudget): boolean {
     if (noisy || hasCombiningMark || segLists.length !== 1 || segLists[0]!.length < 2) return false;
     const flat = segLists[0]!, h = flat[0]!;
-    if (Array.from(h).length !== 1 || !isOneLetterPron1Cue(foldB1ClosedToken(h, b), b)) return false;
+    if (Array.from(h).length !== 1 || !isOneLetterPron1Cue(foldEvidenceClosedToken(h, b), b)) return false;
     return flat.slice(1).every((s) => isPascalSegShape(s, b));
   }
   function b1GroupUpperCaseShapeOk(segLists: string[][], surface: string, lettersRaw: string, L: string, hasTechSuffix: boolean, b: StepBudget): boolean {
@@ -800,7 +800,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     if (!p.L || isClosedAnyFolded(p.L, b) || anyCp(p.sForSeg, 'plusHash', b)) return false;
     const chunks = splitByCc(p.sForSeg, 'chunkSplitSep', b);
     for (const ch of chunks) {
-      const cf = foldB1ClosedToken(ch, b);
+      const cf = foldEvidenceClosedToken(ch, b);
       if (cf && !asciiDigitsOnly(cf, b) && isClosedSingleFolded(cf, b)) return false;
     }
     if (p.noisy && !b1BoundaryCutsClosedFree(p.L, p.cuts, b)) return false;
@@ -810,7 +810,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
       for (const seg of sgs) {
         b.tick();
         if (asciiDigitsOnly(seg, b)) continue;
-        const sf = foldB1ClosedToken(seg, b);
+        const sf = foldEvidenceClosedToken(seg, b);
         if (sf && isClosedSingleFolded(sf, b) && !isPronOnlyCue(sf, b)) return false;
       }
     }
@@ -821,10 +821,10 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return b1GroupUpperCaseShapeOk(segLists, p.surface, p.lettersRaw, p.L, p.sForSeg.length !== p.surface.length, b);
   }
 
-  function isB1P2DbOpaqueAtomV3(value: string, b?: StepBudget): boolean {
+  function isEvidenceP2DbOpaqueAtomV3(value: string, b?: StepBudget): boolean {
     b = localB(b);
     if (typeof value !== 'string' || value.length === 0 || value.length > HARD_LIMITS.maxInputCodeUnits || value.trim().length === 0) return false;
-    const { tokens, capped } = tokenizeB1Capped(value, b);
+    const { tokens, capped } = tokenizeEvidenceCapped(value, b);
     if (capped || tokens.length === 0) return false;
     return b1GroupValueOk(buildB1TokenMeta(tokens, b), b);
   }
@@ -922,11 +922,11 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return b1CrossGroupCueFree(sub, groups, exempt, b);
   }
 
-  function b1ValueTextHasBlockedStructure(value: string, b?: StepBudget): boolean {
+  function evidenceValueTextHasBlockedStructure(value: string, b?: StepBudget): boolean {
     b = localB(b);
     if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) return false;
     if (value.length > HARD_LIMITS.maxInputCodeUnits) return true;
-    const { tokens, capped } = tokenizeB1Capped(value, b);
+    const { tokens, capped } = tokenizeEvidenceCapped(value, b);
     if (capped || tokens.length === 0) return true;
     return !b1ValueMetasAllowed(buildB1TokenMeta(tokens, b), 0, tokens.length, b);
   }
@@ -941,16 +941,16 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return rawClean === folded || rawClean === folded.toUpperCase() || title;
   }
 
-  function tokenMatchesB1GluedCategory(token: LexiconToken, category: string, b?: StepBudget): boolean {
+  function tokenMatchesEvidenceGluedCategory(token: LexiconToken, category: string, b?: StepBudget): boolean {
     b = localB(b);
     if (token.kind !== 'word') return false;
-    const folded = foldB1ClosedToken(token.norm, b);
+    const folded = foldEvidenceClosedToken(token.norm, b);
     if (!folded || isClosedSingleFolded(folded, b) || isCanonicalSurfaceToken(token, folded, b)) return false;
     let surface = '';
     for (const ch of token.raw.normalize('NFKC')) { b.tick(); if (!C.ccKeyHas('atomPartStripInner', ch, b)) surface += ch; }
     for (const part of splitByCc(surface, 'chunkSplitSep', b).flatMap((c) => camelSegments(c, b))) {
       b.tick();
-      const pf = foldB1ClosedToken(part, b);
+      const pf = foldEvidenceClosedToken(part, b);
       if (!pf || pf === folded) continue;
       if (pf.length >= 2 && C.hasCat(category, pf, b)) return true;
       if (verbCatSet.has(category) && (tokenIsInflectedFolded(pf, category, b) || tokenIsGerundFolded(pf, b))) return true;
@@ -958,10 +958,10 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return false;
   }
 
-  function tokenHasB1GluedClosedStructure(token: LexiconToken, b?: StepBudget): boolean {
+  function tokenHasEvidenceGluedClosedStructure(token: LexiconToken, b?: StepBudget): boolean {
     b = localB(b);
     if (token.kind !== 'word') return false;
-    const folded = foldB1ClosedToken(token.norm, b);
+    const folded = foldEvidenceClosedToken(token.norm, b);
     if (!folded || isCanonicalSurfaceToken(token, folded, b)) return false;
     return !b1GroupValueOk(buildB1TokenMeta([token], b), b);
   }
@@ -969,15 +969,15 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   function valueMatchKey(text: string, b?: StepBudget): string {
     b = localB(b);
     let out = '';
-    for (const ch of normalizeB1TokenNorm(text, b)) { b.tick(); if (!C.ccKeyHas('jsWhitespace', ch, b)) out += ch; }
+    for (const ch of normalizeEvidenceTokenNorm(text, b)) { b.tick(); if (!C.ccKeyHas('jsWhitespace', ch, b)) out += ch; }
     return out;
   }
 
-  function markB1ValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void {
+  function markEvidenceValueOverlay(tokens: LexiconToken[], assertedValue: string | undefined, b?: StepBudget): void {
     b = localB(b);
     if (typeof assertedValue !== 'string' || assertedValue.length === 0) return;
     if (assertedValue.length > HARD_LIMITS.maxInputCodeUnits || assertedValue.trim().length === 0) return;
-    if (b1TextHasPossessiveCue(assertedValue, b)) return;
+    if (evidenceTextHasPossessiveCue(assertedValue, b)) return;
     const valueKey = valueMatchKey(assertedValue, b);
     if (!valueKey) return;
     const metas = buildB1TokenMeta(tokens, b), keys = tokens.map((t) => valueMatchKey(t.norm, b));
@@ -998,7 +998,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   }
 
   const delimMap = new Map<string, string>(C.policy.delimiterPairs.map((p) => [p[0], p[1]] as const));
-  function scanB1Delimiters(text: string, b?: StepBudget): LexiconDelimiterScan {
+  function scanEvidenceDelimiters(text: string, b?: StepBudget): LexiconDelimiterScan {
     b = localB(b);
     const stack: string[] = [];
     let maxNesting = 0, overflow = false, overflowOffset = 0;
@@ -1018,7 +1018,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return { maxNesting, unclosed: stack.length > 0, unclosedOffset: stack.length > 0 && !overflow ? text.length : 0, overflow, overflowOffset };
   }
 
-  function b1GrammarLongestCjkPrefix(text: string, index: number, b?: StepBudget): string | null {
+  function evidenceGrammarLongestCjkPrefix(text: string, index: number, b?: StepBudget): string | null {
     b = localB(b);
     const maxLen = Math.min(C.num('cjkPrefixMaxScan'), text.length - index);
     for (let len = maxLen; len >= 1; len -= 1) {
@@ -1029,7 +1029,7 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
     return null;
   }
 
-  function tokenizeB1Capped(text: string, b?: StepBudget): { tokens: LexiconToken[]; capped: boolean } {
+  function tokenizeEvidenceCapped(text: string, b?: StepBudget): { tokens: LexiconToken[]; capped: boolean } {
     b = localB(b);
     const tokens: LexiconToken[] = [];
     let index = 0;
@@ -1040,17 +1040,17 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
       if (C.ccKeyHas('jsWhitespace', ch, b) && ch.codePointAt(0) !== cpBom) { index += 1; continue; }
       const cp = text.codePointAt(index);
       const full = cp === undefined ? ch! : String.fromCodePoint(cp), start = index;
-      if (isB1HanChar(full!, b)) {
-        const matched = b1GrammarLongestCjkPrefix(text, index, b);
+      if (isEvidenceHanChar(full!, b)) {
+        const matched = evidenceGrammarLongestCjkPrefix(text, index, b);
         index += matched ? matched.length : full!.length;
         const raw = text.slice(start, index);
-        tokens.push({ raw, norm: normalizeB1TokenNorm(raw, b), start, end: index, kind: 'cjk', isValue: false });
+        tokens.push({ raw, norm: normalizeEvidenceTokenNorm(raw, b), start, end: index, kind: 'cjk', isValue: false });
         continue;
       }
       if (C.ccKeyHas('tokenizeLatinStart', full!, b)) {
-        index = consumeB1LatinAtom(text, index, b);
+        index = consumeEvidenceLatinAtom(text, index, b);
         const raw = text.slice(start, index);
-        tokens.push({ raw, norm: normalizeB1TokenNorm(raw, b), start, end: index, kind: 'word', isValue: false });
+        tokens.push({ raw, norm: normalizeEvidenceTokenNorm(raw, b), start, end: index, kind: 'word', isValue: false });
         continue;
       }
       if (C.ccKeyHas('letterL', full!, b) || C.ccKeyHas('markM', full!, b)) {
@@ -1059,17 +1059,17 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
           b.tick();
           const nextCp = text.codePointAt(index);
           const nextFull = nextCp === undefined ? '' : String.fromCodePoint(nextCp);
-          if ((!C.ccKeyHas('letterL', nextFull, b) && !C.ccKeyHas('markM', nextFull, b)) || isB1HanChar(nextFull, b) || C.ccKeyHas('asciiLetter', nextFull, b)) break;
+          if ((!C.ccKeyHas('letterL', nextFull, b) && !C.ccKeyHas('markM', nextFull, b)) || isEvidenceHanChar(nextFull, b) || C.ccKeyHas('asciiLetter', nextFull, b)) break;
           index += nextFull.length;
         }
         const raw = text.slice(start, index);
-        tokens.push({ raw, norm: normalizeB1TokenNorm(raw, b), start, end: index, kind: 'other-letter', isValue: false });
+        tokens.push({ raw, norm: normalizeEvidenceTokenNorm(raw, b), start, end: index, kind: 'other-letter', isValue: false });
         continue;
       }
       if (C.ccKeyHas('symbolStart', full!, b)) {
-        index = consumeB1SymbolCluster(text, index, b);
+        index = consumeEvidenceSymbolCluster(text, index, b);
         const raw = text.slice(start, index);
-        tokens.push({ raw, norm: normalizeB1TokenNorm(raw, b), start, end: index, kind: 'symbol', isValue: false });
+        tokens.push({ raw, norm: normalizeEvidenceTokenNorm(raw, b), start, end: index, kind: 'symbol', isValue: false });
         continue;
       }
       index += full.length;
@@ -1079,11 +1079,11 @@ export function createTokenizerCore(C: LexiconView, deps: TokenizerDeps): Tokeni
   }
 
   return {
-    normalizeB1PossessiveSpacing, normalizeB1TokenNorm, isB1HanChar, consumeB1LatinAtom, consumeB1SymbolCluster,
-    foldB1ClosedToken, foldB1SurfaceText, b1TextHasPossessiveCue, tokenIsInflectedClosedVerb, tokenIsGerundClosedVerb,
-    b1SpanFindClosedCue, b1SpanHasClosedCue, b1SpanHasLeadingDetArticleGlue,
-    isB1P2DbOpaqueAtomV3, b1ValueTextHasBlockedStructure, tokenMatchesB1GluedCategory, tokenHasB1GluedClosedStructure,
-    markB1ValueOverlay, scanB1Delimiters, tokenizeB1Capped, b1ValueMetasAllowed, b1GroupValueOk, buildB1TokenMeta,
+    normalizeEvidencePossessiveSpacing, normalizeEvidenceTokenNorm, isEvidenceHanChar, consumeEvidenceLatinAtom, consumeEvidenceSymbolCluster,
+    foldEvidenceClosedToken, foldEvidenceSurfaceText, evidenceTextHasPossessiveCue, tokenIsInflectedClosedVerb, tokenIsGerundClosedVerb,
+    evidenceSpanFindClosedCue, evidenceSpanHasClosedCue, evidenceSpanHasLeadingDetArticleGlue,
+    isEvidenceP2DbOpaqueAtomV3, evidenceValueTextHasBlockedStructure, tokenMatchesEvidenceGluedCategory, tokenHasEvidenceGluedClosedStructure,
+    markEvidenceValueOverlay, scanEvidenceDelimiters, tokenizeEvidenceCapped, b1ValueMetasAllowed, b1GroupValueOk, buildB1TokenMeta,
     tokenIsInflectedFolded, tokenIsGerundFolded, foldB1SurfaceForPossessive, bounds,
   };
 }

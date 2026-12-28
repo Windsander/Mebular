@@ -3,27 +3,65 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ROOT, BASE_COMMIT, readJson, sha256Buffer, sha256File, writeReport } from './u1-verify-lib.mjs';
+import {
+  PROTECTED_FILE_PINS, ROLE_POLICY_REL, ROLE_POLICY_N1_SHA256,
+  INTEGRATION_TEST_REL, INTEGRATION_TEST_N1_SHA256, INTEGRATION_TEST_BEFORE_SHA256,
+  ZERO_CHANGE_PROTECTED_LEDGER_SHA256, readAndValidateProtectedLedger, reverseN1IntegrationIdentifiers,
+} from './n1-protected-manifest.mjs';
 
 const checks = [];
 const check = (id, pass, detail = null) => checks.push({ id, pass: Boolean(pass), detail });
 const gitFile = (rel) => execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 });
 
-const protectedLedger = readJson(path.join(ROOT, 'scripts/evidence/zero-change-protected-files.json'));
-for (const item of protectedLedger.files) {
-  const baseBuf = gitFile(item.path);
+const protectedLedgerValidation = readAndValidateProtectedLedger(ROOT);
+const ROLE_POLICY_N1_SHA256_PIN = ROLE_POLICY_N1_SHA256;
+const INTEGRATION_TEST_REL_PIN = INTEGRATION_TEST_REL;
+const INTEGRATION_TEST_BASE_SHA256_PIN = INTEGRATION_TEST_BEFORE_SHA256;
+const INTEGRATION_TEST_N1_SHA256_PIN = INTEGRATION_TEST_N1_SHA256;
+for (const pin of PROTECTED_FILE_PINS) {
+  const baseBuf = gitFile(pin.path);
   const baseSha = sha256Buffer(baseBuf);
-  const nowBuf = fs.readFileSync(path.join(ROOT, item.path));
+  const nowBuf = fs.readFileSync(path.join(ROOT, pin.path));
   const nowSha = sha256Buffer(nowBuf);
-  check(`protected-zero-diff:${item.path}`,
-    baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
-      && nowSha === item.sha256At5f55d1d3 && nowBuf.length === item.bytesAt5f55d1d3,
-    { expected: item.sha256At5f55d1d3, base: baseSha, now: nowSha, bytes: nowBuf.length });
+  const ledgerOk = protectedLedgerValidation.ok;
+  const ledgerDetail = {
+    ok: protectedLedgerValidation.ok,
+    sha256: protectedLedgerValidation.sha256,
+    expectedSha256: ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+    count: protectedLedgerValidation.shape?.count,
+    errors: protectedLedgerValidation.errors,
+  };
+  if (pin.path === ROLE_POLICY_REL) {
+    check(`n1-role-policy-identifier-codemod:${pin.path}`,
+      ledgerOk
+        && baseSha === pin.beforeSha256 && baseSha === '1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63'
+        && baseBuf.length === 20076
+        && nowSha === ROLE_POLICY_N1_SHA256_PIN && nowSha === pin.afterSha256
+        && nowSha !== pin.beforeSha256 && nowBuf.length === 20076,
+      { before: pin.beforeSha256, base: baseSha, after: nowSha, expectedAfter: ROLE_POLICY_N1_SHA256_PIN, bytes: nowBuf.length, ledger: ledgerDetail });
+  } else if (pin.path === INTEGRATION_TEST_REL_PIN) {
+    const reverse = reverseN1IntegrationIdentifiers(nowBuf.toString('utf8'));
+    const reverseSha = sha256Buffer(Buffer.from(reverse, 'utf8'));
+    check(`n1-cd-n1-01-integration-test-identifier-codemod:${pin.path}`,
+      ledgerOk
+        && baseSha === INTEGRATION_TEST_BASE_SHA256_PIN && baseSha === pin.beforeSha256
+        && baseBuf.length === 57369
+        && nowSha === INTEGRATION_TEST_N1_SHA256_PIN && nowSha === pin.afterSha256
+        && nowBuf.length === 57477
+        && reverseSha === INTEGRATION_TEST_BASE_SHA256_PIN,
+      { before: INTEGRATION_TEST_BASE_SHA256_PIN, base: baseSha, after: nowSha, expectedAfter: INTEGRATION_TEST_N1_SHA256_PIN, reverseProjectionSha256: reverseSha, reverseProjectionMatchesW1Patched: reverseSha === INTEGRATION_TEST_BASE_SHA256_PIN, bytes: nowBuf.length, decision: 'CD-N1-01', ledger: ledgerDetail });
+  } else {
+    check(`protected-zero-diff:${pin.path}`,
+      ledgerOk
+        && baseSha === pin.beforeSha256 && baseSha === pin.afterSha256
+        && nowSha === pin.beforeSha256 && nowSha === pin.afterSha256
+        && baseBuf.length === nowBuf.length,
+      { expected: pin.beforeSha256, base: baseSha, now: nowSha, bytes: nowBuf.length, ledger: ledgerDetail });
+  }
 }
 
-// G0-H pin migration scope: only the three ledger-migrated tests changed; perf/datasheet/attestation/recall tests byte-identical.
+// N1 naming cleanup: b1-attestation / b1-recall-projection remain byte-identical; the five migrated suites are pinned to N1 hashes.
 const unchangedTestFiles = [
-  'packages/memory-runtime/tests/sidecar/evidence-perf.test.ts',
-  'packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts',
   'packages/memory-runtime/tests/sidecar/b1-attestation.test.ts',
   'packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts',
 ];
@@ -33,13 +71,15 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4'],
-  ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', '3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf'],
-  ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', '710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', 'be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809'],
+  ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', 'b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a'],
+  ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', 'c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7'],
+  ['packages/memory-runtime/tests/sidecar/evidence-perf.test.ts', '80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d'],
+  ['packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts', 'e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f'],
 ];
 for (const [rel, expectedSha] of migratedTests) {
   const nowSha = sha256File(path.join(ROOT, rel));
-  check(`u1-migrated-test-sha:${rel}`, nowSha === expectedSha, { expectedSha, nowSha });
+  check(`n1-migrated-test-sha:${rel}`, nowSha === expectedSha, { expectedSha, nowSha });
 }
 
 // Sidecar root .ts count and no new root .ts vs base.

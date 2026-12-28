@@ -23,13 +23,13 @@ import {
   type SidecarPolicy,
 } from './domains.js';
 import { SidecarSettlementError } from './errors.js';
-import type { B1EvidenceMeta } from './evidence.js';
+import type { EvidenceMeta } from './evidence.js';
 import {
   evidenceDigest as b1EvidenceDigest,
   normalizeProvenanceMeta,
   provenanceDigest as b1ProvenanceDigest,
 } from './hmac-canonical.js';
-import { isB1ModelExtractor } from './role-policy.js';
+import { isModelExtractor } from './role-policy.js';
 import {
   finalizeB1WriteProvenance,
   type B1WriteIdentity,
@@ -61,7 +61,7 @@ export interface B1CandidateExtractionMeta {
 }
 
 export interface B1CandidateMetadata {
-  evidence: B1EvidenceMeta[];
+  evidence: EvidenceMeta[];
   evidenceStatus: string;
   trustScore: string;
   trustPolicyVersion: string;
@@ -314,8 +314,8 @@ export function normalizeCandidate(
   if (!isObject(value)) invalid('candidate', 'candidate 必须是对象');
   const optionExtractor = typeof options === 'string' ? options : options?.extractor;
   const modelCandidate = options !== undefined && (
-    (typeof options !== 'string' && (options.model === true || isB1ModelExtractor(options.extractor)))
-    || (typeof options === 'string' && isB1ModelExtractor(options))
+    (typeof options !== 'string' && (options.model === true || isModelExtractor(options.extractor)))
+    || (typeof options === 'string' && isModelExtractor(options))
   );
   void optionExtractor;
   const kind = value.kind;
@@ -654,7 +654,7 @@ export interface WriteProvenance {
   confirmation: Confirmation;
   agentName?: string;
   evidenceVersion?: number;
-  evidence?: B1EvidenceMeta[];
+  evidence?: EvidenceMeta[];
   evidenceStatus?: string;
   trustScore?: string;
   trustPolicyVersion?: string;

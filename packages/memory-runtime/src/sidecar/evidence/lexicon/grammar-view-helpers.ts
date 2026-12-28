@@ -132,22 +132,22 @@ export function buildGrammarV1(
   const allowedLangs = ['en', 'zh', 'und'];
   for (const category of Object.keys(raw)) {
     const meta = categoryMeta[category];
-    if (!meta || !allowedRoles.includes(meta.role)) throw new Error('B1_EVIDENCE_GRAMMAR_V1 invalid category metadata: ' + category);
-    if (!allowedLangs.includes(meta.lang)) throw new Error('B1_EVIDENCE_GRAMMAR_V1 invalid category metadata: ' + category);
+    if (!meta || !allowedRoles.includes(meta.role)) throw new Error('EVIDENCE_GRAMMAR invalid category metadata: ' + category);
+    if (!allowedLangs.includes(meta.lang)) throw new Error('EVIDENCE_GRAMMAR invalid category metadata: ' + category);
     for (const s of raw[category] || []) entries.push(Object.freeze({ s, lang: meta.lang, role: meta.role }));
   }
   const categoryKeys = Object.keys(categoryMeta);
   const rawKeys = Object.keys(raw);
   if (categoryKeys.length !== rawKeys.length || rawKeys.some((k) => !Object.prototype.hasOwnProperty.call(categoryMeta, k))) {
-    throw new Error('B1_EVIDENCE_GRAMMAR_V1 category metadata mismatch');
+    throw new Error('EVIDENCE_GRAMMAR category metadata mismatch');
   }
   const metaHash = createHash('sha256').update(canonical(categoryMeta), 'utf8').digest('hex');
-  if (metaHash !== expectedMetaHash) throw new Error('B1_EVIDENCE_GRAMMAR_V1 category metadata hash mismatch');
+  if (metaHash !== expectedMetaHash) throw new Error('EVIDENCE_GRAMMAR category metadata hash mismatch');
   const canonicalGrammar = canonical({ entries: raw, rules });
   const bytes = Buffer.byteLength(canonicalGrammar, 'utf8');
-  const computedHash = createHash('sha256').update(version + '\n' + canonicalGrammar, 'utf8').digest('hex');
+  const computedHash = createHash('sha256').update('b1-evidence-grammar-v4\n' + canonicalGrammar, 'utf8').digest('hex'); // frozen legacy preimage domain; public version is renamed
   if (entries.length > 220 || rules.length > 16 || bytes > 8 * 1024 || computedHash !== hash) {
-    throw new Error('B1_EVIDENCE_GRAMMAR_V1 budget/hash mismatch: bytes=' + bytes + ' hash=' + computedHash);
+    throw new Error('EVIDENCE_GRAMMAR budget/hash mismatch: bytes=' + bytes + ' hash=' + computedHash);
   }
   return Object.freeze({ version, hash, lists: raw, entries: Object.freeze(entries), rules, canonicalBytes: bytes });
 }

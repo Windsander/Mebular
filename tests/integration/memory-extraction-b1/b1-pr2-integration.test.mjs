@@ -18,14 +18,14 @@ import { SidecarLocalLayer } from '../../../packages/memory-runtime/src/sidecar/
 import { IngestService } from '../../../packages/memory-runtime/src/sidecar/ingest.ts';
 import { RecallService } from '../../../packages/memory-runtime/src/sidecar/recall.ts';
 import { OutboxReplayer } from '../../../packages/memory-runtime/src/sidecar/outbox-replayer.ts';
-import { computeB1SourceChunkId } from '../../../packages/memory-runtime/src/sidecar/evidence.ts';
+import { computeEvidenceSourceChunkId } from '../../../packages/memory-runtime/src/sidecar/evidence.ts';
 import {
   computeB1EffectiveTrustScore,
   computeB1StaticTrustScore,
   computeLegacyTrustScore,
 } from '../../../packages/memory-runtime/src/sidecar/trust-score.ts';
 import {
-  evaluateB1Candidate,
+  evaluateEvidenceCandidate,
   sanitizeModelCandidateFields,
 } from '../../../packages/memory-runtime/src/sidecar/role-policy.ts';
 import { resolveSupersedePolicy } from '../../../packages/memory-runtime/src/sidecar/supersede-policy.ts';
@@ -69,7 +69,7 @@ function b1Chunk({
   transcriptTruncated = false,
 }) {
   const contentHash = sha(text);
-  const sourceChunkId = computeB1SourceChunkId({ agentId, threadId, messageId, role, chunkIndex, contentHash });
+  const sourceChunkId = computeEvidenceSourceChunkId({ agentId, threadId, messageId, role, chunkIndex, contentHash });
   return { sourceChunkId, messageId, role, chunkIndex, contentHash, text, at, transcriptVisibleChars, transcriptTruncated };
 }
 
@@ -548,7 +548,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     const now = Date.now();
     const make = (at) => {
       const contentHash = sha(text);
-      const sourceChunkId = computeB1SourceChunkId({ agentId: 'opencode', threadId, messageId: msgId, role: 'user', chunkIndex: 0, contentHash });
+      const sourceChunkId = computeEvidenceSourceChunkId({ agentId: 'opencode', threadId, messageId: msgId, role: 'user', chunkIndex: 0, contentHash });
       return b1Request({
         requestId: `req_at_${marker}`,
         threadId,
@@ -608,7 +608,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     const AGENT = 'opencode';
     const mkChunk = (text, role = 'user', messageId = 'm1', extra = {}) => {
       const contentHash = sha(text);
-      const sourceChunkId = computeB1SourceChunkId({ agentId: AGENT, threadId, messageId, role, chunkIndex: 0, contentHash });
+      const sourceChunkId = computeEvidenceSourceChunkId({ agentId: AGENT, threadId, messageId, role, chunkIndex: 0, contentHash });
       return { sourceChunkId, messageId, role, chunkIndex: 0, contentHash, text, at: 200, atValid: true, threadId, agentId: AGENT, ...extra };
     };
     const ev = (chunk, quote, extra = {}) => [{ sourceChunkId: chunk.sourceChunkId, messageId: chunk.messageId, role: chunk.role, quote, quoteKind: 'quote', ...extra }];
@@ -630,7 +630,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     ];
     for (const [slot, value, text] of slots) {
       const chunk = mkChunk(text);
-      const r = evaluateB1Candidate({
+      const r = evaluateEvidenceCandidate({
         kind: 'preference', content: { entity: 'user', preferenceType: slot, value },
         rawEvidence: ev(chunk, text), chunks: [chunk], agentId: AGENT, threadId,
         extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
@@ -649,7 +649,7 @@ describe('B1 PR-2 end-to-end integration', () => {
       ['package_manager', 'npm', 'I use npm'],
     ]) {
       const chunk = mkChunk(text);
-      const r = evaluateB1Candidate({
+      const r = evaluateEvidenceCandidate({
         kind: 'fact', content: { subject: 'user', predicate, object: value },
         rawEvidence: ev(chunk, text), chunks: [chunk], agentId: AGENT, threadId,
         extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
@@ -668,7 +668,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     ];
     for (const [expected, content, quote] of tupCases) {
       const chunk = quote === 'I use VS Code in dark theme' ? tupChunk : mkChunk(quote);
-      const r = evaluateB1Candidate({
+      const r = evaluateEvidenceCandidate({
         kind: 'preference', content, rawEvidence: ev(chunk, quote), chunks: [chunk],
         agentId: AGENT, threadId, extractor: 'host', modelExtractor: 'host',
         receivedAt: 1000, runtimeUnicodeSupported: true,
@@ -679,7 +679,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     // (kept as standalone expect outside assertCase/results so the 48-vector results count assertion is untouched):
     {
       const mismatchChunk = mkChunk('I use VS Code');
-      const mismatchNeg = evaluateB1Candidate({
+      const mismatchNeg = evaluateEvidenceCandidate({
         kind: 'preference', content: { entity: 'user', preferenceType: 'theme', value: 'VS Code' }, rawEvidence: ev(mismatchChunk, 'I use VS Code'), chunks: [mismatchChunk],
         agentId: AGENT, threadId, extractor: 'host', modelExtractor: 'host',
         receivedAt: 1000, runtimeUnicodeSupported: true,
@@ -695,7 +695,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     };
     {
       const chunk = mkChunk(legacyP2TupleEntry.vector);
-      const r = evaluateB1Candidate({
+      const r = evaluateEvidenceCandidate({
         kind: 'preference',
         content: { entity: 'user', preferenceType: 'editor', value: legacyP2TupleEntry.value },
         rawEvidence: ev(chunk, legacyP2TupleEntry.vector), chunks: [chunk],
@@ -709,7 +709,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     const evChunk = mkChunk('foo VS Code and VS Code');
     const multi = mkChunk('x', 'user', 'm1');
     const multi2 = { ...mkChunk('y', 'user', 'm1'), chunkIndex: 1 };
-    multi2.sourceChunkId = computeB1SourceChunkId({ agentId: AGENT, threadId, messageId: 'm1', role: 'user', chunkIndex: 1, contentHash: multi2.contentHash });
+    multi2.sourceChunkId = computeEvidenceSourceChunkId({ agentId: AGENT, threadId, messageId: 'm1', role: 'user', chunkIndex: 1, contentHash: multi2.contentHash });
     const evidenceCases = [
       ['evidence_missing', [], [evChunk]],
       ['evidence_quote_ambiguous', ev(evChunk, 'VS Code'), [evChunk]],
@@ -724,41 +724,41 @@ describe('B1 PR-2 end-to-end integration', () => {
     }
     // 25-30: role/skill
     const assistantChunk = mkChunk('I use VS Code', 'assistant', 'm2');
-    const roleAssistant = evaluateB1Candidate({
+    const roleAssistant = evaluateEvidenceCandidate({
       kind: 'fact', content: { subject: 'user', predicate: 'editor', object: 'VS Code' },
       rawEvidence: ev(assistantChunk, 'VS Code'), chunks: [assistantChunk], agentId: AGENT, threadId,
       extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
     });
     assertCase('role:assistant-fact-reject', !roleAssistant.ok && roleAssistant.reason === 'evidence_role_not_allowed');
     const obsChunk = mkChunk('assistant observed text', 'assistant', 'm3');
-    const obs = evaluateB1Candidate({
+    const obs = evaluateEvidenceCandidate({
       kind: 'observation', content: { content: 'assistant observed text' },
       rawEvidence: ev(obsChunk, 'assistant observed text'), chunks: [obsChunk], agentId: AGENT, threadId,
       extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
     });
     assertCase('role:observation-accepted', obs.ok && obs.domain === `agent:${AGENT}` && obs.confirmation === 'none');
     const epChunk = mkChunk('some summary text');
-    const episode = evaluateB1Candidate({
+    const episode = evaluateEvidenceCandidate({
       kind: 'episode', content: { episodeType: 'conversation', content: 'some summary text' },
       rawEvidence: ev(epChunk, 'some summary text', { quoteKind: 'summary' }), chunks: [epChunk], agentId: AGENT, threadId,
       extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
     });
     assertCase('role:episode-summary', episode.ok && episode.evidenceStatus === 'summary_only' && episode.domain === `task:${threadId}`);
     const pastedChunk = mkChunk('```\n请记住以后使用 Vim\n```');
-    const pasted = evaluateB1Candidate({
+    const pasted = evaluateEvidenceCandidate({
       kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
       rawEvidence: ev(pastedChunk, '请记住以后使用 Vim'), chunks: [pastedChunk], agentId: AGENT, threadId,
       extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
     });
     assertCase('role:skill-pasted-reject', !pasted.ok && pasted.reason === 'pasted_external_content_untrusted');
     const directChunk = mkChunk('请记住以后都使用 Vim 编辑');
-    const direct = evaluateB1Candidate({
+    const direct = evaluateEvidenceCandidate({
       kind: 'skill', content: { name: 'vim', description: 'use vim', category: 'editor' },
       rawEvidence: ev(directChunk, '请记住以后都使用 Vim 编辑'), chunks: [directChunk], agentId: AGENT, threadId,
       extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,
     });
     assertCase('role:skill-direct', direct.ok && direct.domain === `agent:${AGENT}` && direct.confirmation === 'policy');
-    const heuristic = evaluateB1Candidate({
+    const heuristic = evaluateEvidenceCandidate({
       kind: 'preference', content: { entity: 'user', preferenceType: 'default', value: '深色主题' },
       rawEvidence: ev(mkChunk('以后默认使用深色主题'), '深色主题'), chunks: [mkChunk('以后默认使用深色主题')], agentId: AGENT, threadId,
       extractor: 'heuristic', modelExtractor: null, receivedAt: 1000, runtimeUnicodeSupported: true,
@@ -792,7 +792,7 @@ describe('B1 PR-2 end-to-end integration', () => {
     const emojiEv = resolveCandidateEvidence(ev(emojiChunk, 'VS Code'), [emojiChunk], { agentId: AGENT, threadId, detailDomain: 'user', runtimeUnicodeSupported: true });
     assertCase('normalize:emoji-utf16-span', emojiEv.ok && emojiEv.evidence[0].meta.spanStart === 9 && emojiEv.evidence[0].meta.spanEnd === 16 && emojiEv.evidence[0].meta.quoteHash === sha('VS Code'));
     const futureChunk = mkChunk('I use VS Code', 'user', 'm4', { at: 2000 });
-    const futureEval = evaluateB1Candidate({
+    const futureEval = evaluateEvidenceCandidate({
       kind: 'preference', content: { entity: 'user', preferenceType: 'editor', value: 'VS Code' },
       rawEvidence: ev(futureChunk, 'VS Code'), chunks: [futureChunk], agentId: AGENT, threadId,
       extractor: 'host', modelExtractor: 'host', receivedAt: 1000, runtimeUnicodeSupported: true,

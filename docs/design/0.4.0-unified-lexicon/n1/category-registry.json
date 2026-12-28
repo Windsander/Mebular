@@ -1,0 +1,568 @@
+{
+  "schemaVersion": "unified-lexicon-category-registry-v4",
+  "version": "evidence-grammar-v4",
+  "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+  "categoryMetaHash": "ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0",
+  "maxCategories": 64,
+  "canonicalCueEntryCount": 220,
+  "allowedRoles": [
+    "PRON1",
+    "PRON_OTHER",
+    "DET",
+    "AUX",
+    "NEG",
+    "PREP",
+    "CONJ",
+    "REL",
+    "DIRECTIVE",
+    "ATTR_OP",
+    "STANCE_OP",
+    "TIME_HIST",
+    "HEDGE",
+    "SCHEMA_HEAD",
+    "CONTENT",
+    "SYMBOL"
+  ],
+  "allowedLangs": [
+    "en",
+    "zh",
+    "und"
+  ],
+  "forbiddenCategoryNameRegex": "(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)",
+  "categories": {
+    "enAdverbs": {
+      "role": "TIME_HIST",
+      "lang": "en",
+      "surfaceCount": 11,
+      "surfaces": [
+        "currently",
+        "usually",
+        "now",
+        "always",
+        "often",
+        "sometimes",
+        "generally",
+        "normally",
+        "typically",
+        "regularly",
+        "still"
+      ]
+    },
+    "enAssertVerbs": {
+      "role": "STANCE_OP",
+      "lang": "en",
+      "surfaceCount": 4,
+      "surfaces": [
+        "use",
+        "prefer",
+        "recommend",
+        "speak"
+      ]
+    },
+    "enAttributionPreps": {
+      "role": "PREP",
+      "lang": "en",
+      "surfaceCount": 6,
+      "surfaces": [
+        "for",
+        "to",
+        "of",
+        "by",
+        "from",
+        "per"
+      ]
+    },
+    "enAuxDo": {
+      "role": "AUX",
+      "lang": "en",
+      "surfaceCount": 2,
+      "surfaces": [
+        "do",
+        "did"
+      ]
+    },
+    "enConditional": {
+      "role": "CONJ",
+      "lang": "en",
+      "surfaceCount": 5,
+      "surfaces": [
+        "whether",
+        "unless",
+        "provided",
+        "assuming",
+        "suppose"
+      ]
+    },
+    "enConj": {
+      "role": "CONJ",
+      "lang": "en",
+      "surfaceCount": 27,
+      "surfaces": [
+        "and",
+        "or",
+        "but",
+        "nor",
+        "so",
+        "yet",
+        "although",
+        "though",
+        "while",
+        "when",
+        "if",
+        "then",
+        "that",
+        "which",
+        "who",
+        "since",
+        "after",
+        "before",
+        "until",
+        "as",
+        "whereas",
+        "however",
+        "whenever",
+        "wherever",
+        "therefore",
+        "thus",
+        "otherwise"
+      ]
+    },
+    "enCopula": {
+      "role": "AUX",
+      "lang": "en",
+      "surfaceCount": 4,
+      "surfaces": [
+        "is",
+        "are",
+        "was",
+        "were"
+      ]
+    },
+    "enDet": {
+      "role": "DET",
+      "lang": "en",
+      "surfaceCount": 8,
+      "surfaces": [
+        "the",
+        "a",
+        "an",
+        "this",
+        "these",
+        "those",
+        "it",
+        "them"
+      ]
+    },
+    "enDirectiveFrame": {
+      "role": "DIRECTIVE",
+      "lang": "en",
+      "surfaceCount": 1,
+      "surfaces": [
+        "want"
+      ]
+    },
+    "enDirectiveMarkers": {
+      "role": "DIRECTIVE",
+      "lang": "en",
+      "surfaceCount": 5,
+      "surfaces": [
+        "please",
+        "kindly",
+        "remember",
+        "always",
+        "to"
+      ]
+    },
+    "enDirectivePhrases": {
+      "role": "DIRECTIVE",
+      "lang": "en",
+      "surfaceCount": 1,
+      "surfaces": [
+        "from now on"
+      ]
+    },
+    "enDirectiveVerb": {
+      "role": "DIRECTIVE",
+      "lang": "en",
+      "surfaceCount": 1,
+      "surfaces": [
+        "use"
+      ]
+    },
+    "enExternalPhrases": {
+      "role": "ATTR_OP",
+      "lang": "en",
+      "surfaceCount": 1,
+      "surfaces": [
+        "according to"
+      ]
+    },
+    "enFirstPerson": {
+      "role": "PRON1",
+      "lang": "en",
+      "surfaceCount": 6,
+      "surfaces": [
+        "i",
+        "we",
+        "me",
+        "us",
+        "my",
+        "our"
+      ]
+    },
+    "enHedge": {
+      "role": "HEDGE",
+      "lang": "en",
+      "surfaceCount": 1,
+      "surfaces": [
+        "think"
+      ]
+    },
+    "enHistory": {
+      "role": "TIME_HIST",
+      "lang": "en",
+      "surfaceCount": 6,
+      "surfaces": [
+        "used to",
+        "previously",
+        "formerly",
+        "no longer",
+        "at one time",
+        "in the past"
+      ]
+    },
+    "enModal": {
+      "role": "AUX",
+      "lang": "en",
+      "surfaceCount": 9,
+      "surfaces": [
+        "might",
+        "maybe",
+        "perhaps",
+        "possibly",
+        "probably",
+        "would",
+        "could",
+        "can",
+        "may"
+      ]
+    },
+    "enNeg": {
+      "role": "NEG",
+      "lang": "en",
+      "surfaceCount": 5,
+      "surfaces": [
+        "not",
+        "never",
+        "none",
+        "nothing",
+        "nobody"
+      ]
+    },
+    "enPerception": {
+      "role": "ATTR_OP",
+      "lang": "en",
+      "surfaceCount": 10,
+      "surfaces": [
+        "heard",
+        "hear",
+        "read",
+        "learn",
+        "saw",
+        "see",
+        "seen",
+        "notice",
+        "found",
+        "find"
+      ]
+    },
+    "enPronOther": {
+      "role": "PRON_OTHER",
+      "lang": "en",
+      "surfaceCount": 7,
+      "surfaces": [
+        "he",
+        "she",
+        "they",
+        "you",
+        "his",
+        "her",
+        "their"
+      ]
+    },
+    "enReason": {
+      "role": "CONJ",
+      "lang": "en",
+      "surfaceCount": 1,
+      "surfaces": [
+        "because"
+      ]
+    },
+    "enReportVerbs": {
+      "role": "ATTR_OP",
+      "lang": "en",
+      "surfaceCount": 12,
+      "surfaces": [
+        "said",
+        "say",
+        "told",
+        "tell",
+        "mention",
+        "claim",
+        "state",
+        "report",
+        "suggest",
+        "thought",
+        "believe",
+        "feel"
+      ]
+    },
+    "schemaEn": {
+      "role": "SCHEMA_HEAD",
+      "lang": "en",
+      "surfaceCount": 7,
+      "surfaces": [
+        "editor",
+        "theme",
+        "timezone",
+        "region",
+        "preference",
+        "choice",
+        "decision"
+      ]
+    },
+    "schemaZh": {
+      "role": "SCHEMA_HEAD",
+      "lang": "zh",
+      "surfaceCount": 3,
+      "surfaces": [
+        "编辑器",
+        "偏好",
+        "部署区域"
+      ]
+    },
+    "zhAnaphor": {
+      "role": "PRON_OTHER",
+      "lang": "zh",
+      "surfaceCount": 7,
+      "surfaces": [
+        "它",
+        "这个",
+        "那个",
+        "该",
+        "此",
+        "这款",
+        "那款"
+      ]
+    },
+    "zhAssertAux": {
+      "role": "AUX",
+      "lang": "zh",
+      "surfaceCount": 3,
+      "surfaces": [
+        "会",
+        "可以",
+        "能"
+      ]
+    },
+    "zhAssertVerbs": {
+      "role": "STANCE_OP",
+      "lang": "zh",
+      "surfaceCount": 9,
+      "surfaces": [
+        "使用",
+        "用",
+        "偏好",
+        "偏爱",
+        "喜欢",
+        "推荐",
+        "选择",
+        "选",
+        "说"
+      ]
+    },
+    "zhAttributionMarkers": {
+      "role": "PREP",
+      "lang": "zh",
+      "surfaceCount": 2,
+      "surfaces": [
+        "的",
+        "由"
+      ]
+    },
+    "zhAttributionPreps": {
+      "role": "PREP",
+      "lang": "zh",
+      "surfaceCount": 6,
+      "surfaces": [
+        "据",
+        "按照",
+        "根据",
+        "经",
+        "在",
+        "被"
+      ]
+    },
+    "zhConditional": {
+      "role": "CONJ",
+      "lang": "zh",
+      "surfaceCount": 8,
+      "surfaces": [
+        "如果",
+        "要是",
+        "假如",
+        "假设",
+        "除非",
+        "若是",
+        "倘若",
+        "只要"
+      ]
+    },
+    "zhConj": {
+      "role": "CONJ",
+      "lang": "zh",
+      "surfaceCount": 12,
+      "surfaces": [
+        "但是",
+        "但",
+        "不过",
+        "和",
+        "与",
+        "及",
+        "而且",
+        "并且",
+        "以及",
+        "或",
+        "所以",
+        "因此"
+      ]
+    },
+    "zhFirstPerson": {
+      "role": "PRON1",
+      "lang": "zh",
+      "surfaceCount": 4,
+      "surfaces": [
+        "我",
+        "我们",
+        "咱们",
+        "本人"
+      ]
+    },
+    "zhHedge": {
+      "role": "HEDGE",
+      "lang": "zh",
+      "surfaceCount": 1,
+      "surfaces": [
+        "我觉得"
+      ]
+    },
+    "zhHistory": {
+      "role": "TIME_HIST",
+      "lang": "zh",
+      "surfaceCount": 3,
+      "surfaces": [
+        "以前",
+        "曾经",
+        "过去"
+      ]
+    },
+    "zhModal": {
+      "role": "AUX",
+      "lang": "zh",
+      "surfaceCount": 2,
+      "surfaces": [
+        "可能",
+        "也许"
+      ]
+    },
+    "zhNeg": {
+      "role": "NEG",
+      "lang": "zh",
+      "surfaceCount": 4,
+      "surfaces": [
+        "不",
+        "没",
+        "没有",
+        "别"
+      ]
+    },
+    "zhPerception": {
+      "role": "ATTR_OP",
+      "lang": "zh",
+      "surfaceCount": 9,
+      "surfaces": [
+        "听说",
+        "看到",
+        "读到",
+        "认为",
+        "觉得",
+        "以为",
+        "感觉",
+        "表示",
+        "称"
+      ]
+    },
+    "zhQuestion": {
+      "role": "AUX",
+      "lang": "zh",
+      "surfaceCount": 5,
+      "surfaces": [
+        "吗",
+        "呢",
+        "是否",
+        "是不是",
+        "为什么"
+      ]
+    },
+    "zhReason": {
+      "role": "CONJ",
+      "lang": "zh",
+      "surfaceCount": 2,
+      "surfaces": [
+        "因为",
+        "由于"
+      ]
+    }
+  },
+  "categoriesList": [
+    "enAdverbs",
+    "enAssertVerbs",
+    "enAttributionPreps",
+    "enAuxDo",
+    "enConditional",
+    "enConj",
+    "enCopula",
+    "enDet",
+    "enDirectiveFrame",
+    "enDirectiveMarkers",
+    "enDirectivePhrases",
+    "enDirectiveVerb",
+    "enExternalPhrases",
+    "enFirstPerson",
+    "enHedge",
+    "enHistory",
+    "enModal",
+    "enNeg",
+    "enPerception",
+    "enPronOther",
+    "enReason",
+    "enReportVerbs",
+    "schemaEn",
+    "schemaZh",
+    "zhAnaphor",
+    "zhAssertAux",
+    "zhAssertVerbs",
+    "zhAttributionMarkers",
+    "zhAttributionPreps",
+    "zhConditional",
+    "zhConj",
+    "zhFirstPerson",
+    "zhHedge",
+    "zhHistory",
+    "zhModal",
+    "zhNeg",
+    "zhPerception",
+    "zhQuestion",
+    "zhReason"
+  ]
+}

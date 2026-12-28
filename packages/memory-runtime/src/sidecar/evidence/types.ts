@@ -6,7 +6,7 @@ import {
   B1_NORMALIZATION_VERSION,
 } from '../normalization.js';
 
-export const B1_DIRECTNESS_LIMITS = Object.freeze({
+export const EVIDENCE_DIRECTNESS_LIMITS = Object.freeze({
   windowCodeUnits: 2048,
   maxTokens: 256,
   maxClauses: 24,
@@ -16,22 +16,22 @@ export const B1_DIRECTNESS_LIMITS = Object.freeze({
   maxInputCodeUnits: 8192,
 });
 // §1 Public types and limits
-export const B1_EVIDENCE_VERSION = 1 as const;
-export const B1_MAX_EVIDENCE_PER_CANDIDATE = 4 as const;
-export const B1_MAX_QUOTE_CODE_POINTS = 512 as const;
-export const B1_MAX_QUOTE_UTF8_BYTES = 2048 as const;
-export const B1_MAX_EVIDENCE_JSON_BYTES = 4096 as const;
-export const B1_MAX_CANDIDATES_PER_BATCH = 20 as const;
-export const B1_OPEN_VALID_TO = 9_999_999_999_999 as const;
-export const B1_SOURCE_CHUNK_ID_RE = /^c_[0-9a-f]{40}$/u;
-export const B1_SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
-export const B1_ROLES = Object.freeze(['user', 'assistant', 'tool', 'system'] as const);
-export const B1_EVIDENCE_QUOTE_KINDS = Object.freeze(['quote', 'summary'] as const);
+export const EVIDENCE_VERSION = 1 as const;
+export const MAX_EVIDENCE_PER_CANDIDATE = 4 as const;
+export const MAX_EVIDENCE_QUOTE_CODE_POINTS = 512 as const;
+export const MAX_EVIDENCE_QUOTE_UTF8_BYTES = 2048 as const;
+export const MAX_EVIDENCE_JSON_BYTES = 4096 as const;
+export const MAX_EVIDENCE_CANDIDATES_PER_BATCH = 20 as const;
+export const EVIDENCE_OPEN_VALID_TO = 9_999_999_999_999 as const;
+export const EVIDENCE_SOURCE_CHUNK_ID_RE = /^c_[0-9a-f]{40}$/u;
+export const EVIDENCE_SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+export const EVIDENCE_ROLES = Object.freeze(['user', 'assistant', 'tool', 'system'] as const);
+export const EVIDENCE_QUOTE_KINDS = Object.freeze(['quote', 'summary'] as const);
 
-export type B1EvidenceRole = 'user' | 'assistant' | 'tool' | 'system';
-export type B1QuoteKind = 'quote' | 'summary';
+export type EvidenceRole = 'user' | 'assistant' | 'tool' | 'system';
+export type QuoteKind = 'quote' | 'summary';
 
-export interface B1SourceChunkInput {
+export interface SourceChunkInput {
   agentId: string;
   threadId: string;
   messageId: string;
@@ -40,17 +40,17 @@ export interface B1SourceChunkInput {
   contentHash: string;
 }
 
-export interface B1EvidenceRef {
+export interface EvidenceRef {
   sourceChunkId: string;
   messageId: string;
-  role: B1EvidenceRole;
+  role: EvidenceRole;
   quote: string;
-  quoteKind: B1QuoteKind;
+  quoteKind: QuoteKind;
   /** Ignored model-provided fields (stripped before validation). */
   [key: string]: unknown;
 }
 
-export interface B1DetailRef {
+export interface DetailRef {
   detailDomain: string;
   detailKind: string;
   threadId: string;
@@ -58,13 +58,13 @@ export interface B1DetailRef {
   contentHash: string;
   sourceChunkId: string;
   messageId: string;
-  role: B1EvidenceRole;
+  role: EvidenceRole;
 }
 
-export interface B1EvidenceMeta {
+export interface EvidenceMeta {
   sourceChunkId: string;
   messageId: string;
-  role: B1EvidenceRole;
+  role: EvidenceRole;
   at: number;
   chunkIndex: number;
   contentHash: string;
@@ -74,16 +74,16 @@ export interface B1EvidenceMeta {
   quoteLength: number;
   normalizationVersion: typeof B1_NORMALIZATION_VERSION;
   unicodeVersion: typeof B1_NORMALIZATION_UNICODE_VERSION;
-  detailRef: B1DetailRef;
+  detailRef: DetailRef;
   verification: 'verified' | 'summary_only' | 'unverified';
-  quoteKind: B1QuoteKind;
+  quoteKind: QuoteKind;
 }
 
-export interface B1EvidenceChunk {
+export interface EvidenceChunk {
   id?: string;
   sourceChunkId: string;
   messageId: string;
-  role: B1EvidenceRole;
+  role: EvidenceRole;
   chunkIndex: number;
   contentHash: string;
   text: string;
@@ -96,7 +96,7 @@ export interface B1EvidenceChunk {
   agentId: string;
 }
 
-export type B1EvidenceResolveReason =
+export type EvidenceResolveReason =
   | 'evidence_missing'
   | 'evidence_chunk_ambiguous'
   | 'evidence_quote_ambiguous'
@@ -113,21 +113,21 @@ export type B1EvidenceResolveReason =
   | 'skill_requires_user_directive'
   | 'pasted_external_content_untrusted';
 
-export interface B1ResolvedEvidence {
-  meta: B1EvidenceMeta;
-  chunk: B1EvidenceChunk;
+export interface ResolvedEvidence {
+  meta: EvidenceMeta;
+  chunk: EvidenceChunk;
   quote: string;
   atValid: boolean;
-  quotedRole: B1EvidenceRole;
+  quotedRole: EvidenceRole;
   verification: 'verified' | 'summary_only';
-  quoteKind: B1QuoteKind;
+  quoteKind: QuoteKind;
 }
 
-export type B1EvidenceResolution =
-  | { ok: true; evidence: B1ResolvedEvidence[] }
-  | { ok: false; reason: B1EvidenceResolveReason; evidenceIndex?: number };
+export type EvidenceResolution =
+  | { ok: true; evidence: ResolvedEvidence[] }
+  | { ok: false; reason: EvidenceResolveReason; evidenceIndex?: number };
 
-export interface B1EvidenceResolveOptions {
+export interface EvidenceResolveOptions {
   agentId: string;
   threadId: string;
   detailDomain: string;
@@ -136,7 +136,7 @@ export interface B1EvidenceResolveOptions {
 }
 
 /** Structural directness classification rule ids (pure in-memory, test-readable). */
-export type B1DirectnessRuleId =
+export type EvidenceDirectnessRuleId =
   | 'empty'
   | 'scope_truncated'
   | 'pasted_fence'
@@ -154,16 +154,16 @@ export type B1DirectnessRuleId =
   | 'first_person_direct_assertion'
   | 'no_external_signal';
 
-export interface B1DirectnessClassification {
+export interface EvidenceDirectnessClassification {
   trusted: boolean;
-  ruleId: B1DirectnessRuleId;
+  ruleId: EvidenceDirectnessRuleId;
 }
 
 // §1 PR-3 evidence decision types (pure in-memory; no text payloads).
-export type B1EvidenceOutcome = 'direct' | 'not_direct' | 'undecided';
-export type B1EvidenceProfile = 'assertion' | 'skill';
+export type EvidenceOutcome = 'direct' | 'not_direct' | 'undecided';
+export type EvidenceProfile = 'assertion' | 'skill';
 
-export type B1EvidenceBlockerCode =
+export type EvidenceBlockerCode =
   | 'SCOPE_TRUNCATED'
   | 'SCOPE_OR_STRUCTURE_AMBIGUOUS'
   | 'BLOCKER_CAP'
@@ -210,14 +210,14 @@ export type B1EvidenceBlockerCode =
   | 'HISTORICAL_CURRENT_PREF'
   | 'REASON_EFFECT';
 
-export type B1EvidenceSupportCode =
+export type EvidenceSupportCode =
   | 'S1_FIRST_PERSON_ASSERTION'
   | 'S2_SELF_POSSESSIVE'
   | 'S3_VALUE_FIRST_RELATIVE'
   | 'S4_DIRECTIVE'
   | 'S6_SELF_HEDGE';
 
-export type B1EvidenceReason =
+export type EvidenceReason =
   | 'DIRECT'
   | 'EMPTY'
   | 'NO_POSITIVE_SUPPORT'
@@ -225,20 +225,20 @@ export type B1EvidenceReason =
   | 'MODIFIER_UNRESOLVED'
   | 'AMBIGUOUS_ANCHOR'
   | 'SCOPE_OR_TOKEN_CAP'
-  | B1EvidenceBlockerCode;
+  | EvidenceBlockerCode;
 
-export interface B1EvidenceBlocker {
-  readonly code: B1EvidenceBlockerCode;
+export interface EvidenceBlocker {
+  readonly code: EvidenceBlockerCode;
   readonly clauseId: string;
   readonly offset: number;
 }
 
-export interface B1EvidenceSupport {
-  readonly code: B1EvidenceSupportCode;
+export interface EvidenceSupport {
+  readonly code: EvidenceSupportCode;
   readonly clauseId: string;
 }
 
-export interface B1EvidenceScope {
+export interface EvidenceScope {
   readonly start: number;
   readonly end: number;
   readonly truncated: boolean;
@@ -251,37 +251,37 @@ export interface B1EvidenceScope {
   readonly blockerCount: number;
 }
 
-export interface B1EvidenceDecision {
-  readonly outcome: B1EvidenceOutcome;
+export interface EvidenceDecision {
+  readonly outcome: EvidenceOutcome;
   readonly ruleId: string;
-  readonly reason: B1EvidenceReason;
-  readonly blockers: readonly B1EvidenceBlocker[];
-  readonly supports: readonly B1EvidenceSupport[];
-  readonly scope: B1EvidenceScope;
+  readonly reason: EvidenceReason;
+  readonly blockers: readonly EvidenceBlocker[];
+  readonly supports: readonly EvidenceSupport[];
+  readonly scope: EvidenceScope;
   readonly grammarVersion: string;
   readonly grammarHash: string;
 }
 
-export interface B1ClassifyEvidenceOptions {
-  profile?: B1EvidenceProfile;
+export interface EvidenceClassifyOptions {
+  profile?: EvidenceProfile;
   requireDirectSupport?: boolean;
 }
 
-export interface B1EvidenceContextInput {
+export interface EvidenceContextInput {
   chunk?: { text: string };
   quoteKind?: string;
   meta?: { spanStart?: number; spanEnd?: number };
-  profile?: B1EvidenceProfile;
+  profile?: EvidenceProfile;
   requireDirectSupport?: boolean;
 }
 
-export const B1_EVIDENCE_RULE_PREFIX = 'b1-auth-v1:' as const;
+export const EVIDENCE_RULE_PREFIX = 'evidence-auth-v1:' as const;
 
 // Future Stage 2 gray-zone contract: pure types only, no model / no storage.
-export const B1_STAGE2_OUTPUTS = Object.freeze(['observation_only', 'reject', 'abstain'] as const);
-export type B1Stage2Output = typeof B1_STAGE2_OUTPUTS[number];
-export type B1Stage2Route = 'stage2_eligible' | 'none';
-export const B1_STAGE2_ELIGIBLE_REASONS = Object.freeze([
+export const EVIDENCE_STAGE2_OUTPUTS = Object.freeze(['observation_only', 'reject', 'abstain'] as const);
+export type EvidenceStage2Output = typeof EVIDENCE_STAGE2_OUTPUTS[number];
+export type EvidenceStage2Route = 'stage2_eligible' | 'none';
+export const EVIDENCE_STAGE2_ELIGIBLE_REASONS = Object.freeze([
   'NO_POSITIVE_SUPPORT',
   'UNRECOGNIZED_STRUCTURE',
   'MODIFIER_UNRESOLVED',

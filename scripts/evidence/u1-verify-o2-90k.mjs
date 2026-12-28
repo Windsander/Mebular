@@ -8,26 +8,28 @@ const cand = await loadCandidateAll();
 const evBase = base.ev, rpBase = base.rp, tokBase = base.tok, gramBase = base.gram;
 const evCand = cand.ev, rpCand = cand.rp, tokCand = cand.tok;
 
-const seedProbe = evCand.classifyB1Evidence('I use VS Code', 'VS Code');
-const seedAnchorPass = seedProbe.grammarVersion === 'b1-evidence-grammar-v4'
+const seedProbe = evCand.classifyEvidence('I use VS Code', 'VS Code');
+const seedAnchorPass = seedProbe.grammarVersion === 'evidence-grammar-v4'
   && seedProbe.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
-  && seedProbe.ruleId.startsWith('b1-auth-v1:');
+  && seedProbe.ruleId.startsWith('evidence-auth-v1:');
 
 const ref = createRefP2Db(gramBase.B1_EVIDENCE_GRAMMAR_V1.lists, tokBase.tokenizeB1Capped);
 const refP = (v) => ref.refIsP2DbOpaqueAtomV3(v);
 
 function makeEvalRole(ev, rp) {
   let cid = 0;
+  const computeSourceChunkId = ev.computeEvidenceSourceChunkId ?? ev.computeB1SourceChunkId;
+  const evaluateCandidate = rp.evaluateEvidenceCandidate ?? rp.evaluateB1Candidate;
   return function evalRole(kind, text, value, quote = text) {
     cid += 1;
     const contentHash = sha(text);
     const messageId = `m_p2db_v3_${cid}`;
-    const sourceChunkId = ev.computeB1SourceChunkId({ agentId: 'opencode', threadId: 'th_p2db_v3', messageId, role: 'user', chunkIndex: 0, contentHash });
+    const sourceChunkId = computeSourceChunkId({ agentId: 'opencode', threadId: 'th_p2db_v3', messageId, role: 'user', chunkIndex: 0, contentHash });
     const c = { sourceChunkId, messageId, role: 'user', chunkIndex: 0, contentHash, text, at: 200, atValid: true, threadId: 'th_p2db_v3', agentId: 'opencode', transcriptVisibleChars: text.length, transcriptTruncated: false };
     const content = kind === 'skill' ? { name: value, description: 'use ' + value, category: 'editor' }
       : kind === 'fact' ? { subject: 'user', predicate: 'editor', object: value }
         : { entity: 'user', preferenceType: 'editor', value };
-    return rp.evaluateB1Candidate({
+    return evaluateCandidate({
       kind, content, rawEvidence: [{ sourceChunkId, messageId, role: 'user', quote, quoteKind: 'quote' }],
       chunks: [c], agentId: 'opencode', threadId: 'th_p2db_v3', extractor: 'heuristic', modelExtractor: null, receivedAt: 1000, runtimeUnicodeSupported: true,
     });
@@ -99,6 +101,11 @@ function reductionOriginFromMetas(sub) {
 
 function runSuite(ev, rp, tok) {
   const evalRole = makeEvalRole(ev, rp);
+  const isOpaqueAtom = tok.isEvidenceP2DbOpaqueAtomV3 ?? tok.isB1P2DbOpaqueAtomV3;
+  const valueBlocked = tok.evidenceValueTextHasBlockedStructure ?? tok.b1ValueTextHasBlockedStructure;
+  const tokenizeCapped = tok.tokenizeEvidenceCapped ?? tok.tokenizeB1Capped;
+  const classifyEvidenceFn = ev.classifyEvidence ?? ev.classifyB1Evidence;
+  const classifyDirectnessFn = ev.classifyEvidenceDirectness ?? ev.classifyB1Directness;
   const counters = {
     corpusSize: corpus.size, domCount: 0, cleanDomCount: 0, predTrueCount: 0, roleCheckedPredTrue: 0,
     predRefDiff: 0, prodPredGuardDiffDom: 0, prodPredS1DiffDom: 0, cleanDomPredGuardS1Diff: 0, nonDomPredTrue: 0,
@@ -110,9 +117,9 @@ function runSuite(ev, rp, tok) {
   let idx = 0;
   for (const v of corpusArr) {
     const i = idx++;
-    const prodP = tok.isB1P2DbOpaqueAtomV3(v), guardB = tok.b1ValueTextHasBlockedStructure(v);
+    const prodP = isOpaqueAtom(v), guardB = valueBlocked(v);
     predOutcomes[i] = prodP;
-    const tk = v.length > 8192 ? { tokens: [], capped: false } : tok.tokenizeB1Capped(v);
+    const tk = v.length > 8192 ? { tokens: [], capped: false } : tokenizeCapped(v);
     const validTok = v.trim().length > 0 && v.length <= 8192 && !tk.capped && tk.tokens.length > 0;
     const metas = validTok ? ref.refMetasOf(tk.tokens) : [];
     const info = validTok ? reductionOriginFromMetas(metas) : { origin: null, dom: false };
@@ -126,7 +133,7 @@ function runSuite(ev, rp, tok) {
     const dom = info.dom;
     if (dom) {
       counters.domCount++;
-      const s1d = ev.classifyB1Evidence(`I use ${v}`, v).outcome === 'direct';
+      const s1d = classifyEvidenceFn(`I use ${v}`, v).outcome === 'direct';
       if (prodP !== guardPass) counters.prodPredGuardDiffDom++;
       if (prodP !== s1d) counters.prodPredS1DiffDom++;
       if (/^[\p{L}\p{Nd}]+$/u.test(v) && !/[\p{M}\p{Cf}\uFE0E\uFE0F]/u.test(v)) {
@@ -137,8 +144,8 @@ function runSuite(ev, rp, tok) {
     if (prodP) {
       counters.predTrueCount++;
       const t = `I use ${v}`;
-      if (ev.classifyB1Evidence(t, v).outcome !== 'direct') counters.predTrueNotDirect++;
-      if (!ev.classifyB1Directness(t, v).trusted) counters.predTrueLegacyFalse++;
+      if (classifyEvidenceFn(t, v).outcome !== 'direct') counters.predTrueNotDirect++;
+      if (!classifyDirectnessFn(t, v).trusted) counters.predTrueLegacyFalse++;
       if (!ev.candidateValueMatchesQuote('preference', { value: v }, t)) counters.predTrueCvmqFalse++;
       if ((i + 1) % 3 === 0) {
         counters.roleCheckedPredTrue++;
@@ -151,9 +158,9 @@ function runSuite(ev, rp, tok) {
       if ((i + 1) % 4 === 0) {
         for (const [tx, prof] of [[`I use ${v}`, 'assertion'], [`My editor is ${v}`, 'assertion'], [`The editor I recommend is ${v}`, 'assertion'], [`I think I use ${v}`, 'assertion'], [`Please use ${v}`, 'skill']]) {
           counters.guardBlockedCheckedClassify++;
-          if (ev.classifyB1Evidence(tx, v, { profile: prof }).outcome === 'direct') counters.guardBlockedLaunderedDirect++;
+          if (classifyEvidenceFn(tx, v, { profile: prof }).outcome === 'direct') counters.guardBlockedLaunderedDirect++;
         }
-        if (ev.classifyB1Directness(`I use ${v}`, v).trusted) counters.guardBlockedLegacyTrusted++;
+        if (classifyDirectnessFn(`I use ${v}`, v).trusted) counters.guardBlockedLegacyTrusted++;
       }
     }
   }
@@ -203,11 +210,11 @@ const negatives = [
 const cjkRetained = ['妈妈喜欢', '和平精英', '名称', '因为喜欢', '和平喜欢', '因为和', '喜欢妈妈', '根据妈妈', '名称和平'];
 let posOk = 0;
 for (const v of positives) {
-  const d1 = evCand.classifyB1Evidence(`I use ${v}`, v);
-  if (!tokBase.b1ValueTextHasBlockedStructure(v) && d1.outcome === 'direct' && evCand.classifyB1Directness(`I use ${v}`, v).trusted) posOk++;
+  const d1 = evCand.classifyEvidence(`I use ${v}`, v);
+  if (!tokBase.b1ValueTextHasBlockedStructure(v) && d1.outcome === 'direct' && evCand.classifyEvidenceDirectness(`I use ${v}`, v).trusted) posOk++;
 }
-const negPredFalse = negatives.filter((v) => !refP(v) && !tokCand.isB1P2DbOpaqueAtomV3(v)).length;
-const cjkPredFalse = cjkRetained.filter((v) => !refP(v) && !tokCand.isB1P2DbOpaqueAtomV3(v)).length;
+const negPredFalse = negatives.filter((v) => !refP(v) && !tokCand.isEvidenceP2DbOpaqueAtomV3(v)).length;
+const cjkPredFalse = cjkRetained.filter((v) => !refP(v) && !tokCand.isEvidenceP2DbOpaqueAtomV3(v)).length;
 const p3dResult = { positivesCount: positives.length, positivesPass: posOk, negativesCount: negatives.length, negativesPredFalse: negPredFalse, cjkRetainedCount: cjkRetained.length, cjkRetainedPredFalse: cjkPredFalse };
 
 // Non-seed composition O-1 + O-2 (real canonical tightening via pure blocker append on formal runtime).
@@ -243,8 +250,8 @@ for (let i = 0; i < 2500; i++) {
 }
 let latticeUpwardViolations = 0, strictTighteningCount = 0, tightenPair = null;
 for (const tx of tightenProbeInputs) {
-  const dSeed = evCand.classifyB1Evidence(tx, 'VS Code', { profile: 'assertion' });
-  const dTight = nonSeedEngineReal.classifyB1Evidence(tx, 'VS Code', { profile: 'assertion' });
+  const dSeed = evCand.classifyEvidence(tx, 'VS Code', { profile: 'assertion' });
+  const dTight = nonSeedEngineReal.classifyEvidence(tx, 'VS Code', { profile: 'assertion' });
   if (LATTICE[dTight.outcome] > LATTICE[dSeed.outcome]) latticeUpwardViolations++;
   if (LATTICE[dTight.outcome] < LATTICE[dSeed.outcome]) {
     strictTighteningCount++;
@@ -252,13 +259,13 @@ for (const tx of tightenProbeInputs) {
   }
 }
 const explicitFmtProbe = 'I use VS Code zxqtrigger99';
-const dSeedF = evCand.classifyB1Evidence(explicitFmtProbe, 'VS Code', { profile: 'assertion' });
-const dTightF = nonSeedEngineReal.classifyB1Evidence(explicitFmtProbe, 'VS Code', { profile: 'assertion' });
+const dSeedF = evCand.classifyEvidence(explicitFmtProbe, 'VS Code', { profile: 'assertion' });
+const dTightF = nonSeedEngineReal.classifyEvidence(explicitFmtProbe, 'VS Code', { profile: 'assertion' });
 const explicitTightProbePass = LATTICE[dTightF.outcome] < LATTICE[dSeedF.outcome] && dTightF.reason === 'TOOL_PAYLOAD' && nonSeedEngineReal.routeUndecided(dTightF) === 'none';
-const nonSeedProbe = nonSeedEngineReal.classifyB1Evidence('I use VS Code', 'VS Code', { profile: 'assertion' });
+const nonSeedProbe = nonSeedEngineReal.classifyEvidence('I use VS Code', 'VS Code', { profile: 'assertion' });
 const nonSeedCompositionHashExpected = cand.lexiconView.computeActiveCompositionHashFromRecords(nonSeedEngineReal.view.activePackRecords, nonSeedEngineReal.view.compatibility.parserSemanticsHash, cand.lexiconView.MERGE_SEMANTICS_VERSION);
 let nonSeedPredDiffCount = 0;
-for (let i = 0; i < corpusArr.length; i++) if (nonSeedEngineReal.tok.isB1P2DbOpaqueAtomV3(corpusArr[i]) !== baseRun.predOutcomes[i]) nonSeedPredDiffCount++;
+for (let i = 0; i < corpusArr.length; i++) if (nonSeedEngineReal.tok.isEvidenceP2DbOpaqueAtomV3(corpusArr[i]) !== baseRun.predOutcomes[i]) nonSeedPredDiffCount++;
 
 const criticalZeroPass = CRITICAL_ZERO.every((k) => candRun.counters[k] === 0 && baseRun.counters[k] === 0);
 const countersEqualBase = Object.keys(candRun.counters).every((k) => candRun.counters[k] === baseRun.counters[k]);
@@ -269,7 +276,7 @@ const nonSeedCompositionO1O2 = {
   decisionGrammarHash: nonSeedProbe.grammarHash,
   expectedActiveCompositionHash: nonSeedCompositionHashExpected,
   grammarFieldsMatchO1: nonSeedProbe.grammarVersion === 'evidence-lexicon-v4' && nonSeedProbe.grammarHash === nonSeedCompositionHashExpected,
-  isB1P2DbOpaqueAtomV3DiffCountVsSeed90k: nonSeedPredDiffCount,
+  isEvidenceP2DbOpaqueAtomV3DiffCountVsSeed90k: nonSeedPredDiffCount,
   latticeUpwardViolations,
   strictTighteningCount,
   explicitTightProbePass,
@@ -295,7 +302,7 @@ const report = {
   countersEqualBase,
   criticalZeroPass,
   frozenChecks,
-  isB1P2DbOpaqueAtomV3VectorParity: { vectorsChecked: corpusArr.length, vectorDiffCount: vectorPredDiffs },
+  isEvidenceP2DbOpaqueAtomV3VectorParity: { vectorsChecked: corpusArr.length, vectorDiffCount: vectorPredDiffs },
   p3d: p3dResult,
   nonSeedCompositionO1O2,
 };
@@ -303,7 +310,7 @@ const out = writeReport('docs/design/0.4.0-unified-lexicon/u1/90k-o2-verificatio
 console.log(JSON.stringify({
   pass: report.pass, corpusSize: report.corpusSize, corpusSha256,
   durationsMs: report.durationsMs, vectorDiffCount: vectorPredDiffs, criticalZeroPass, countersEqualBase, frozenAllPass, p3d: p3dResult,
-  nonSeedCompositionO1O2: { isSeed: nonSeedCompositionO1O2.isSeed, grammarFieldsMatchO1: nonSeedCompositionO1O2.grammarFieldsMatchO1, predicateDiff: nonSeedCompositionO1O2.isB1P2DbOpaqueAtomV3DiffCountVsSeed90k, latticeUpwardViolations, strictTighteningCount, explicitTightProbePass },
+  nonSeedCompositionO1O2: { isSeed: nonSeedCompositionO1O2.isSeed, grammarFieldsMatchO1: nonSeedCompositionO1O2.grammarFieldsMatchO1, predicateDiff: nonSeedCompositionO1O2.isEvidenceP2DbOpaqueAtomV3DiffCountVsSeed90k, latticeUpwardViolations, strictTighteningCount, explicitTightProbePass },
   report: path.relative(ROOT, out),
 }, null, 2));
 process.exit(report.pass ? 0 : 1);

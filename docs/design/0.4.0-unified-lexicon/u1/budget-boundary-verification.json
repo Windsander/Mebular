@@ -85,21 +85,21 @@
           "ok": true,
           "outcome": "undecided",
           "reason": "SCOPE_OR_TOKEN_CAP",
-          "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP"
+          "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP"
         },
         {
           "steps": 40,
           "ok": true,
           "outcome": "undecided",
           "reason": "SCOPE_OR_TOKEN_CAP",
-          "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP"
+          "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP"
         },
         {
           "steps": 50,
           "ok": true,
           "outcome": "undecided",
           "reason": "SCOPE_OR_TOKEN_CAP",
-          "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP"
+          "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP"
         }
       ]
     },
@@ -139,7 +139,7 @@
       "pass": true,
       "detail": {
         "outcome": "undecided",
-        "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP",
+        "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP",
         "reason": "SCOPE_OR_TOKEN_CAP",
         "blockers": [],
         "supports": [],
@@ -155,7 +155,7 @@
           "maxNesting": 0,
           "blockerCount": 0
         },
-        "grammarVersion": "b1-evidence-grammar-v4",
+        "grammarVersion": "evidence-grammar-v4",
         "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
       }
     },

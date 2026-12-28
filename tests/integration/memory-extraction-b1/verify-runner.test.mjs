@@ -171,6 +171,9 @@ describe('PR-1 verify runner and development-manifest', () => {
       && check.seedO1Anchor === true
       && check.nonSeedO1Composition === true
       && check.packTamperRejected === true
+      && check.n1IntegrationTestSha256 === '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2'
+      && check.n1IntegrationReverseProjectionSha256 === '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9'
+      && check.n1IntegrationCodemodOk === true
       && check.blockerPriorityCount === 45
       && check.noTsNocheck === true)).toBe(true);
     expect(manifest.script.sha256).toBe(sha256File(RUNNER));
@@ -208,7 +211,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr3-evidence-engine'
-      && check.grammarVersion === 'b1-evidence-grammar-v4'
+      && check.grammarVersion === 'evidence-grammar-v4'
       && check.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
       && check.grammarEntries === 220 && check.grammarBytes === 3122 && check.grammarRules === 5
       && check.grammarImmutable === true
@@ -330,5 +333,55 @@ describe('PR-1 verify runner and development-manifest', () => {
     const result = runRunner(['--contract', wrongContract]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('r12 design contract sha256 mismatch');
+  });
+  it('exits nonzero with no manifest when role-policy is tampered and its ledger entry is deleted (Track B P1-1 fail-closed)', () => {
+    const archiveRoot = makeCleanArchiveRoot();
+    const ledgerPath = join(archiveRoot, 'scripts', 'evidence', 'zero-change-protected-files.json');
+    const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    ledger.files = ledger.files.filter((f) => !String(f.path).endsWith('/role-policy.ts'));
+    writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2) + '\n', 'utf8');
+    const rolePath = join(archiveRoot, 'packages', 'memory-runtime', 'src', 'sidecar', 'role-policy.ts');
+    writeFileSync(rolePath, readFileSync(rolePath, 'utf8') + '\n// tampered role-policy\n', 'utf8');
+    const manifestPath = join(archiveRoot, 'manifest.json');
+    const result = spawnSync(process.execPath, [
+      join(archiveRoot, 'scripts', 'release', 'verify-memory-extraction-b1.mjs'),
+      '--manifest', manifestPath,
+    ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('protected ledger integrity pin failed');
+    expect(result.stderr).toContain('ledger files length 9');
+    expect(existsSync(manifestPath)).toBe(false);
+  });
+
+  it('exits nonzero with no manifest when the protected ledger is tampered or a required entry is deleted (Track B P1-1 fail-closed)', () => {
+    const archiveRoot = makeCleanArchiveRoot();
+    const ledgerPath = join(archiveRoot, 'scripts', 'evidence', 'zero-change-protected-files.json');
+    const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    ledger.files = ledger.files.filter((f) => !String(f.path).endsWith('/role-policy.ts'));
+    writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2) + '\n', 'utf8');
+    const manifestPath = join(archiveRoot, 'manifest.json');
+    const result = spawnSync(process.execPath, [
+      join(archiveRoot, 'scripts', 'release', 'verify-memory-extraction-b1.mjs'),
+      '--manifest', manifestPath,
+    ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('protected ledger integrity pin failed');
+    expect(result.stderr).toContain('ledger files length 9');
+    expect(existsSync(manifestPath)).toBe(false);
+  });
+
+  it('exits nonzero with no manifest when role-policy is tampered while the protected ledger stays intact', () => {
+    const archiveRoot = makeCleanArchiveRoot();
+    const rolePath = join(archiveRoot, 'packages', 'memory-runtime', 'src', 'sidecar', 'role-policy.ts');
+    writeFileSync(rolePath, readFileSync(rolePath, 'utf8') + '\n// tampered role-policy only\n', 'utf8');
+    const manifestPath = join(archiveRoot, 'manifest.json');
+    const result = spawnSync(process.execPath, [
+      join(archiveRoot, 'scripts', 'release', 'verify-memory-extraction-b1.mjs'),
+      '--manifest', manifestPath,
+    ], { cwd: archiveRoot, encoding: 'utf8', timeout: 90_000 });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('PROTECTED_FILE_PIN_MISMATCH');
+    expect(result.stderr).toContain('role-policy.ts');
+    expect(existsSync(manifestPath)).toBe(false);
   });
 });

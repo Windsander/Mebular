@@ -1,0 +1,66 @@
+{
+  "pass": true,
+  "sandbox": "repo-formal-n1",
+  "totalChecks": 10,
+  "passedChecks": 10,
+  "failedChecks": 0,
+  "failedItems": [],
+  "results": [
+    {
+      "id": "G-N1.zero-exported-B1-b1-identifiers-in-evidence-sources",
+      "pass": true,
+      "detail": "{\"count\":0,\"samples\":[]}"
+    },
+    {
+      "id": "G-N1.zero-top-level-B1-b1-const-variable-names-in-evidence-sources",
+      "pass": true,
+      "detail": "{\"count\":0,\"samples\":[]}"
+    },
+    {
+      "id": "G-N1.zero-export-as-B1-legacy-aliases",
+      "pass": true,
+      "detail": "{\"count\":0}"
+    },
+    {
+      "id": "G-N1.five-previously-flagged-B1-const-names-absent-from-all-N1-tests",
+      "pass": true,
+      "detail": "{\"count\":0,\"list\":[]}"
+    },
+    {
+      "id": "G-N1.role-test-topConstNames-expected-array-contains-zero-B1-b1-names",
+      "pass": true,
+      "detail": "{\"expectedCount\":34,\"b1Entries\":[]}"
+    },
+    {
+      "id": "G-N1.zero-public-b1-auth-v1-or-b1-evidence-grammar-v4-string-literals-only-frozen-preimage-domain-allowed",
+      "pass": true,
+      "detail": "{\"badPublicStrings\":[],\"preimageDomainLiteralFileCount\":2,\"allowlist\":\"exact frozen hash preimage domain 'b1-evidence-grammar-v4\\\\n' only\"}"
+    },
+    {
+      "id": "G-N1.N1-embedded-seed-packs-compatibility-generic-values-and-KEEP-trustPolicyVersion",
+      "pass": true,
+      "detail": "[[\"und-core\",\"evidence-auth-v1:\",\"evidence-grammar-v4\",\"b1-trust-v1\"],[\"en-core\",\"evidence-auth-v1:\",\"evidence-grammar-v4\",\"b1-trust-v1\"],[\"zh-core\",\"evidence-auth-v1:\",\"evidence-grammar-v4\",\"b1-trust-v1\"]]"
+    },
+    {
+      "id": "G-N1.naming-mapping-table-includes-all-5-flagged-consts-and-zero-collision-no-alias",
+      "pass": true,
+      "detail": "{\"total\":215,\"rename\":189,\"keep\":26,\"collisions\":0,\"fiveMappedOk\":true}"
+    },
+    {
+      "id": "G-N1.N1-9-non-role-policy-protected-files-sha-unchanged-role-policy-codemod-applied",
+      "pass": true,
+      "detail": "{\"badProt\":[],\"ledgerSha256\":\"82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea\",\"expectedLedgerSha256\":\"82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea\",\"ledgerCount\":10,\"protectedAudit\":[{\"path\":\"packages/memory-runtime/src/sidecar/role-policy.ts\",\"policy\":\"identifier-only-rename-in-N1\",\"before\":\"1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63\",\"after\":\"29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34\",\"exactAfterPin\":\"29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34\"},{\"path\":\"packages/memory-runtime/src/sideca"
+    },
+    {
+      "id": "G-N1.post-N1-schema-enum-const-simulated-zero-b1-values",
+      "pass": true,
+      "detail": "{\"n1EnumConstB1\":[],\"formalSchemaPath\":\"docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json\",\"formalSchemaSha256\":\"46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30\",\"expectedFormalSchemaSha256\":\"46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30\",\"formalSchemaEnumConstB1\":[],\"formalRulePrefixConst\":\"evidence-auth-v1:\",\"formalGrammarVersionConst\":\"evidence-grammar-v4\",\"formalSchemaOk\":true}"
+    }
+  ],
+  "scannedSourceFileCount": 21,
+  "scannedTestFileCount": 59,
+  "scannedFilesManifestHash": "8e06f47139044e715cfe7bcb27525b8cf08e6d812a4fb4c5daea3cbf0f92a83e",
+  "testFileSha256": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+  "mappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+  "schemaSha256": "ab91db9ab6b01133491017c9ce6de5a9957eb2d6239edb07822d6c051fb077e4"
+}

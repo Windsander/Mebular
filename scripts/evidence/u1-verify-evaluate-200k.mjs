@@ -50,7 +50,7 @@ for (let i = 0; i < N; i++) {
   };
   let b; let o;
   try { b = { ok: base.rp.evaluateB1Candidate(input) }; } catch (e) { b = { err: String(e?.message ?? e) }; }
-  try { o = { ok: cand.rp.evaluateB1Candidate(input) }; } catch (e) { o = { err: String(e?.message ?? e) }; }
+  try { o = { ok: cand.rp.evaluateEvidenceCandidate(input) }; } catch (e) { o = { err: String(e?.message ?? e) }; }
   if (J(b) !== J(o)) {
     mismatches++;
     if (samples.length < 5) samples.push({ i, kind, text, quote, base: b, candidate: o });

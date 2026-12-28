@@ -1,4 +1,5 @@
-// U1 public interface freeze proof: facade 24 functions / decision 10 functions .length, 8-field frozen decision.
+// N1 public interface freeze proof (refreshed from U1): facade 24 / decision 10 .length, 8-field frozen decision,
+// generic public names only with zero legacy B1/b1 aliases on candidate exports.
 import path from 'node:path';
 import { ROOT, loadBaselineAll, loadCandidateAll, writeReport } from './u1-verify-lib.mjs';
 
@@ -26,37 +27,45 @@ const decisionFns = [
   ['parseEvidenceStage2Output', 'parseB1Stage2Output', 1], ['routeUndecided', 'routeUndecided', 1],
   ['stage2OutputCanGrantExplicit', 'stage2OutputCanGrantExplicit', 1],
 ];
-const facadeChecks = facadeFns.map(([genericName, u1Name, expectedLength]) => ({
-  genericName, u1Name, expectedLength,
-  baselineLength: typeof base.ev[u1Name] === 'function' ? base.ev[u1Name].length : null,
-  candidateLength: typeof cand.ev[u1Name] === 'function' ? cand.ev[u1Name].length : null,
-  pass: typeof cand.ev[u1Name] === 'function' && cand.ev[u1Name].length === expectedLength
-    && base.ev[u1Name]?.length === expectedLength,
+const facadeChecks = facadeFns.map(([genericName, baselineName, expectedLength]) => ({
+  genericName, baselineName, expectedLength,
+  baselineLength: typeof base.ev[baselineName] === 'function' ? base.ev[baselineName].length : null,
+  candidateLength: typeof cand.ev[genericName] === 'function' ? cand.ev[genericName].length : null,
+  legacyAliasPresentOnCandidate: Object.prototype.hasOwnProperty.call(cand.ev, baselineName) && baselineName !== genericName,
+  pass: typeof cand.ev[genericName] === 'function' && cand.ev[genericName].length === expectedLength
+    && base.ev[baselineName]?.length === expectedLength
+    && !(baselineName !== genericName && Object.prototype.hasOwnProperty.call(cand.ev, baselineName)),
 }));
-const decisionChecks = decisionFns.map(([genericName, u1Name, expectedLength]) => ({
-  genericName, u1Name, expectedLength,
-  baselineLength: typeof base.decision[u1Name] === 'function' ? base.decision[u1Name].length : null,
-  candidateLength: typeof cand.decision[u1Name] === 'function' ? cand.decision[u1Name].length : null,
-  pass: typeof cand.decision[u1Name] === 'function' && cand.decision[u1Name].length === expectedLength
-    && base.decision[u1Name]?.length === expectedLength,
+const decisionChecks = decisionFns.map(([genericName, baselineName, expectedLength]) => ({
+  genericName, baselineName, expectedLength,
+  baselineLength: typeof base.decision[baselineName] === 'function' ? base.decision[baselineName].length : null,
+  candidateLength: typeof cand.decision[genericName] === 'function' ? cand.decision[genericName].length : null,
+  legacyAliasPresentOnCandidate: Object.prototype.hasOwnProperty.call(cand.decision, baselineName) && baselineName !== genericName,
+  pass: typeof cand.decision[genericName] === 'function' && cand.decision[genericName].length === expectedLength
+    && base.decision[baselineName]?.length === expectedLength
+    && !(baselineName !== genericName && Object.prototype.hasOwnProperty.call(cand.decision, baselineName)),
 }));
-const decision = cand.ev.classifyB1Evidence('I use VS Code', 'VS Code');
+const decision = cand.ev.classifyEvidence('I use VS Code', 'VS Code');
 const fields = Object.keys(decision);
 const expectedFields = ['outcome', 'ruleId', 'reason', 'blockers', 'supports', 'scope', 'grammarVersion', 'grammarHash'];
 const shapePass = JSON.stringify(fields) === JSON.stringify(expectedFields)
   && Object.isFrozen(decision) && Object.isFrozen(decision.blockers) && Object.isFrozen(decision.supports) && Object.isFrozen(decision.scope)
   && decision.blockers.every((b) => Object.isFrozen(b)) && decision.supports.every((s) => Object.isFrozen(s));
-const directnessOnlyNotFacade = !Object.prototype.hasOwnProperty.call(cand.ev, 'b1DirectiveSlotMatchesSkillCandidate')
+const directnessOnlyNotFacade = !Object.prototype.hasOwnProperty.call(cand.ev, 'evidenceDirectiveSlotMatchesSkillCandidate')
+  && !Object.prototype.hasOwnProperty.call(cand.ev, 'isDirectSkillEvidenceContext')
+  && !Object.prototype.hasOwnProperty.call(cand.ev, 'b1DirectiveSlotMatchesSkillCandidate')
   && !Object.prototype.hasOwnProperty.call(cand.ev, 'isB1DirectSkillContext')
-  && typeof cand.decision.b1DirectiveSlotMatchesSkillCandidate === 'function'
-  && typeof cand.decision.isB1DirectSkillContext === 'function';
-const seedValuesPass = decision.grammarVersion === 'b1-evidence-grammar-v4'
+  && typeof cand.decision.evidenceDirectiveSlotMatchesSkillCandidate === 'function'
+  && typeof cand.decision.isDirectSkillEvidenceContext === 'function'
+  && !Object.prototype.hasOwnProperty.call(cand.decision, 'b1DirectiveSlotMatchesSkillCandidate')
+  && !Object.prototype.hasOwnProperty.call(cand.decision, 'isB1DirectSkillContext');
+const seedValuesPass = decision.grammarVersion === 'evidence-grammar-v4'
   && decision.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
-  && decision.ruleId.startsWith('b1-auth-v1:');
+  && decision.ruleId.startsWith('evidence-auth-v1:');
 const pass = facadeChecks.every((c) => c.pass) && decisionChecks.every((c) => c.pass)
   && shapePass && directnessOnlyNotFacade && seedValuesPass;
 const report = {
-  schemaVersion: 'u1-interfaces-freeze-verification-v1',
+  schemaVersion: 'n1-interfaces-freeze-verification-v1',
   facadePublicFunctionCount: facadeFns.length,
   decisionPublicFunctionCount: decisionFns.length,
   facadeChecks,

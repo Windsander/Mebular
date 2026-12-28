@@ -54,25 +54,25 @@ try {
 
   const golden = JSON.parse(fs.readFileSync(goldenPath, 'utf8'));
   for (const row of golden.vectors) {
-    const r = ev.classifyB1Evidence(row.text, row.value, row.ctx);
+    const r = ev.classifyEvidence(row.text, row.value, row.ctx);
     if (JSON.stringify(r) !== row.decisionJson) fail('golden-classify-mismatch:' + row.text.slice(0, 40));
-    const re = engine.classifyB1Evidence(row.text, row.value, row.ctx);
+    const re = engine.classifyEvidence(row.text, row.value, row.ctx);
     if (JSON.stringify(re) !== row.decisionJson) fail('golden-engine-classify-mismatch:' + row.text.slice(0, 40));
-    const d = ev.classifyB1Directness(row.text, row.value);
+    const d = ev.classifyEvidenceDirectness(row.text, row.value);
     if (JSON.stringify(d) !== row.directJson) fail('golden-direct-mismatch:' + row.text.slice(0, 40));
-    const de = engine.classifyB1Directness(row.text, row.value);
+    const de = engine.classifyEvidenceDirectness(row.text, row.value);
     if (JSON.stringify(de) !== row.directJson) fail('golden-engine-direct-mismatch:' + row.text.slice(0, 40));
   }
   for (const row of golden.tokenVectors) {
     const tok = loadModule(`${sidecar}/evidence/tokenizer.ts`);
-    const p = tok.isB1P2DbOpaqueAtomV3(row.v);
+    const p = tok.isEvidenceP2DbOpaqueAtomV3(row.v);
     if (p !== row.opaque) fail('golden-opaque-mismatch:' + row.v);
-    const vb = tok.b1ValueTextHasBlockedStructure(row.v);
+    const vb = tok.evidenceValueTextHasBlockedStructure(row.v);
     if (vb !== row.valueBlocked) fail('golden-valueblocked-mismatch:' + row.v);
   }
   const st = loadModule(`${sidecar}/evidence/structure.ts`);
   for (const row of golden.slotMatchVectors || []) {
-    const got = st.b1SlotMatchesValue(row.slot, row.value, row.allow);
+    const got = st.evidenceSlotMatchesValue(row.slot, row.value, row.allow);
     if (got !== row.expected) fail('golden-slot-mismatch:' + row.slot + ':' + String(row.value));
   }
 
@@ -92,7 +92,7 @@ try {
   mustThrowMatching(() => stepBudget.createStepBudget(0), 'budget-zero', 'INVALID_STEP_BUDGET_LIMIT');
 
   const tiny = stepBudget.createStepBudget(25);
-  const exhausted = engine.classifyB1Evidence('I use VS Code because I like Vim and we use Zed', 'VS Code', { profile: 'assertion' }, undefined, tiny);
+  const exhausted = engine.classifyEvidence('I use VS Code because I like Vim and we use Zed', 'VS Code', { profile: 'assertion' }, undefined, tiny);
   if (exhausted.outcome !== 'undecided' || exhausted.reason !== 'SCOPE_OR_TOKEN_CAP') fail('budget-exhaustion-not-fail-closed');
 
   const mkConflict = (id, val) => {
@@ -148,9 +148,9 @@ try {
 
   // Public adapter helpers must exist and behave pack-driven (structure pushB1Span + blocker helper).
   const spans = [];
-  st.pushB1Span(spans, '  hi  ', 0, 6);
-  if (spans.length !== 1 || spans[0].text !== 'hi') fail('pushB1Span-helper-wrong');
-  if (engine.blockers.sentenceHasB1UnsupportedContent(st.parseB1Structure('hello', undefined)[0]) !== false) fail('blocker-helper-wrong');
+  st.pushEvidenceSpan(spans, '  hi  ', 0, 6);
+  if (spans.length !== 1 || spans[0].text !== 'hi') fail('pushEvidenceSpan-helper-wrong');
+  if (engine.blockers.sentenceHasEvidenceUnsupportedContent(st.parseEvidenceStructure('hello', undefined)[0]) !== false) fail('blocker-helper-wrong');
 
   process.stdout.write('SURVIVED\n');
   process.exit(0);

@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from '@jest/globals';
 import {
-  b1ContentHashHex,
+  evidenceContentHashHex,
   candidateValueMatchesQuote,
-  classifyB1Evidence,
-  classifyB1Directness,
-  computeB1SourceChunkId,
+  classifyEvidence,
+  classifyEvidenceDirectness,
+  computeEvidenceSourceChunkId,
 } from '../../src/sidecar/evidence.js';
-import { evaluateB1Candidate } from '../../src/sidecar/role-policy.js';
-import { b1ValueTextHasBlockedStructure } from '../../src/sidecar/evidence/tokenizer.js';
+import { evaluateEvidenceCandidate } from '../../src/sidecar/role-policy.js';
+import { evidenceValueTextHasBlockedStructure } from '../../src/sidecar/evidence/tokenizer.js';
 
 // Load-insensitive CPU time measurement (microseconds -> ms): OS preemption by co-runners does not inflate CPU time.
 function cpuMs(): number {
@@ -41,11 +41,11 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     ];
     const started = cpuMs();
     for (const sample of adversarial) {
-      const decision = classifyB1Evidence(sample, 'VS Code');
+      const decision = classifyEvidence(sample, 'VS Code');
       expect(decision.outcome).not.toBe('direct');
       expect(decision.blockers.length).toBeLessThanOrEqual(32);
       expect(decision.scope.end).toBe(sample.length);
-      expect(classifyB1Directness(sample, 'VS Code').trusted).toBe(false);
+      expect(classifyEvidenceDirectness(sample, 'VS Code').trusted).toBe(false);
     }
     expect(cpuMs() - started).toBeLessThan(4000);
   });
@@ -56,22 +56,22 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     for (const length of lengths) {
       const token = 'a'.repeat(length);
       const step = cpuMs();
-      expect(b1ValueTextHasBlockedStructure(token)).toBe(false);
+      expect(evidenceValueTextHasBlockedStructure(token)).toBe(false);
       expect(cpuMs() - step).toBeLessThan(250);
     }
     expect(cpuMs() - started).toBeLessThan(1500);
 
     const longValue = 'a'.repeat(4096);
     const classStarted = cpuMs();
-    const decision = classifyB1Evidence('I use VS Code', longValue);
+    const decision = classifyEvidence('I use VS Code', longValue);
     expect(decision.outcome).not.toBe('direct');
-    expect(classifyB1Directness('I use VS Code', longValue).trusted).toBe(false);
+    expect(classifyEvidenceDirectness('I use VS Code', longValue).trusted).toBe(false);
     expect(cpuMs() - classStarted).toBeLessThan(300);
 
     const text = 'I use VS Code';
-    const contentHash = b1ContentHashHex(text);
+    const contentHash = evidenceContentHashHex(text);
     const chunk = {
-      sourceChunkId: computeB1SourceChunkId({
+      sourceChunkId: computeEvidenceSourceChunkId({
         agentId: 'opencode', threadId: 'th_perf', messageId: 'm_long_value', role: 'user', chunkIndex: 0, contentHash,
       }),
       messageId: 'm_long_value',
@@ -88,7 +88,7 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     };
     const evalStarted = cpuMs();
     for (let attempt = 0; attempt < 20; attempt += 1) {
-      const result = evaluateB1Candidate({
+      const result = evaluateEvidenceCandidate({
         kind: 'preference',
         content: { entity: 'user', preferenceType: 'editor', value: longValue },
         rawEvidence: [{ sourceChunkId: chunk.sourceChunkId, messageId: chunk.messageId, role: 'user', quote: 'VS Code', quoteKind: 'quote' }],
@@ -106,14 +106,14 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
   });
 
   it('keeps canonical cue scans linear and blocks values above 8192 immediately', () => {
-    b1ValueTextHasBlockedStructure('q'.repeat(1000));
+    evidenceValueTextHasBlockedStructure('q'.repeat(1000));
     const tokenTime = (length: number): number => {
       const token = 'q'.repeat(length);
       const samples: number[] = [];
       for (let round = 0; round < 5; round += 1) {
         const started = cpuMs();
         for (let rep = 0; rep < 3; rep += 1) {
-          expect(b1ValueTextHasBlockedStructure(token)).toBe(false);
+          expect(evidenceValueTextHasBlockedStructure(token)).toBe(false);
         }
         samples.push((cpuMs() - started) / 3);
       }
@@ -130,7 +130,7 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
       const samples: number[] = [];
       for (let round = 0; round < 3; round += 1) {
         const started = cpuMs();
-        expect(b1ValueTextHasBlockedStructure(value)).toBe(false);
+        expect(evidenceValueTextHasBlockedStructure(value)).toBe(false);
         samples.push(cpuMs() - started);
       }
       samples.sort((left, right) => left - right);
@@ -142,16 +142,16 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     expect(largeMultiMs).toBeLessThan(Math.max(smallMultiMs * 12, 120));
 
     const longTokenStarted = cpuMs();
-    expect(b1ValueTextHasBlockedStructure('a'.repeat(8000))).toBe(false);
+    expect(evidenceValueTextHasBlockedStructure('a'.repeat(8000))).toBe(false);
     expect(cpuMs() - longTokenStarted).toBeLessThan(100);
     for (const length of [8193, 20000]) {
       const value = 'a'.repeat(length);
       const started = cpuMs();
-      expect(b1ValueTextHasBlockedStructure(value)).toBe(true);
-      const decision = classifyB1Evidence('I use VS Code', value);
+      expect(evidenceValueTextHasBlockedStructure(value)).toBe(true);
+      const decision = classifyEvidence('I use VS Code', value);
       expect(decision.outcome).toBe('not_direct');
       expect(decision.blockers.some((blocker) => blocker.code === 'VALUE_IN_BLOCKED_CLAUSE')).toBe(true);
-      expect(classifyB1Directness('I use VS Code', value).trusted).toBe(false);
+      expect(classifyEvidenceDirectness('I use VS Code', value).trusted).toBe(false);
       expect(candidateValueMatchesQuote('preference', { value }, 'I use VS Code')).toBe(false);
       expect(cpuMs() - started).toBeLessThan(250);
     }
@@ -165,7 +165,7 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
       texts.set(count, `I use VS Code ${words}`);
     }
     for (const text of texts.values()) {
-      for (let warm = 0; warm < 5; warm += 1) classifyB1Evidence(text, value);
+      for (let warm = 0; warm < 5; warm += 1) classifyEvidence(text, value);
     }
     const medians = new Map<number, number>();
     for (const [count, text] of texts) {
@@ -173,7 +173,7 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
       for (let round = 0; round < 5; round += 1) {
         const started = cpuMs();
         for (let rep = 0; rep < 10; rep += 1) {
-          classifyB1Evidence(text, value);
+          classifyEvidence(text, value);
         }
         samples.push((cpuMs() - started) / 10);
       }
@@ -187,21 +187,21 @@ describe('evidence/perf: adversarial linear-time and low-heap plateau', () => {
     expect(medians.get(256)!).toBeLessThan(Math.max(medians.get(64)! * 12, 60));
     for (const count of [64, 128, 256]) {
       const text = texts.get(count)!;
-      const first = classifyB1Evidence(text, value);
-      const second = classifyB1Evidence(text, value);
+      const first = classifyEvidence(text, value);
+      const second = classifyEvidence(text, value);
       expect(second).toEqual(first);
       expect(first.scope.end).toBe(text.length);
       expect(first.blockers.length).toBeLessThanOrEqual(32);
-      const direct = classifyB1Directness(text, value);
+      const direct = classifyEvidenceDirectness(text, value);
       expect(direct.trusted).toBe(first.outcome === 'direct');
-      expect(classifyB1Directness(text, value)).toEqual(direct);
+      expect(classifyEvidenceDirectness(text, value)).toEqual(direct);
     }
   });
 
   it('fails closed on oversized context chunk in O(1) without scanning or OOM', () => {
     const hugeChunk = '```\n' + 'x'.repeat(2_000_000);
     const started = cpuMs();
-    const decision = classifyB1Evidence('I use VS Code', 'VS Code', {
+    const decision = classifyEvidence('I use VS Code', 'VS Code', {
       chunk: { text: hugeChunk }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: 14 },
     });
     expect(decision).toMatchObject({ outcome: 'undecided', reason: 'SCOPE_OR_TOKEN_CAP', blockers: [] });
@@ -262,17 +262,17 @@ function run(rounds) {
     for (let g = 0; g < groups.length; g += 1) {
       const v = values[g];
       for (const text of groups[g]) {
-        const decision = ev.classifyB1Evidence(text, v);
+        const decision = ev.classifyEvidence(text, v);
         if (decision.blockers.length > 32) throw new Error('blocker cap violated');
         if (decision.scope.start !== 0 || decision.scope.end !== text.length) throw new Error('scope offset');
         count += 1;
       }
     }
     for (const text of multiTokenTexts) {
-      const decision = ev.classifyB1Evidence(text, 'VS Code');
+      const decision = ev.classifyEvidence(text, 'VS Code');
       if (decision.blockers.length > 32) throw new Error('multi-token blocker cap violated');
       if (decision.scope.start !== 0 || decision.scope.end !== text.length) throw new Error('multi-token scope offset');
-      const direct = ev.classifyB1Directness(text, 'VS Code');
+      const direct = ev.classifyEvidenceDirectness(text, 'VS Code');
       if (typeof direct.trusted !== 'boolean' || direct.trusted) throw new Error('multi-token directness failed');
       count += 1;
     }
@@ -289,13 +289,13 @@ run(3);
 global.gc();
 const after2 = process.memoryUsage().heapUsed;
 const hugeText = 'x'.repeat(500000);
-const hugeDecision = ev.classifyB1Evidence(hugeText, 'VS Code');
+const hugeDecision = ev.classifyEvidence(hugeText, 'VS Code');
 if (hugeDecision.outcome !== 'undecided' || hugeDecision.reason !== 'SCOPE_OR_TOKEN_CAP'
   || !hugeDecision.scope.capped || hugeDecision.scope.end !== hugeText.length) {
   throw new Error('huge input budget failed');
 }
 const hugeChunk = 'x'.repeat(500000);
-const hugeContext = ev.classifyB1Evidence('I use VS Code', 'VS Code', {
+const hugeContext = ev.classifyEvidence('I use VS Code', 'VS Code', {
   chunk: { text: hugeChunk }, quoteKind: 'quote', meta: { spanStart: 0, spanEnd: 14 },
 });
 if (hugeContext.outcome !== 'undecided' || hugeContext.reason !== 'SCOPE_OR_TOKEN_CAP'
@@ -304,16 +304,16 @@ if (hugeContext.outcome !== 'undecided' || hugeContext.reason !== 'SCOPE_OR_TOKE
 }
 const longToken = 'a'.repeat(8000);
 for (let i = 0; i < 5; i += 1) {
-  const longValueDecision = ev.classifyB1Evidence('I use VS Code', 'a'.repeat(4096));
+  const longValueDecision = ev.classifyEvidence('I use VS Code', 'a'.repeat(4096));
   if (longValueDecision.outcome === 'direct') throw new Error('long value budget failed');
-  const longTokenDecision = ev.classifyB1Evidence(longToken, 'VS Code');
+  const longTokenDecision = ev.classifyEvidence(longToken, 'VS Code');
   if (longTokenDecision.outcome === 'direct') throw new Error('long token budget failed');
 }
-const r6PhraseDecision = ev.classifyB1Evidence('I use VS Code no\\u200blonger John', 'VS Code no\\u200blonger John');
+const r6PhraseDecision = ev.classifyEvidence('I use VS Code no\\u200blonger John', 'VS Code no\\u200blonger John');
 if (r6PhraseDecision.outcome === 'direct') throw new Error('r6 phrase split failed');
-const r6OverDecision = ev.classifyB1Evidence('I use VS Code', 'a'.repeat(20000));
+const r6OverDecision = ev.classifyEvidence('I use VS Code', 'a'.repeat(20000));
 if (r6OverDecision.outcome !== 'not_direct') throw new Error('r6 over-limit value failed');
-const r6DetDecision = ev.classifyB1Evidence('I use a\\u200bpple', 'a\\u200bpple');
+const r6DetDecision = ev.classifyEvidence('I use a\\u200bpple', 'a\\u200bpple');
 if (r6DetDecision.outcome !== 'direct') throw new Error('r6 leading det positive failed');
 process.stdout.write(JSON.stringify({
   base, after1, after2, delta: after2 - after1,

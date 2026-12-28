@@ -36,7 +36,7 @@ import { SidecarSettlementError } from './errors.js';
 import { resolveB1RuntimeContext, type B1RuntimeContext } from './b1-release-gate.js';
 import { verifyQuoteSpan } from './normalization.js';
 import { computeB1EffectiveTrustScore, computeLegacyTrustScore } from './trust-score.js';
-import { validateEvidenceMetaShape, type B1EvidenceMeta } from './evidence.js';
+import { validateEvidenceMetaShape, type EvidenceMeta } from './evidence.js';
 import type { LifecycleGate } from './lifecycle-gate.js';
 import type { SidecarLocalLayer } from './local-layer.js';
 import type { SidecarInferenceProvider } from './inference-provider.js';
@@ -4150,7 +4150,7 @@ export class RecallService {
         anyInvalid = true;
         continue;
       }
-      const evidence = rawEntry as B1EvidenceMeta;
+      const evidence = rawEntry as EvidenceMeta;
       if (evidence.quoteKind === 'summary' || evidence.verification === 'summary_only') {
         summaryOnly = true;
         continue;

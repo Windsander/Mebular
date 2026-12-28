@@ -5,23 +5,23 @@
 // legacy behavior when the internal gate is inactive.
 
 import {
-  B1_MAX_EVIDENCE_JSON_BYTES,
-  B1_MAX_EVIDENCE_PER_CANDIDATE,
-  B1_OPEN_VALID_TO,
-  B1_EVIDENCE_QUOTE_KINDS,
-  B1_ROLES,
-  B1_SOURCE_CHUNK_ID_RE,
+  MAX_EVIDENCE_JSON_BYTES,
+  MAX_EVIDENCE_PER_CANDIDATE,
+  EVIDENCE_OPEN_VALID_TO,
+  EVIDENCE_QUOTE_KINDS,
+  EVIDENCE_ROLES,
+  EVIDENCE_SOURCE_CHUNK_ID_RE,
   candidateValueMatchesQuote,
   evidenceBlockBytes,
   isDirectUserStatementContext,
   quoteLimitsOk,
   resolveCandidateEvidence,
   resolveQuoteContext,
-  sanitizeB1EvidenceInput,
+  sanitizeEvidenceInput,
   validateSkillEvidence,
-  type B1EvidenceChunk,
-  type B1EvidenceMeta,
-  type B1ResolvedEvidence,
+  type EvidenceChunk,
+  type EvidenceMeta,
+  type ResolvedEvidence,
 } from './evidence.js';
 import {
   B1_EVIDENCE_STATUSES,
@@ -31,18 +31,18 @@ import {
 } from './trust-score.js';
 import { validateModelTupleCandidate } from './model-tuple.js';
 
-export const B1_MODEL_EXTRACTOR_SET = new Set(['host', 'local', 'api']);
+export const EVIDENCE_MODEL_EXTRACTOR_SET = new Set(['host', 'local', 'api']);
 
-export type B1CandidateKind = 'fact' | 'preference' | 'episode' | 'observation' | 'skill' | 'entity';
-export type B1Confirmation = 'explicit' | 'policy' | 'none';
+export type CandidateKind = 'fact' | 'preference' | 'episode' | 'observation' | 'skill' | 'entity';
+export type Confirmation = 'explicit' | 'policy' | 'none';
 
-export const B1_CANONICAL_UNTEXT = Object.freeze({
+export const EVIDENCE_CANONICAL_UNTEXT = Object.freeze({
   fact: { subject: 'user' as const },
   preference: { entity: 'user' as const },
 });
 
-export function isB1ModelExtractor(extractor: unknown): extractor is 'host' | 'local' | 'api' {
-  return typeof extractor === 'string' && B1_MODEL_EXTRACTOR_SET.has(extractor);
+export function isModelExtractor(extractor: unknown): extractor is 'host' | 'local' | 'api' {
+  return typeof extractor === 'string' && EVIDENCE_MODEL_EXTRACTOR_SET.has(extractor);
 }
 
 export interface ModelFieldSanitizeResult {
@@ -78,7 +78,7 @@ export function sanitizeModelCandidateFields(
   input: unknown,
   extractor: string,
 ): ModelFieldSanitizeResult {
-  if (!isB1ModelExtractor(extractor) || !isObject(input)) {
+  if (!isModelExtractor(extractor) || !isObject(input)) {
     return {
       value: isObject(input) ? { ...input } : {},
       warnings: [],
@@ -144,7 +144,7 @@ export function sanitizeModelCandidateFields(
 }
 
 export function synthesizeHeuristicEvidence(
-  chunk: B1EvidenceChunk,
+  chunk: EvidenceChunk,
   quote: string,
 ): Array<Record<string, unknown>> {
   return [{
@@ -156,11 +156,11 @@ export function synthesizeHeuristicEvidence(
   }];
 }
 
-export interface B1RoleEvaluationInput {
-  kind: B1CandidateKind;
+export interface RoleEvaluationInput {
+  kind: CandidateKind;
   content: Record<string, unknown>;
   rawEvidence: unknown;
-  chunks: readonly B1EvidenceChunk[];
+  chunks: readonly EvidenceChunk[];
   agentId: string;
   threadId: string;
   extractor: string;
@@ -174,14 +174,14 @@ export interface B1RoleEvaluationInput {
   fallbackReason?: string | null;
 }
 
-export type B1RoleEvaluation =
+export type RoleEvaluation =
   | {
     ok: true;
-    kind: B1CandidateKind;
+    kind: CandidateKind;
     domain: string;
-    confirmation: B1Confirmation;
+    confirmation: Confirmation;
     role: 'user' | 'agent' | 'other';
-    evidence: B1EvidenceMeta[];
+    evidence: EvidenceMeta[];
     evidenceStatus: B1EvidenceStatus;
     validFrom: number;
     validTo: number;
@@ -194,8 +194,8 @@ export type B1RoleEvaluation =
   }
   | { ok: false; reason: string; warnings: string[] };
 
-export function deriveB1ValidFrom(
-  evidence: readonly B1EvidenceMeta[],
+export function deriveEvidenceValidFrom(
+  evidence: readonly EvidenceMeta[],
   receivedAt: number,
 ): { validFrom: number; evidenceAt: number[]; warnings: string[] } {
   const warnings: string[] = [];
@@ -226,7 +226,7 @@ export function deriveB1ValidFrom(
   return { validFrom, evidenceAt: outAt, warnings: [...new Set(warnings)] };
 }
 
-function verificationCounts(evidence: readonly B1ResolvedEvidence[]): {
+function verificationCounts(evidence: readonly ResolvedEvidence[]): {
   verifiedUserQuoteCount: number;
   verifiedAssistantToolQuoteCount: number;
 } {
@@ -241,8 +241,8 @@ function verificationCounts(evidence: readonly B1ResolvedEvidence[]): {
 }
 
 function deriveEvidenceStatus(
-  kind: B1CandidateKind,
-  evidence: readonly B1ResolvedEvidence[],
+  kind: CandidateKind,
+  evidence: readonly ResolvedEvidence[],
   allMetaVerified: boolean,
 ): B1EvidenceStatus {
   if (evidence.length === 0) {
@@ -257,7 +257,7 @@ function deriveEvidenceStatus(
 }
 
 function derivedDomainFor(
-  kind: B1CandidateKind,
+  kind: CandidateKind,
   agentId: string,
   threadId: string,
 ): string {
@@ -279,17 +279,17 @@ function derivedDomainFor(
  * Evaluate one B1 candidate: evidence, role table §6.1, model tuple allowlist,
  * validFrom formula and static trustScore. Rejection returns stable warning reason.
  */
-export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluation {
+export function evaluateEvidenceCandidate(input: RoleEvaluationInput): RoleEvaluation {
   const warnings: string[] = [];
   const evidenceInput = isObject(input.rawEvidence) || Array.isArray(input.rawEvidence)
     ? input.rawEvidence
     : [];
   if (Array.isArray(evidenceInput) && evidenceInput.length > 0) {
     // Shape validation happens inside resolveCandidateEvidence; keep limits here too.
-    if (evidenceInput.length > B1_MAX_EVIDENCE_PER_CANDIDATE) {
+    if (evidenceInput.length > MAX_EVIDENCE_PER_CANDIDATE) {
       return { ok: false, reason: 'evidence_too_many', warnings: ['evidence_too_many'] };
     }
-    if (evidenceBlockBytes(evidenceInput) > B1_MAX_EVIDENCE_JSON_BYTES) {
+    if (evidenceBlockBytes(evidenceInput) > MAX_EVIDENCE_JSON_BYTES) {
       return { ok: false, reason: 'evidence_payload_too_large', warnings: ['evidence_payload_too_large'] };
     }
     for (const entry of evidenceInput) {
@@ -401,7 +401,7 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     }
   }
   const domain = provisionalDomain;
-  let confirmation: B1Confirmation = 'none';
+  let confirmation: Confirmation = 'none';
   let sourceRole = evidence[0]?.quotedRole ?? 'user';
   if (input.kind === 'fact' || input.kind === 'preference') {
     confirmation = 'explicit';
@@ -425,15 +425,15 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     evidence.every((entry) => entry.verification === 'verified' || entry.verification === 'summary_only'),
   );
   // Derive validFrom / evidence.at deterministically.
-  const metaDraft: B1EvidenceMeta[] = evidence.map((entry) => ({
+  const metaDraft: EvidenceMeta[] = evidence.map((entry) => ({
     ...entry.meta,
     // raw meta role is chunk role; quotedRole equals chunk role by construction.
     detailRef: { ...entry.meta.detailRef, detailDomain: domain },
     at: entry.atValid ? (entry.meta.at ?? 0) : 0,
   }));
-  const time = deriveB1ValidFrom(metaDraft, input.receivedAt);
+  const time = deriveEvidenceValidFrom(metaDraft, input.receivedAt);
   warnings.push(...time.warnings);
-  const evidenceMeta: B1EvidenceMeta[] = metaDraft.map((meta, index) => ({
+  const evidenceMeta: EvidenceMeta[] = metaDraft.map((meta, index) => ({
     ...meta,
     at: time.evidenceAt[index] ?? input.receivedAt,
   }));
@@ -458,7 +458,7 @@ export function evaluateB1Candidate(input: B1RoleEvaluationInput): B1RoleEvaluat
     evidence: evidenceMeta,
     evidenceStatus,
     validFrom: time.validFrom,
-    validTo: B1_OPEN_VALID_TO,
+    validTo: EVIDENCE_OPEN_VALID_TO,
     trustScore,
     trustPolicyVersion: B1_TRUST_POLICY_VERSION,
     verifiedUserQuoteCount: counts.verifiedUserQuoteCount,
@@ -496,14 +496,14 @@ export function evidenceStatusFromCounts(input: {
 }
 
 export function roleFromEvidenceMeta(role: unknown): 'user' | 'assistant' | 'tool' | 'system' | null {
-  return typeof role === 'string' && (B1_ROLES as readonly string[]).includes(role)
+  return typeof role === 'string' && (EVIDENCE_ROLES as readonly string[]).includes(role)
     ? role as 'user' | 'assistant' | 'tool' | 'system'
     : null;
 }
 
-void B1_EVIDENCE_QUOTE_KINDS;
-void B1_SOURCE_CHUNK_ID_RE;
-void sanitizeB1EvidenceInput;
+void EVIDENCE_QUOTE_KINDS;
+void EVIDENCE_SOURCE_CHUNK_ID_RE;
+void sanitizeEvidenceInput;
 void validateB1EvidenceUnused;
 
 function validateB1EvidenceUnused(): void {

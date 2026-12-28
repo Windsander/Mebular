@@ -1,0 +1,3181 @@
+{
+  "schemaVersion": "unified-lexicon-naming-mapping-v4",
+  "policy": {
+    "rule": "No new B1/b1 workflow-codename prefixes in any new code/types/constants/fields/display strings/ruleIds/version strings. Existing evidence domain B1*/b1* identifiers renamed in N1 slice (after U1 seed byte-equivalence slice, before final layout/counts freeze and before 0.4.0 release).",
+    "timing": "N1 slice placed after U1 seed migration & before final module layout/counts freeze (and G0-H frozen-module-manifest sign-off). N1 must complete before 0.4.0 release; after contract v4 freeze, all new tests/runners/docs reference generic names (U1-only legacy strings ruleId prefix and seed grammarVersion are explicitly scheduled for N1 deletion/replacement with zero legacy alias retained).",
+    "defaultKeepLegacyAlias": false,
+    "keepLegacyAliasOnlyWhen": "Field name/value is proven present in 0.3.x release, legacy peer wire/event, persisted store/meta, HMAC canonical tuple, or outbox contract (each KEEP item below carries file:line evidence).",
+    "unpublishedEvidence": {
+      "evidence.ts present in v0.3.0/v0.3.2/v0.3.4/v0.3.5/v0.3.7/v0.3.8/v0.3.9 tags": false,
+      "evidence.ts and role-policy.ts present in main (a87a2874.. local main)": false,
+      "tags containing 5f55d1d3": 0,
+      "git describe --tags 5f55d1d3": "v0.3.8-51-g5f55d1d3",
+      "git diff --name-status main 5f55d1d3": "sidecar/evidence.ts, sidecar/evidence/*.ts (8 files), sidecar/role-policy.ts, sidecar/normalization.ts, sidecar/trust-score.ts, sidecar/b1-ingest.ts, sidecar/model-tuple.ts, etc. are status A (newly added on unreleased branch); sidecar/index.ts additions of export * from evidence/role-policy/trust-score are unreleased additions.",
+      "service/ and fleet/ importers of evidence.js at 5f55d1d3": 0
+    },
+    "n1ImplementationRule": "Apply identifier-only AST codemod using ts-morph/typescript transform (rename Identifier references of imported/exported bindings, NEVER string literals or property keys except the two explicit const string values rulePrefix and seed grammarVersion). Update tests/runners in the SAME N1 commit; delete old exports rather than `export { new as B1Old }` aliases."
+  },
+  "summary": {
+    "totalDistinctSymbolsInventoried": 215,
+    "symbolsToRenameInN1": 189,
+    "symbolsAlreadyGenericKeepName": 26,
+    "collisionsAmongNewNames": 0,
+    "collisionsList": [],
+    "rolePolicySymbolsInScope": [
+      {
+        "oldName": "B1CandidateKind",
+        "newName": "CandidateKind",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "B1Confirmation",
+        "newName": "Confirmation",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "B1RoleEvaluation",
+        "newName": "RoleEvaluation",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "B1RoleEvaluationInput",
+        "newName": "RoleEvaluationInput",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "B1_CANONICAL_UNTEXT",
+        "newName": "EVIDENCE_CANONICAL_UNTEXT",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "B1_MODEL_EXTRACTOR_SET",
+        "newName": "EVIDENCE_MODEL_EXTRACTOR_SET",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "ModelFieldSanitizeResult",
+        "newName": "ModelFieldSanitizeResult",
+        "action": "keep-name"
+      },
+      {
+        "oldName": "assertEvidenceMetaMetadataOnly",
+        "newName": "assertEvidenceMetaMetadataOnly",
+        "action": "keep-name"
+      },
+      {
+        "oldName": "deriveB1ValidFrom",
+        "newName": "deriveEvidenceValidFrom",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "evaluateB1Candidate",
+        "newName": "evaluateEvidenceCandidate",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "evidenceStatusFromCounts",
+        "newName": "evidenceStatusFromCounts",
+        "action": "keep-name"
+      },
+      {
+        "oldName": "isAllowedEvidenceStatus",
+        "newName": "isAllowedEvidenceStatus",
+        "action": "keep-name"
+      },
+      {
+        "oldName": "isB1ModelExtractor",
+        "newName": "isModelExtractor",
+        "action": "rename-in-N1"
+      },
+      {
+        "oldName": "roleFromEvidenceMeta",
+        "newName": "roleFromEvidenceMeta",
+        "action": "keep-name"
+      },
+      {
+        "oldName": "sanitizeModelCandidateFields",
+        "newName": "sanitizeModelCandidateFields",
+        "action": "keep-name"
+      },
+      {
+        "oldName": "synthesizeHeuristicEvidence",
+        "newName": "synthesizeHeuristicEvidence",
+        "action": "keep-name"
+      }
+    ]
+  },
+  "symbolMappings": [
+    {
+      "oldName": "B1BlockerCollection",
+      "newName": "BlockerCollection",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1BlockerHit",
+      "newName": "BlockerHit",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1CandidateKind",
+      "newName": "CandidateKind",
+      "kind": "type",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1ClassifyEvidenceOptions",
+      "newName": "EvidenceClassifyOptions",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1ClauseView",
+      "newName": "ClauseView",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1ClosedCueMatch",
+      "newName": "ClosedCueMatch",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1Confirmation",
+      "newName": "Confirmation",
+      "kind": "type",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1DelimiterScan",
+      "newName": "DelimiterScan",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1DetailRef",
+      "newName": "DetailRef",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1DirectnessClassification",
+      "newName": "EvidenceDirectnessClassification",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1DirectnessRuleId",
+      "newName": "EvidenceDirectnessRuleId",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceBlocker",
+      "newName": "EvidenceBlocker",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceBlockerCode",
+      "newName": "EvidenceBlockerCode",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceChunk",
+      "newName": "EvidenceChunk",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceContextInput",
+      "newName": "EvidenceContextInput",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceDecision",
+      "newName": "EvidenceDecision",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceMeta",
+      "newName": "EvidenceMeta",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceOutcome",
+      "newName": "EvidenceOutcome",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceProfile",
+      "newName": "EvidenceProfile",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceReason",
+      "newName": "EvidenceReason",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceRef",
+      "newName": "EvidenceRef",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceResolution",
+      "newName": "EvidenceResolution",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceResolveOptions",
+      "newName": "EvidenceResolveOptions",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceResolveReason",
+      "newName": "EvidenceResolveReason",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceRole",
+      "newName": "EvidenceRole",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceScope",
+      "newName": "EvidenceScope",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceSupport",
+      "newName": "EvidenceSupport",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1EvidenceSupportCode",
+      "newName": "EvidenceSupportCode",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1GrammarCategory",
+      "newName": "GrammarCategory",
+      "kind": "reExport",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:reExport"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1GrammarEntry",
+      "newName": "GrammarEntry",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1GrammarLang",
+      "newName": "GrammarLang",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1GrammarRole",
+      "newName": "GrammarRole",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1GrammarRule",
+      "newName": "GrammarRule",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1LineFenceBlock",
+      "newName": "LineFenceBlock",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1PositiveMatch",
+      "newName": "PositiveMatch",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1QuoteKind",
+      "newName": "QuoteKind",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1ResolvedEvidence",
+      "newName": "ResolvedEvidence",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1RoleEvaluation",
+      "newName": "RoleEvaluation",
+      "kind": "type",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1RoleEvaluationInput",
+      "newName": "RoleEvaluationInput",
+      "kind": "interface",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1SentenceView",
+      "newName": "SentenceView",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1SourceChunkInput",
+      "newName": "SourceChunkInput",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1Span",
+      "newName": "Span",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1Stage2Output",
+      "newName": "EvidenceStage2Output",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1Stage2Route",
+      "newName": "EvidenceStage2Route",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1Token",
+      "newName": "Token",
+      "kind": "interface",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:interface"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1TokenKind",
+      "newName": "TokenKind",
+      "kind": "type",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:type"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_AUTH_CONTEXT_TRUNCATED_MARKER",
+      "newName": "EVIDENCE_AUTH_CONTEXT_TRUNCATED_MARKER",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_AUTH_CONTEXT_WINDOW_CHARS",
+      "newName": "EVIDENCE_AUTH_CONTEXT_WINDOW_CHARS",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_BLOCKER_PRIORITY",
+      "newName": "EVIDENCE_BLOCKER_PRIORITY",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_CANONICAL_CUES",
+      "newName": "EVIDENCE_CANONICAL_CUES",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_CANONICAL_UNTEXT",
+      "newName": "EVIDENCE_CANONICAL_UNTEXT",
+      "kind": "const",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_CATEGORY_META_HASH",
+      "newName": "EVIDENCE_CATEGORY_META_HASH",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:reExport",
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_DIRECTNESS_LIMITS",
+      "newName": "EVIDENCE_DIRECTNESS_LIMITS",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_EVIDENCE_GRAMMAR_HASH",
+      "newName": "EVIDENCE_GRAMMAR_HASH",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:reExport",
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_EVIDENCE_GRAMMAR_V1",
+      "newName": "EVIDENCE_GRAMMAR_V1",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:reExport",
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_EVIDENCE_GRAMMAR_VERSION",
+      "newName": "EVIDENCE_GRAMMAR_VERSION",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:reExport",
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_EVIDENCE_QUOTE_KINDS",
+      "newName": "EVIDENCE_QUOTE_KINDS",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_EVIDENCE_RULE_PREFIX",
+      "newName": "EVIDENCE_RULE_PREFIX",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_EVIDENCE_VERSION",
+      "newName": "EVIDENCE_VERSION",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_GLUED_BLOCKED_CATEGORIES",
+      "newName": "EVIDENCE_GLUED_BLOCKED_CATEGORIES",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_GRAMMAR_LOOKUP",
+      "newName": "EVIDENCE_GRAMMAR_LOOKUP",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_GRAMMAR_MAX_CUE_LENGTH",
+      "newName": "EVIDENCE_GRAMMAR_MAX_CUE_LENGTH",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_GRAMMAR_MAX_CUE_TOKENS",
+      "newName": "EVIDENCE_GRAMMAR_MAX_CUE_TOKENS",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_GRAMMAR_MAX_HINT_LENGTH",
+      "newName": "EVIDENCE_GRAMMAR_MAX_HINT_LENGTH",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_LEGACY_RULE_BY_BLOCKER",
+      "newName": "EVIDENCE_LEGACY_RULE_BY_BLOCKER",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_MAX_CANDIDATES_PER_BATCH",
+      "newName": "MAX_EVIDENCE_CANDIDATES_PER_BATCH",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_MAX_EVIDENCE_JSON_BYTES",
+      "newName": "MAX_EVIDENCE_JSON_BYTES",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_MAX_EVIDENCE_PER_CANDIDATE",
+      "newName": "MAX_EVIDENCE_PER_CANDIDATE",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_MAX_QUOTE_CODE_POINTS",
+      "newName": "MAX_EVIDENCE_QUOTE_CODE_POINTS",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_MAX_QUOTE_UTF8_BYTES",
+      "newName": "MAX_EVIDENCE_QUOTE_UTF8_BYTES",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_MODEL_EXTRACTOR_SET",
+      "newName": "EVIDENCE_MODEL_EXTRACTOR_SET",
+      "kind": "const",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_OPEN_VALID_TO",
+      "newName": "EVIDENCE_OPEN_VALID_TO",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_ROLES",
+      "newName": "EVIDENCE_ROLES",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_SHA256_HEX_RE",
+      "newName": "EVIDENCE_SHA256_HEX_RE",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_SOURCE_CHUNK_ID_RE",
+      "newName": "EVIDENCE_SOURCE_CHUNK_ID_RE",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_STAGE2_ELIGIBLE_REASONS",
+      "newName": "EVIDENCE_STAGE2_ELIGIBLE_REASONS",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_STAGE2_OUTPUTS",
+      "newName": "EVIDENCE_STAGE2_OUTPUTS",
+      "kind": "const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/types.ts:const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_VALUE_BLOCKED_CATEGORIES",
+      "newName": "EVIDENCE_VALUE_BLOCKED_CATEGORIES",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "B1_VALUE_BLOCKED_PHRASE_CATEGORIES",
+      "newName": "EVIDENCE_VALUE_BLOCKED_PHRASE_CATEGORIES",
+      "kind": "top-level-const",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:top-level-const"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "ModelFieldSanitizeResult",
+      "newName": "ModelFieldSanitizeResult",
+      "kind": "interface",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:interface"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "assertEvidenceMetaMetadataOnly",
+      "newName": "assertEvidenceMetaMetadataOnly",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "b1ChineseDirectiveSlotFromText",
+      "newName": "evidenceChineseDirectiveSlotFromText",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ChineseDirectiveSlotText",
+      "newName": "evidenceChineseDirectiveSlotText",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ClauseHasAnaphor",
+      "newName": "evidenceClauseHasAnaphor",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ClauseHasCategoryCue",
+      "newName": "evidenceClauseHasCategoryCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ClausePlainTokens",
+      "newName": "evidenceClausePlainTokens",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ContainsPhrase",
+      "newName": "evidenceContainsPhrase",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ContentHashHex",
+      "newName": "evidenceContentHashHex",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1DirectiveBareValueValid",
+      "newName": "evidenceDirectiveBareValueValid",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1DirectiveSlotMatchesSkillCandidate",
+      "newName": "evidenceDirectiveSlotMatchesSkillCandidate",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1DirectiveSlotText",
+      "newName": "evidenceDirectiveSlotText",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1DirectiveSlotTokens",
+      "newName": "evidenceDirectiveSlotTokens",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1EnglishDirectiveClauseSeparatorsValid",
+      "newName": "evidenceEnglishDirectiveClauseSeparatorsValid",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1EnglishDirectiveSlotText",
+      "newName": "evidenceEnglishDirectiveSlotText",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarEntryCount",
+      "newName": "evidenceGrammarEntryCount",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarIsClosedWord",
+      "newName": "evidenceGrammarIsClosedWord",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarIsLeadingArticle",
+      "newName": "evidenceGrammarIsLeadingArticle",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarList",
+      "newName": "evidenceGrammarList",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarLongestCjkPrefix",
+      "newName": "evidenceGrammarLongestCjkPrefix",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarMaxCueLength",
+      "newName": "evidenceGrammarMaxCueLength",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarMaxCueTokens",
+      "newName": "evidenceGrammarMaxCueTokens",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarMaxHintLength",
+      "newName": "evidenceGrammarMaxHintLength",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarMeta",
+      "newName": "evidenceGrammarMeta",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1GrammarRuleIds",
+      "newName": "evidenceGrammarRuleIds",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1HasUnsupportedToken",
+      "newName": "evidenceHasUnsupportedToken",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ListedPhrase",
+      "newName": "evidenceListedPhrase",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ScanLineFences",
+      "newName": "evidenceScanLineFences",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceHasAnaphor",
+      "newName": "evidenceSentenceHasAnaphor",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceHasCategoryCue",
+      "newName": "evidenceSentenceHasCategoryCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceHasFirstPersonMarker",
+      "newName": "evidenceSentenceHasFirstPersonMarker",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceIsDirective",
+      "newName": "evidenceSentenceIsDirective",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceMatchesCoreStructure",
+      "newName": "evidenceSentenceMatchesCoreStructure",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentencePlainTokens",
+      "newName": "evidenceSentencePlainTokens",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceReferencesSlotTokens",
+      "newName": "evidenceSentenceReferencesSlotTokens",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SentenceSpansExceedCap",
+      "newName": "evidenceSentenceSpansExceedCap",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SlotMatchesValue",
+      "newName": "evidenceSlotMatchesValue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SpanFindClosedCue",
+      "newName": "evidenceSpanFindClosedCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SpanHasClosedCue",
+      "newName": "evidenceSpanHasClosedCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1SpanHasLeadingDetArticleGlue",
+      "newName": "evidenceSpanHasLeadingDetArticleGlue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TextHasCategoryToken",
+      "newName": "evidenceTextHasCategoryToken",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TextHasClosedCue",
+      "newName": "evidenceTextHasClosedCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TextHasPossessiveCue",
+      "newName": "evidenceTextHasPossessiveCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TokenInCategory",
+      "newName": "evidenceTokenInCategory",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TokensAreDirectiveMarkers",
+      "newName": "evidenceTokensAreDirectiveMarkers",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TokensHaveAnomalousCue",
+      "newName": "evidenceTokensHaveAnomalousCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1TokensHaveCategoryCue",
+      "newName": "evidenceTokensHaveCategoryCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "b1ValueTextHasBlockedStructure",
+      "newName": "evidenceValueTextHasBlockedStructure",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "buildB1ChunkIndex",
+      "newName": "buildEvidenceChunkIndex",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "buildB1ClauseView",
+      "newName": "buildEvidenceClauseView",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "buildB1SentenceView",
+      "newName": "buildEvidenceSentenceView",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "candidateValueMatchesQuote",
+      "newName": "candidateValueMatchesQuote",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "classifyB1Directness",
+      "newName": "classifyEvidenceDirectness",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "classifyB1Evidence",
+      "newName": "classifyEvidence",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "clauseContainsB1Value",
+      "newName": "clauseContainsEvidenceValue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "clauseHasB1HanThirdPartySubject",
+      "newName": "clauseHasEvidenceHanThirdPartySubject",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "clauseHasB1VendorOrigin",
+      "newName": "clauseHasEvidenceVendorOrigin",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "collectB1Blockers",
+      "newName": "collectEvidenceBlockers",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "collectFormattingBlockerHits",
+      "newName": "collectFormattingBlockerHits",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "collectStructuralBlockerHits",
+      "newName": "collectStructuralBlockerHits",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "compactB1Normalized",
+      "newName": "compactEvidenceNormalized",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "computeB1SourceChunkId",
+      "newName": "computeEvidenceSourceChunkId",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "consumeB1LatinAtom",
+      "newName": "consumeEvidenceLatinAtom",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "consumeB1SymbolCluster",
+      "newName": "consumeEvidenceSymbolCluster",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "deriveB1ValidFrom",
+      "newName": "deriveEvidenceValidFrom",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "ensureEvidenceMetaNoQuote",
+      "newName": "ensureEvidenceMetaNoQuote",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "evaluateB1Candidate",
+      "newName": "evaluateEvidenceCandidate",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "evidenceBlockBytes",
+      "newName": "evidenceBlockBytes",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "evidenceStatusFromCounts",
+      "newName": "evidenceStatusFromCounts",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "foldB1ClosedToken",
+      "newName": "foldEvidenceClosedToken",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "foldB1SurfaceText",
+      "newName": "foldEvidenceSurfaceText",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "hasB1ConditionalCue",
+      "newName": "hasEvidenceConditionalCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "hasB1HistoryCue",
+      "newName": "hasEvidenceHistoryCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "hasB1ModalCue",
+      "newName": "hasEvidenceModalCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "hasB1NegationCue",
+      "newName": "hasEvidenceNegationCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "hasB1QuestionCue",
+      "newName": "hasEvidenceQuestionCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "hasPastedExternalContent",
+      "newName": "hasPastedExternalContent",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "isAllowedEvidenceStatus",
+      "newName": "isAllowedEvidenceStatus",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "isB1DirectSkillContext",
+      "newName": "isDirectSkillEvidenceContext",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "isB1GrammarToken",
+      "newName": "isEvidenceGrammarToken",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/grammar.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "isB1HanChar",
+      "newName": "isEvidenceHanChar",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "isB1ModelExtractor",
+      "newName": "isModelExtractor",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "isB1P2DbOpaqueAtomV3",
+      "newName": "isEvidenceP2DbOpaqueAtomV3",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "isB1Stage2Output",
+      "newName": "isEvidenceStage2Output",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "isDirectUserStatementContext",
+      "newName": "isDirectUserStatementContext",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "isMessageIdAmbiguous",
+      "newName": "isMessageIdAmbiguous",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "isUserDirectiveQuote",
+      "newName": "isUserDirectiveQuote",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "markB1ValueOverlay",
+      "newName": "markEvidenceValueOverlay",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1PositiveRules",
+      "newName": "matchEvidencePositiveRules",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S1Chinese",
+      "newName": "matchEvidenceS1Chinese",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S1English",
+      "newName": "matchEvidenceS1English",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S1EnglishClause",
+      "newName": "matchEvidenceS1EnglishClause",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S2Chinese",
+      "newName": "matchEvidenceS2Chinese",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S2English",
+      "newName": "matchEvidenceS2English",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S3Chinese",
+      "newName": "matchEvidenceS3Chinese",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S3English",
+      "newName": "matchEvidenceS3English",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S4Chinese",
+      "newName": "matchEvidenceS4Chinese",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S4Directive",
+      "newName": "matchEvidenceS4Directive",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S4English",
+      "newName": "matchEvidenceS4English",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S6HedgeChinese",
+      "newName": "matchEvidenceS6HedgeChinese",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "matchB1S6HedgeEnglish",
+      "newName": "matchEvidenceS6HedgeEnglish",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/rules.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "normalizeB1PossessiveSpacing",
+      "newName": "normalizeEvidencePossessiveSpacing",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "normalizeB1TokenNorm",
+      "newName": "normalizeEvidenceTokenNorm",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "parseB1Stage2Output",
+      "newName": "parseEvidenceStage2Output",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "parseB1Structure",
+      "newName": "parseEvidenceStructure",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "pushB1Span",
+      "newName": "pushEvidenceSpan",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "quoteLimitsOk",
+      "newName": "quoteLimitsOk",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "quoteSpanCodes",
+      "newName": "quoteSpanCodes",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "resolveCandidateEvidence",
+      "newName": "resolveCandidateEvidence",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "resolveQuoteContext",
+      "newName": "resolveQuoteContext",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "roleFromEvidenceMeta",
+      "newName": "roleFromEvidenceMeta",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "routeUndecided",
+      "newName": "routeUndecided",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "sanitizeB1EvidenceInput",
+      "newName": "sanitizeEvidenceInput",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sanitizeModelCandidateFields",
+      "newName": "sanitizeModelCandidateFields",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "scanB1Delimiters",
+      "newName": "scanEvidenceDelimiters",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1PassiveByAttribution",
+      "newName": "sentenceHasEvidencePassiveByAttribution",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1PerceptionCue",
+      "newName": "sentenceHasEvidencePerceptionCue",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1PrepositionalAttribution",
+      "newName": "sentenceHasEvidencePrepositionalAttribution",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1ReportVerb",
+      "newName": "sentenceHasEvidenceReportVerb",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1SchemaHeadReference",
+      "newName": "sentenceHasEvidenceSchemaHeadReference",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1ThirdPartyPossessive",
+      "newName": "sentenceHasEvidenceThirdPartyPossessive",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "sentenceHasB1UnsupportedContent",
+      "newName": "sentenceHasEvidenceUnsupportedContent",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "splitB1ClauseSpans",
+      "newName": "splitEvidenceClauseSpans",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "splitB1SentenceSpans",
+      "newName": "splitEvidenceSentenceSpans",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "stage2OutputCanGrantExplicit",
+      "newName": "stage2OutputCanGrantExplicit",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/decision.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "synthesizeHeuristicEvidence",
+      "newName": "synthesizeHeuristicEvidence",
+      "kind": "function",
+      "scope": "role-policy-evidence",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "role-policy.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged in N1."
+    },
+    {
+      "oldName": "textHasB1ExternalSourceFrame",
+      "newName": "textHasEvidenceExternalSourceFrame",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/blockers.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "tokenHasB1GluedClosedStructure",
+      "newName": "tokenHasEvidenceGluedClosedStructure",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "tokenIsGerundClosedVerb",
+      "newName": "tokenIsGerundClosedVerb",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "tokenIsInflectedClosedVerb",
+      "newName": "tokenIsInflectedClosedVerb",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "tokenMatchesB1GluedCategory",
+      "newName": "tokenMatchesEvidenceGluedCategory",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "tokenizeB1Capped",
+      "newName": "tokenizeEvidenceCapped",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/tokenizer.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "trimB1EdgePunctuation",
+      "newName": "trimEvidenceEdgePunctuation",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence/structure.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "validateB1ChunkForEvidence",
+      "newName": "validateEvidenceChunkForEvidence",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "rename-in-N1",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Unpublished on all released v0.3.x tags (v0.3.0..v0.3.9) and main; pure compile-time TS identifier (never serialized key/value). Chief directive: no B1-only compatibility alias retained after N1."
+    },
+    {
+      "oldName": "validateEvidenceMetaShape",
+      "newName": "validateEvidenceMetaShape",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    },
+    {
+      "oldName": "validateSkillEvidence",
+      "newName": "validateSkillEvidence",
+      "kind": "function",
+      "scope": "evidence-domain",
+      "action": "keep-name",
+      "keepLegacyAlias": false,
+      "origins": [
+        "evidence.ts:function"
+      ],
+      "reason": "Already generic (no B1/b1 in identifier); unchanged."
+    }
+  ],
+  "stringValueMappings": [
+    {
+      "fieldOrConstant": "pack entries pattern params.builtinId & schema builtinId enum & builtin-arg-signatures.json keys & runtime switch cases",
+      "oldValue": "(draft exploration used 'b1.pos.*' / 'b1.blk.*' / 'b1.fmt.*' / 'b1.soft.*'; frozen v3.5 has NO builtinId field — pack format is new in v4)",
+      "newValue": "'evidence.pos.*' / 'evidence.blk.*' / 'evidence.fmt.*' / 'evidence.soft.*' (50 IDs, prefix 'evidence.')",
+      "u1Behavior": "Already generic 'evidence.*' from U1 day one — v4 builtinId is a brand-new v4 field so Chief generic-naming rule applies immediately at U1; 0 'b1.*' builtinIds exist in U1 schema/packs/runtime. Included in descriptor.builtinIds and builtinArgSignaturesHash -> parserSemanticsHash.",
+      "n1Behavior": "Unchanged at N1 (already generic at U1). No legacy aliases.",
+      "evidenceRefs": [
+        "G0-B/builtin-arg-signatures.json",
+        "G0-B/unified-lexicon-v4.schema.json",
+        "tools/builtin-specs.mjs",
+        "G0-E/reference-runtime/blockers-core.mjs",
+        "G0-E/reference-runtime/rules-core.mjs",
+        "G0-E/reference-runtime/decision-core.mjs"
+      ]
+    },
+    {
+      "fieldOrConstant": "B1_EVIDENCE_RULE_PREFIX (renamed EVIDENCE_RULE_PREFIX) & decision.ruleId prefix & pack.compatibility.rulePrefix",
+      "oldValue": "b1-auth-v1:",
+      "newValue": "evidence-auth-v1:",
+      "u1Behavior": "U1 seed keeps 'b1-auth-v1:' for O-1 full-field byte equivalence (ruleId = 'b1-auth-v1:' + ruleCode).",
+      "n1Behavior": "N1 changes all new ruleId emissions and pack compatibility.rulePrefix to 'evidence-auth-v1:'; schema compatibility.rulePrefix const updated from 'b1-auth-v1:' to 'evidence-auth-v1:' together with regenerated seed packs & recomputed contentHash.",
+      "keepLegacyAlias": false,
+      "dualEmit": false,
+      "compatibilityAudit": "Audited 161 safe src files (excluding holdout/vault/sealed paths): 'ruleId' occurs ONLY in evidence/decision.ts, evidence/rules.ts, evidence/types.ts (0 hits in role-policy.ts, evidence.ts, persistence, recall.ts, hmac-canonical.ts, provenance-attestation.ts, service/, fleet/). ruleId is NEVER persisted into B1EvidenceMeta, provenance, outbox, or peer wire. No migration of stored records needed.",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/evidence/types.ts:278",
+        "packages/memory-runtime/src/sidecar/evidence/decision.ts:213"
+      ]
+    },
+    {
+      "fieldOrConstant": "B1_EVIDENCE_GRAMMAR_VERSION (renamed EVIDENCE_GRAMMAR_VERSION) & decision.grammarVersion & pack.compatibility.grammarVersion",
+      "oldValue": "b1-evidence-grammar-v4",
+      "newValue": "evidence-grammar-v4",
+      "u1Behavior": "U1 seed keeps grammarVersion='b1-evidence-grammar-v4' and grammarHash='0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5' (O-1).",
+      "n1Behavior": "N1 sets public grammarVersion='evidence-grammar-v4' on seed; non-seed active already uses 'evidence-lexicon-v4' from day one. grammarHash on seed stays 0f56f03b... (preimage domain tag 'b1-evidence-grammar-v4\\n' is a frozen internal hash-domain constant only, never returned as grammarVersion).",
+      "keepLegacyAlias": false,
+      "dualEmit": false,
+      "compatibilityAudit": "Audited: grammarVersion/grammarHash occur ONLY inside sidecar/evidence (types.ts, decision.ts) and grammar.ts (0 hits in persistence, provenance-attestation, hmac-canonical, recall, service, fleet). Not serialized into stored meta or wire.",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/evidence/grammar.ts:40",
+        "packages/memory-runtime/src/sidecar/evidence/types.ts:261",
+        "packages/memory-runtime/src/sidecar/evidence/decision.ts:218"
+      ]
+    },
+    {
+      "fieldOrConstant": "pack.compatibility.trustPolicyVersion (provenance.trustPolicyVersion)",
+      "oldValue": "b1-trust-v1",
+      "newValue": "b1-trust-v1 (UNCHANGED — compatibility hard constraint)",
+      "u1Behavior": "Keep exact value.",
+      "n1Behavior": "Keep exact value and field name; trust-score.ts bytes untouched (protected sha). Pack compatibility retains this external reference value mapped explicitly in contract.",
+      "keepLegacyAlias": true,
+      "compatibilityReason": "Proven persisted field value + HMAC canonical input + storage restore check (explicit Chief exception for 0.3.x/persisted/HMAC contracts).",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/trust-score.ts:7 (export const B1_TRUST_POLICY_VERSION = 'b1-trust-v1')",
+        "packages/memory-runtime/src/sidecar/role-policy.ts:463 (provenance/result trustPolicyVersion written)",
+        "packages/memory-runtime/src/sidecar/b1-ingest.ts:412,571 (persisted provenance)",
+        "packages/memory-runtime/src/sidecar/hmac-canonical.ts:256 (HMAC canonical signing tuple get('trustPolicyVersion', 'b1-trust-v1'))",
+        "packages/memory-runtime/src/sidecar/recall.ts:1205,4363,4395 (stored provenance validation & restoration)"
+      ]
+    },
+    {
+      "fieldOrConstant": "B1EvidenceMeta.normalizationVersion / pack.compatibility.normalizationVersion & unicodeVersion",
+      "oldValue": "nfkc-utf16-v1 and 15.1.0",
+      "newValue": "nfkc-utf16-v1 and 15.1.0 (UNCHANGED)",
+      "u1Behavior": "Keep exact values.",
+      "n1Behavior": "Keep exact values and field names; normalization.ts bytes untouched (Chief explicitly exempts normalization).",
+      "keepLegacyAlias": true,
+      "compatibilityReason": "Persisted in B1EvidenceMeta.normalizationVersion/unicodeVersion (normalization.ts:188); normalization.ts protected.",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/normalization.ts:15-16,62-63,188"
+      ]
+    },
+    {
+      "fieldOrConstant": "item.meta.b1 & item.meta.b1Extraction (and schemaVersion default string)",
+      "oldValue": "meta keys \"b1\", \"b1Extraction\" and b1Extraction.schemaVersion default \"b1\"",
+      "newValue": "UNCHANGED (persisted item.meta + outbox/types.ts contract)",
+      "u1Behavior": "Unchanged.",
+      "n1Behavior": "Unchanged (explicit outbox/persisted boundary exclusion).",
+      "keepLegacyAlias": true,
+      "compatibilityReason": "Persisted item.meta and outbox payload type contract (outbox/types.ts:180 b1?:, :187 b1Extraction?:; ingest.ts reads back item.meta.b1Extraction at :2096-2123 and :2185). Renaming would break outbox replay and persisted meta reads.",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/outbox/types.ts:180,187",
+        "packages/memory-runtime/src/sidecar/ingest.ts:375-376,1649,1851,2096-2123,2185,3936-3951"
+      ]
+    },
+    {
+      "fieldOrConstant": "sourceChunkId format & regex value",
+      "oldValue": "'c_' + sha256(agentId\\0threadId\\0messageId\\0role\\0chunkIndex\\0contentHash).slice(0,40) and /^c_[0-9a-f]{40}$/u",
+      "newValue": "UNCHANGED (only function/const TS identifier renamed: computeB1SourceChunkId->computeEvidenceSourceChunkId, B1_SOURCE_CHUNK_ID_RE->EVIDENCE_SOURCE_CHUNK_ID_RE)",
+      "u1Behavior": "Unchanged bytes.",
+      "n1Behavior": "Unchanged bytes (output format byte-identical).",
+      "keepLegacyAlias": true,
+      "compatibilityReason": "Persisted sourceChunkId cross-referenced in provenance.sourceChunkRefs, evidenceMeta and fixtures; renaming function identifier is safe, changing output format is forbidden.",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/evidence.ts:107-117",
+        "packages/memory-runtime/src/sidecar/evidence/types.ts (B1_SOURCE_CHUNK_ID_RE value)"
+      ]
+    },
+    {
+      "fieldOrConstant": "Rule codes / support codes / blocker codes / reason codes values",
+      "oldValue": "S1_FIRST_PERSON_ASSERTION, S2_SELF_POSSESSIVE, ..., NEGATION, SUMMARY_ONLY, NO_POSITIVE_SUPPORT, etc.",
+      "newValue": "UNCHANGED (zero B1/b1 prefix in values)",
+      "u1Behavior": "Unchanged.",
+      "n1Behavior": "Unchanged.",
+      "keepLegacyAlias": false,
+      "compatibilityReason": "Already generic functional codes with zero B1 substring.",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/evidence/rules.ts:289-295",
+        "packages/memory-runtime/src/sidecar/evidence/types.ts"
+      ]
+    },
+    {
+      "fieldOrConstant": "stage2 output values and route values",
+      "oldValue": "['observation_only','reject','abstain'], route 'stage2_eligible'|'none'",
+      "newValue": "UNCHANGED (values b1-free; only TS const/type names renamed B1_STAGE2_* -> EVIDENCE_STAGE2_* etc.)",
+      "u1Behavior": "Unchanged.",
+      "n1Behavior": "Unchanged. O-4: parse whitelist still rejects any output object containing extra keys (incl. explicit).",
+      "keepLegacyAlias": false,
+      "compatibilityReason": "Values contain no B1 and Stage 2 is disabled from granting explicit (GRAY_WRITES_MEMORY_ENTITIES=false).",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/evidence/types.ts:279-283"
+      ]
+    },
+    {
+      "fieldOrConstant": "0.3.x / legacy wire, event, outbox, AB, sync, recall fields (non-exhaustive boundary examples audited)",
+      "oldValue": "wire/recall/event/legacy fields and AB/sync/outbox keys in files marked M in main..5f55d1d3 (recall.ts provenance fields evidenceStatus/trustScore/effectiveTrustScore/quoteHash/evidenceVersion, etc.)",
+      "newValue": "UNCHANGED",
+      "u1Behavior": "Unchanged.",
+      "n1Behavior": "Unchanged. N1 identifier renames never touch string-literal property keys in object literals, JSON schemas, fixture files or persistence codecs.",
+      "keepLegacyAlias": true,
+      "compatibilityReason": "Chief compatibility boundary: 0.3.x/legacy peer wire, events, legacy fields, AB, outbox, sync, normalization, fixtures MUST NOT change. N1 AST rename script only renames Identifier AST nodes (imports, type refs, call refs, export specifiers) and never PropertyAssignment keys / StringLiteral values (except the explicitly listed ruleId prefix & grammarVersion constants).",
+      "evidenceRefs": [
+        "packages/memory-runtime/src/sidecar/recall.ts:4360-4367 (wire recall provenance output fields evidenceStatus/effectiveTrustScore/trustScore/trustPolicyVersion/evidenceVersion/evidence/extraction/provenanceOrigin kept byte-identical)"
+      ]
+    }
+  ],
+  "stringLiteralsContainingB1InsideEvidenceFiles": [
+    {
+      "file": "evidence/types.ts",
+      "line": 278,
+      "value": "b1-auth-v1:",
+      "disposition": "rename-in-N1 (ruleId prefix)",
+      "targetTextOrRule": "evidence-auth-v1:"
+    },
+    {
+      "file": "evidence/grammar.ts",
+      "line": 40,
+      "value": "b1-evidence-grammar-v4",
+      "disposition": "rename-in-N1 public grammarVersion; KEEP ONLY as frozen grammarHash preimage domain constant",
+      "targetTextOrRule": "evidence-grammar-v4 (public grammarVersion); hash preimage domain keeps legacy tag to preserve 0f56f03b..."
+    },
+    {
+      "file": "evidence/grammar.ts",
+      "line": 202,
+      "value": "B1_EVIDENCE_GRAMMAR_V1 category metadata mismatch",
+      "disposition": "diagnostic text / internal tag — audit replacement",
+      "targetTextOrRule": "EVIDENCE_GRAMMAR category metadata mismatch"
+    },
+    {
+      "file": "evidence/grammar.ts",
+      "line": 206,
+      "value": "B1_EVIDENCE_GRAMMAR_V1 category metadata hash mismatch",
+      "disposition": "diagnostic text / internal tag — audit replacement",
+      "targetTextOrRule": "EVIDENCE_GRAMMAR category metadata hash mismatch"
+    },
+    {
+      "file": "evidence/structure.ts",
+      "line": 20,
+      "value": "__B1_AUTH_CONTEXT_TRUNCATED__",
+      "disposition": "diagnostic text / internal tag — audit replacement",
+      "targetTextOrRule": "__B1_AUTH_CONTEXT_TRUNCATED__"
+    }
+  ],
+  "protectedFilePolicy": {
+    "byteUnchangedProtectedInU1AndN1": [
+      "packages/memory-runtime/src/sidecar/normalization.ts (Chief explicit normalization exclusion; sha pinned)",
+      "packages/memory-runtime/src/sidecar/trust-score.ts (trust-score policy sha pinned; B1_TRUST_POLICY_VERSION identifier and b1-trust-v1 value retained)",
+      "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "tests/fixtures/memory-extraction-b1/** (fixtures freeze; incl. b1-r10-normalization-vectors.json filename and bytes)"
+    ],
+    "rolePolicyTsTreatment": "role-policy.ts imports evidence domain symbols and declares B1* role-policy exports; in N1 its compile-time identifier bindings are renamed per symbolMappings (runtime behavior & serialized fields byte-identical), so role-policy.ts source sha changes in N1 — before sha recorded now in G0-H Pin Migration Ledger and after sha recorded by N1 build job; U1 seed slice keeps role-policy.ts sha 1b1e3007... unchanged.",
+    "localImportAliasOnlyIfProtectedFileNotEdited": "Where an evidence module imports from normalization.ts/trust-score.ts (protected files whose exported identifiers are not renamed), use local import binding alias e.g. `import { normalizeB1 as normalizeEvidence } from \"../normalization.js\";` — protected file bytes and exports stay 100% unchanged."
+  },
+  "m1ToM12Clarification": {
+    "M1–M12 (sync E2E)": "Frozen v3.5 §7.3 multi-device/multi-Agent real-sync E2E matrix (M1 offline write sync, M2 delete propagation, M3 stale replay zero resurrection, M4 scope delete + IN fresh=false + old peer, M5 record vs scope boundary, M6 shared-detail survivor, M7 rebuildFromGraph, M8 retention/TTL/quota window, M9 concurrent delete-wins, M10 old client/old sidecar bidirectional compat, M11 W1 isolation only evidence direct/explicit admission affected, M12 negative control/mutation/privacy). Naming cleanup changes ZERO M1–M12 behavior, assertion, or pass criterion (M11 prose mentioning \"B1\" in frozen v3.5 remains historical reference text in frozen file, never edited).",
+    "M01–M66 (JEST-SRC-KILL mutants)": "Unrelated mutation identifiers in Jest source-kill suite (e.g. M12 inflect-bare-d). Distinguish from §7.3 M1–M12 sync matrix to avoid namespace confusion; N1 must also preserve all behavioral mutation-kill tests (updating only renamed identifier strings in test harness calls).",
+    "m110ExpectedN1Behavior": "Under N1 names, M11 requirement reads semantically as: only Evidence direct/explicit admission is governed by Unified Lexicon; non-evidence legacy/heuristic paths and sync remain unchanged (identical quantitative criteria: same fixed seed, same 5000 synthetic candidates, byte-identical non-evidence and sync outcomes)."
+  },
+  "impactInventory": {
+    "importingSourceFiles": [
+      {
+        "file": "packages/memory-runtime/src/sidecar/b1-ingest.ts",
+        "sha256At5f55d1d3": "1b18b6a97cff6ecb50bafa8394cdc778a56f287f8ecfc38aa4d98e2baf173e09",
+        "selfDeclaredRenamedExportsCount": 0,
+        "importedModules": [
+          {
+            "module": "./evidence.js",
+            "importedCount": 7,
+            "renameCount": 7,
+            "renamedNames": [
+              "B1_MAX_EVIDENCE_JSON_BYTES",
+              "B1_OPEN_VALID_TO",
+              "B1_SOURCE_CHUNK_ID_RE",
+              "computeB1SourceChunkId",
+              "sanitizeB1EvidenceInput",
+              "B1EvidenceChunk",
+              "B1EvidenceMeta"
+            ]
+          },
+          {
+            "module": "./role-policy.js",
+            "importedCount": 6,
+            "renameCount": 4,
+            "renamedNames": [
+              "evaluateB1Candidate",
+              "isB1ModelExtractor",
+              "B1CandidateKind",
+              "B1Confirmation"
+            ]
+          }
+        ]
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/candidates.ts",
+        "sha256At5f55d1d3": "fc25abb58c9719c7b13ad6af547a297af4336797da5b464e255a1851db0dd070",
+        "selfDeclaredRenamedExportsCount": 0,
+        "importedModules": [
+          {
+            "module": "./role-policy.js",
+            "importedCount": 1,
+            "renameCount": 1,
+            "renamedNames": [
+              "isB1ModelExtractor"
+            ]
+          }
+        ]
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence.ts",
+        "sha256At5f55d1d3": "f64b5e7ef7c173bb9c32f4eecc8be3b2fb2f9f2a397d4ddd0358b8cd1a3e5458",
+        "selfDeclaredRenamedExportsCount": 5,
+        "importedModules": [
+          {
+            "module": "./evidence/types.js",
+            "importedCount": 16,
+            "renameCount": 16,
+            "renamedNames": [
+              "B1_MAX_EVIDENCE_JSON_BYTES",
+              "B1_MAX_EVIDENCE_PER_CANDIDATE",
+              "B1_MAX_QUOTE_CODE_POINTS",
+              "B1_MAX_QUOTE_UTF8_BYTES",
+              "B1_ROLES",
+              "B1_SHA256_HEX_RE",
+              "B1_SOURCE_CHUNK_ID_RE",
+              "B1DetailRef",
+              "B1EvidenceChunk",
+              "B1EvidenceMeta",
+              "B1EvidenceResolveOptions",
+              "B1EvidenceResolveReason",
+              "B1EvidenceResolution",
+              "B1EvidenceRole",
+              "B1ResolvedEvidence",
+              "B1SourceChunkInput"
+            ]
+          },
+          {
+            "module": "./evidence/structure.js",
+            "importedCount": 1,
+            "renameCount": 0,
+            "renamedNames": []
+          },
+          {
+            "module": "./evidence/tokenizer.js",
+            "importedCount": 3,
+            "renameCount": 3,
+            "renamedNames": [
+              "b1ValueTextHasBlockedStructure",
+              "markB1ValueOverlay",
+              "tokenizeB1Capped"
+            ]
+          },
+          {
+            "module": "./evidence/decision.js",
+            "importedCount": 1,
+            "renameCount": 1,
+            "renamedNames": [
+              "isB1DirectSkillContext"
+            ]
+          }
+        ]
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/blockers.ts",
+        "sha256At5f55d1d3": "7a79e7c28812ef3c488069c939c8c366438c6ace66c8716b28f83ec57ed85a2c",
+        "selfDeclaredRenamedExportsCount": 20,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/decision.ts",
+        "sha256At5f55d1d3": "91574773efae53d6141d4db7bc5a5461ace5c6b6b2bc8605cd96f0ae9c0999af",
+        "selfDeclaredRenamedExportsCount": 8,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/grammar.ts",
+        "sha256At5f55d1d3": "0072961ce6cc85425063aa0483b80a2bfba62a560ed9e45d6e1a71eea38a253f",
+        "selfDeclaredRenamedExportsCount": 24,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/rules.ts",
+        "sha256At5f55d1d3": "26ae568025eef8987c4b1750322ef697b77cc96b18530bc8f58f0dc1135c8c24",
+        "selfDeclaredRenamedExportsCount": 20,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/structure.ts",
+        "sha256At5f55d1d3": "0e61f8231094c2f16d95098a116a9bc782295dde239bfe7e20945e8c592eb1b8",
+        "selfDeclaredRenamedExportsCount": 36,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+        "sha256At5f55d1d3": "84392047cc4319a2d75cd25c70cd42c408b915502f2661af51f50d2db97e987e",
+        "selfDeclaredRenamedExportsCount": 26,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/evidence/types.ts",
+        "sha256At5f55d1d3": "b4a9e3170ec3e91157681d9e7c00f886ee35d4962a12300773674ccf4bd62ee6",
+        "selfDeclaredRenamedExportsCount": 41,
+        "importedModules": []
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/ingest.ts",
+        "sha256At5f55d1d3": "cb0d99bd59f6f414f3fbc41cdfa61f7728ff0bd18858508524321c5fa9955fa9",
+        "selfDeclaredRenamedExportsCount": 0,
+        "importedModules": [
+          {
+            "module": "./evidence.js",
+            "importedCount": 3,
+            "renameCount": 3,
+            "renamedNames": [
+              "B1_MAX_CANDIDATES_PER_BATCH",
+              "B1EvidenceChunk",
+              "B1EvidenceMeta"
+            ]
+          },
+          {
+            "module": "./role-policy.js",
+            "importedCount": 1,
+            "renameCount": 1,
+            "renamedNames": [
+              "isB1ModelExtractor"
+            ]
+          }
+        ]
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/recall.ts",
+        "sha256At5f55d1d3": "487f06917b12021af404ceb42cc4d1316976786b1c4f366bef16779ff124e84b",
+        "selfDeclaredRenamedExportsCount": 0,
+        "importedModules": [
+          {
+            "module": "./evidence.js",
+            "importedCount": 2,
+            "renameCount": 1,
+            "renamedNames": [
+              "B1EvidenceMeta"
+            ]
+          }
+        ]
+      },
+      {
+        "file": "packages/memory-runtime/src/sidecar/role-policy.ts",
+        "sha256At5f55d1d3": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+        "selfDeclaredRenamedExportsCount": 9,
+        "importedModules": [
+          {
+            "module": "./evidence.js",
+            "importedCount": 17,
+            "renameCount": 10,
+            "renamedNames": [
+              "B1_MAX_EVIDENCE_JSON_BYTES",
+              "B1_MAX_EVIDENCE_PER_CANDIDATE",
+              "B1_OPEN_VALID_TO",
+              "B1_EVIDENCE_QUOTE_KINDS",
+              "B1_ROLES",
+              "B1_SOURCE_CHUNK_ID_RE",
+              "sanitizeB1EvidenceInput",
+              "B1EvidenceChunk",
+              "B1EvidenceMeta",
+              "B1ResolvedEvidence"
+            ]
+          }
+        ]
+      }
+    ],
+    "affectedTests": [
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+        "sha256At5f55d1d3": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 6
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+        "sha256At5f55d1d3": "2b7309f83db436eacf202002ce24a6b9442453d601318a038a482fd17beb1af7",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 1,
+        "b1IdentifierTokenOccurrencesInclStrings": 77
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+        "sha256At5f55d1d3": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 18
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/config.test.ts",
+        "sha256At5f55d1d3": "07fa05ae2b1972892fb77cd72a514f0fabaf3e21c8c9703d357d8ae258d26bfb",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 1
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+        "sha256At5f55d1d3": "1441b0f6dcbbb5694fb406f27d9e11943a6114e2d14e8ee38ee82a2a60a94750",
+        "literalB1AuthRuleIdOccurrences": 1,
+        "literalB1EvidenceGrammarVersionOccurrences": 1,
+        "b1IdentifierTokenOccurrencesInclStrings": 3
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+        "sha256At5f55d1d3": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 10
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+        "sha256At5f55d1d3": "17686f283e16108b78499aed7898021aac5330a20150a0b24c1a5f527c9e9681",
+        "literalB1AuthRuleIdOccurrences": 21,
+        "literalB1EvidenceGrammarVersionOccurrences": 1,
+        "b1IdentifierTokenOccurrencesInclStrings": 130
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+        "sha256At5f55d1d3": "0e6c401ca5a8aae2f10fa2c55e32539675a034d490ae0b2ef9e94bf605d34f35",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 3,
+        "b1IdentifierTokenOccurrencesInclStrings": 31
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/outcome-binding.test.ts",
+        "sha256At5f55d1d3": "b7fa8b7e237f10ea60df582f1923456047ce8a58b28b209824b19910e6167ad9",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 1
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/recall-http.test.ts",
+        "sha256At5f55d1d3": "d81d02fa579f284ac352c7984d9ca38048dab583b73c9b46f66ae8d797dd020d",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 1
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/runtime-startup-order.test.ts",
+        "sha256At5f55d1d3": "3f1c7700b2e0fbb36e9fe2df736cff3628b791c9ce5b19ae3ba2c3d8ae21f786",
+        "literalB1AuthRuleIdOccurrences": 0,
+        "literalB1EvidenceGrammarVersionOccurrences": 0,
+        "b1IdentifierTokenOccurrencesInclStrings": 2
+      }
+    ],
+    "releaseRunner": {
+      "path": "scripts/release/verify-memory-extraction-b1.mjs",
+      "existsAt5f55d1d3": true,
+      "note": "Referenced in frozen v3.5 §7.4 as W1 branch runner filename; N1 keeps this frozen runner filename unless Chief explicitly approves a runner path alias (fixtures/runner path referenced by v3.5 manifest). Filename recorded here as historical/explicit manifest contract, NOT renamed blindly."
+    }
+  }
+}

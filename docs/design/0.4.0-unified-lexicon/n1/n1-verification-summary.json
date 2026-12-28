@@ -318,7 +318,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "e587b43ea14726985c6a94335b3c984f547f5bc3",
+      "commitSha": "3b38e4066181d30f608c678c21123732aa85c7a8",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -344,7 +344,7 @@
     "verifyManifest": {
       "dirty": false,
       "exitCode": 0,
-      "buildHash": "031ab6e84bcfbf9dfdcc183485f22b8437724277b6582f14095f4feefc1eab81",
+      "buildHash": "12ca9c0c2633ce444de4fe961db187d83abad70703d7da52c24e0f9b0abb2150",
       "expectedFiles": 104,
       "expectedAllFiles": 416,
       "fixtureCount": 4,
@@ -354,8 +354,8 @@
       "nonSeedO1Composition": true,
       "packTamperRejected": true,
       "lexiconModuleCountK": 18,
-      "ciWorkflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f",
-      "commit": "2971da53ae2f5fb425947d444cf29f704bbfb4e4",
+      "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+      "commit": "9ff518d8862789004db33bc8dd50afb03868e283",
       "dirtyFalse": true
     }
   },
@@ -440,11 +440,11 @@
     "sidecarDistAllFileCount": 416
   },
   "u2Refresh": {
-    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only; N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
+    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including Track B P1-1/P1-2/P2 and Windows POSIX ruling refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
     "lexiconModuleCountK": 18,
     "sidecarAllTsCount": 104,
     "sidecarDistAllFileCount": 416,
     "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T13:20:13.113Z"
+    "refreshedAt": "2026-12-28T13:24:03.350Z"
   }
 }

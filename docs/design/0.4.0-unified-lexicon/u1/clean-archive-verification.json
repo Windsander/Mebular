@@ -1,14 +1,14 @@
 {
   "schemaVersion": "u1-clean-archive-verification-v1",
-  "commitSha": "e587b43ea14726985c6a94335b3c984f547f5bc3",
-  "trackedFileCount": 2176,
+  "commitSha": "3b38e4066181d30f608c678c21123732aa85c7a8",
+  "trackedFileCount": 2179,
   "archiveBaseCommitObjectPresent": false,
   "buildExitCode": 0,
   "runnerExitCode": 0,
   "runnerSummary": {
     "exitCode": 0,
     "dirty": false,
-    "buildHash": "031ab6e84bcfbf9dfdcc183485f22b8437724277b6582f14095f4feefc1eab81",
+    "buildHash": "12ca9c0c2633ce444de4fe961db187d83abad70703d7da52c24e0f9b0abb2150",
     "sourceBuild": {
       "consistent": true,
       "filesetsEqual": true,

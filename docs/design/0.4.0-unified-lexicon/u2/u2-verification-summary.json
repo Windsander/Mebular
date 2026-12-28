@@ -2,7 +2,7 @@
   "schemaVersion": "u2-verification-summary-v1",
   "branch": "feat/0.4-u2-pack-registry-loader",
   "baseCommit": "b39c191426d626153155b3f987eccc67e5dbf352",
-  "generatedAt": "2026-12-28T11:29:58.186Z",
+  "generatedAt": "2026-12-28T13:24:03.567Z",
   "temporaryLayout": {
     "status": "U2 TEMPORARY K=18 (not FREEZE-LAYOUT; final layout/counts frozen later)",
     "lexiconModuleCountK": 18,
@@ -131,16 +131,31 @@
     ],
     "allFrozenDocsPass": true
   },
+  "chiefDecisionWindowsPosix": {
+    "id": "CD-U2-WIN32-POSIX-MODE-20261228",
+    "path": "docs/design/0.4.0-unified-lexicon/u2/chief-decision-windows-posix-mode-20261228.md",
+    "exists": true,
+    "sha256": "18c967e7c6fb01f0b288db3f2ec79c9959d8657f89ff36b6ef274953eefe723e",
+    "summary": "POSIX strictly enforces key file 0600 + uid and key parent dir 0700 + uid; win32 skips POSIX mode/uid equality only, while still enforcing regular file/32-byte/keyId/Ajv/HMAC/seven-tuple/proof rerun/copy-attack rejection/seed exemption. Honest Windows threat boundary: NTFS user profile ACL (not POSIX mode bits), not TPM/remote attestation."
+  },
+  "evidenceCommitSemantics": {
+    "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before this final evidence commit; clean-archive-verification.json commitSha is the code/evidence commit archived and tested (verify manifest commit); this summary is committed afterwards, so final branch evidence commit HEAD is reported separately by session.send and cannot embed its own commit sha without self-reference.",
+    "codeCommitTestedByCleanArchive": "3b38e4066181d30f608c678c21123732aa85c7a8",
+    "verifyManifestCommit": "9ff518d8862789004db33bc8dd50afb03868e283",
+    "headAtSummaryGeneration": "3b38e4066181d30f608c678c21123732aa85c7a8",
+    "finalEvidenceCommit": "reported separately in Chief session.send (cannot embed own commit sha without self-reference)",
+    "codeHashConsistency": true
+  },
   "reports": {
     "g-u2-1-pack-registry-loader.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-1-pack-registry-loader.json",
-      "sha256": "5266400d2aaed00b8ab638ea53be6506b07e38ee757b778c9b6f1725fe9cf728",
+      "sha256": "503962b951585319775a1ae92d5751a9dbbdb34cf52650efeda25673892092d9",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u2-1-pack-registry-loader-v1",
         "pass": true,
-        "totalChecks": 23,
-        "passedChecks": 23,
+        "totalChecks": 28,
+        "passedChecks": 28,
         "failedChecks": 0
       }
     },
@@ -158,7 +173,7 @@
     },
     "g-u2-3-hash-arena-string-arena.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json",
-      "sha256": "8e9dd7fb6e6c146092f69cfbc0af600604f787acc695e8c23cd62f43e60af47d",
+      "sha256": "b98375f4c5b021c10317d524b40c515ac4c43e6cf716b5b7f513bb1bb3d850b0",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u2-3-hash-arena-string-arena-v1",
@@ -170,31 +185,31 @@
     },
     "g-u2-4-byte-accountant-lru-gc.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json",
-      "sha256": "1cad4ad0567092e4f5636f7825796c62e355232cb363c7de3791e1c2783f9b3a",
+      "sha256": "4a4faad915c22b421a1b2650a3bed7d46cbd3cbc42d42b0a29cee1ac01ad0431",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u2-4-byte-accountant-lru-gc-v1",
-        "pass": true,
-        "totalChecks": 9,
-        "passedChecks": 9,
-        "failedChecks": 0
-      }
-    },
-    "g-u2-5-credential-dco-mit-purity.json": {
-      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json",
-      "sha256": "8394cfa47944db04f93876805369b834207f530bbda19c6685cbbae30a547242",
-      "pass": true,
-      "summary": {
-        "schemaVersion": "g-u2-5-credential-dco-mit-purity-v1",
         "pass": true,
         "totalChecks": 16,
         "passedChecks": 16,
         "failedChecks": 0
       }
     },
+    "g-u2-5-credential-dco-mit-purity.json": {
+      "path": "docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json",
+      "sha256": "05e0879a34b14f93e30bea737714fef07ce2f303ff0406086571f31a6a938395",
+      "pass": true,
+      "summary": {
+        "schemaVersion": "g-u2-5-credential-dco-mit-purity-v1",
+        "pass": true,
+        "totalChecks": 22,
+        "passedChecks": 22,
+        "failedChecks": 0
+      }
+    },
     "u2-control-plane-verification-summary.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/u2-control-plane-verification-summary.json",
-      "sha256": "9e322158f354717491a7a28449d07004c23a9f6082cac0ce5c43890be0378ff8",
+      "sha256": "d970af99ffba043edd2acaa3ab76848cb7fbff4d1f7ee15b99922a8e070fd5d9",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-control-plane-verification-summary-v1",
@@ -206,7 +221,7 @@
     },
     "gunzip-bomb-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json",
-      "sha256": "353c63caa26c0e711d1257ac64f633baca02f7b621e339c8645aeaa934efdf37",
+      "sha256": "229302cde329a69de3d2ddf66010a5d65b0f596bb584dc318d8b7de93eb20cde",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-gunzip-bomb-verification-v1",
@@ -218,7 +233,7 @@
     },
     "64mb-heap-gate.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json",
-      "sha256": "e7f873364e806847de3bc73099e3a3f39a94c7f0884a596d8a2fed66bbbafcc4",
+      "sha256": "54bc86a87c45a8216bee52f56a36581f4239a184b7106f09d87c2c3e05cb5d11",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-64mb-heap-gate-v1",
@@ -230,7 +245,7 @@
     },
     "budget-lru-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json",
-      "sha256": "15c5b89b83cba46c64c2f9b3f5fe9903eaa1bd2092898ba3c2fec82801af751c",
+      "sha256": "fabd7c1da744c15d9f999cf09dd6c75fb69abb03a383815b03d0a2eee58a8843",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-budget-lru-verification-v1",
@@ -242,7 +257,7 @@
     },
     "credential-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/credential-verification.json",
-      "sha256": "5814570d631263fb2bffea5342dee0326772447370d296db64d6833812d2c5d2",
+      "sha256": "c06631def5bdfc9766a9719d51caccefb86c56ff97482b117013d3ea51eea833",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-credential-verification-v1",
@@ -254,7 +269,7 @@
     },
     "dco-mit-policy-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json",
-      "sha256": "1cf0c2092f824220a37a95138b0aab6e75127bd051fd063cbb6d539455c37324",
+      "sha256": "805d571f3d800ce68a8adf9867bc55596fdb4cd4c7f24b602c2347e5b6f4a68e",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-dco-mit-policy-verification-v1",
@@ -278,7 +293,7 @@
     },
     "differential-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/differential-verification.json",
-      "sha256": "a7e6aff6626ea04e542fe25a222e4f6c76e65f2f8664223860996db9af7baf30",
+      "sha256": "c49fbfc23f1d81ba0596c1d8aead67a43dccffb5f7cac1dc2af3df728caca9df",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-differential-verification-v1",
@@ -290,7 +305,7 @@
     },
     "jest-verification-summary.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/jest-verification-summary.json",
-      "sha256": "d38ad9ed745a16c3fa379f300c1c25d868ea5ec35e3df4e7315f6e49e4fb6f65",
+      "sha256": "dcf14e5ab27945ff992544d6f05949e662ec1990454528c78865175ba5e7c377",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-jest-verification-summary-v1",
@@ -302,7 +317,7 @@
     },
     "verify-memory-extraction-manifest.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json",
-      "sha256": "ad25f6597e845628110a87ac7ce25d188a4282915651803433e5c722e2fdfb32",
+      "sha256": "a61934ffbdb6168ac7f2d2a1ce13d9631a5146650555775a2ac8d0321363faa1",
       "pass": true,
       "summary": {
         "schemaVersion": null,
@@ -314,7 +329,7 @@
     },
     "clean-archive-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json",
-      "sha256": "6ddab5dcd068b21e0fa3132e84b2a70073dd6aeefe0ea65d8b76bd722c35f200",
+      "sha256": "1f32eb5eb6cce2cec176a892b419aca87728a8044cadca47ea1ff5a60b3d40d7",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-clean-archive-verification-v1",

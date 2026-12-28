@@ -36,15 +36,15 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "32db0fb586f444771d46d0b9d6989cab00337f4c935c1a1f6d23410c2e696b01",
-      "bytesAfterN1": 3200,
+      "sha256AfterN1": "3b966dec579e827c925f449c4e4b961a3a58c76c22e1998029d552859a3044d3",
+      "bytesAfterN1": 3660,
       "kind": "added"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "c74f0c13e40a8c7956f398e9734d81052bb6922b0a8fad551756241f65f36e31",
+      "sha256AfterN1": "478e635c0dc8d0a27e4bf1d0a85215534e0a120f36757f28174659d0f9c7e627",
       "bytesAfterN1": 4056,
       "kind": "added"
     },
@@ -60,7 +60,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json",
       "sha256BeforeN1": "60425fda865c0e062e0c33a578956d314639b7e03b67d058794a595570958e1b",
-      "sha256AfterN1": "1c86b2d36840126901959c8292d2b503ebb9d9bfbacf2029b5cb0e28c51adc85",
+      "sha256AfterN1": "91d7f2b1681b3e2414f2f35b86fe9f210d3bde27e153163f33e940af0b1e2582",
       "bytesAfterN1": 3891,
       "kind": "modified"
     },
@@ -84,7 +84,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
       "sha256BeforeN1": "9688b6651202ce92418c6e760eb0e81503d411326f4d5b70c7c173e38be45f29",
-      "sha256AfterN1": "4c00b3cb51596827fbd88e87be302857566c0c18dba054468b49b0f3de7e4b39",
+      "sha256AfterN1": "3f05f5c2884cd620f36ada5fa0b786c917cf76fa7cfc9946c009c84bc6c66360",
       "bytesAfterN1": 180,
       "kind": "modified"
     },
@@ -92,7 +92,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json",
       "sha256BeforeN1": "9530dc22c14a35b9de26cc5ddd479a00fbd04d87be5fdfb7596b3d21f6b83dc1",
-      "sha256AfterN1": "617c059b9dc33477e28b084716ad9db96a266ef0d79dc86f2296aca283979d96",
+      "sha256AfterN1": "ffd45713a638364a1d0ba4a96472ed9fbdc5d5a63ea269625d427a964d5b2281",
       "bytesAfterN1": 399,
       "kind": "modified"
     },
@@ -100,7 +100,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json",
       "sha256BeforeN1": "7c9fbec5f3055dd8ff5ce31912211723a00e8608d08e2043e1d3293cf00f6752",
-      "sha256AfterN1": "a5d7c5a076a0f270221bde28ac87e4c5172fa18faee05774757572ca10822ed2",
+      "sha256AfterN1": "f792bae136b8a507582aba9a8bf8d1c42dcc2a56192fdab9bdef17fec5688b71",
       "bytesAfterN1": 2172,
       "kind": "modified"
     },
@@ -116,7 +116,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/jest-verification-summary.json",
       "sha256BeforeN1": "1241e87f201f09b2e1ed22f8a7e4e3efd63f14533f383efd072f1a64f00930d6",
-      "sha256AfterN1": "c74f0c13e40a8c7956f398e9734d81052bb6922b0a8fad551756241f65f36e31",
+      "sha256AfterN1": "478e635c0dc8d0a27e4bf1d0a85215534e0a120f36757f28174659d0f9c7e627",
       "bytesAfterN1": 4056,
       "kind": "modified"
     },
@@ -124,7 +124,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json",
       "sha256BeforeN1": "109ee264658ba106c752e8441397656e2fea54f1618d40044d6c124f1591c0e7",
-      "sha256AfterN1": "95b8057c5130d8a6f25087afe0865f443e97cdefde9c18823393a3e1a1983d3e",
+      "sha256AfterN1": "040aa513880626c29c4d10e947d96ffbc91ff8cb8d253b7e7aca59b41efc601b",
       "bytesAfterN1": 6618,
       "kind": "modified"
     },
@@ -132,23 +132,23 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json",
       "sha256BeforeN1": "c7b65d097c819581a841744325670ea709210a7bb71304255ab829bbc105e5a2",
-      "sha256AfterN1": "b09f9c4415d23609fd45e24cfc8f149959cc61fe2bcc30b951d057ffd642d265",
-      "bytesAfterN1": 12064,
+      "sha256AfterN1": "6a13aa216747287ba5b5564f20f38156bcb39ede639c29b18597bd73ad57f5a8",
+      "bytesAfterN1": 14894,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json",
       "sha256BeforeN1": "78d0eeb034ea9695c9a67b212aaf61d0484f66930a5650001e24118450693ce1",
-      "sha256AfterN1": "dd1f706a74aa24c85923700727f14d9f1e5a7a261d32a573ccafabc176d2d6a2",
-      "bytesAfterN1": 2779,
+      "sha256AfterN1": "e38d3c7cd77beb42398f728d847986cf9686445b2dd4803a0c0286c74921c601",
+      "bytesAfterN1": 2778,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json",
       "sha256BeforeN1": "cd78af18c1a4515e8d45583942056f7afe312e290cfcb0f104df3dcb2f25b494",
-      "sha256AfterN1": "bc71b53f24909164e65300e06133e8721cd7075e9bc6085542265f6b5312701a",
+      "sha256AfterN1": "b8c21db994881439cae67f34a07967ee3895ecb5db892a6974e64b4a26f49955",
       "bytesAfterN1": 494,
       "kind": "modified"
     },
@@ -156,7 +156,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json",
       "sha256BeforeN1": "3c67ddb1b0b5d74b14692343d3cbcacce3104bb6aabf3c2205757e7c72febd3d",
-      "sha256AfterN1": "877ad473a216ca741124fccac7446a6eb5c04c8c42c1ad4cef1caa476fae42e5",
+      "sha256AfterN1": "80fa5434cb46b08742f150e744d778a4e023acfd8d2ca7954085689f2e02bc9f",
       "bytesAfterN1": 507,
       "kind": "modified"
     },
@@ -388,8 +388,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/n1-build-evidence.mjs",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "efec348767913262c30bb238657290a5a34cde47bcacbbdfb729f3bc5850e8a6",
-      "bytesAfterN1": 20150,
+      "sha256AfterN1": "2b1aa7cd2baf555f08f65971ff6acfc23c7bc1349328731f9c4c4e5518ed75be",
+      "bytesAfterN1": 23039,
       "kind": "added"
     },
     {
@@ -398,6 +398,14 @@
       "sha256BeforeN1": null,
       "sha256AfterN1": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
       "bytesAfterN1": 135619,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/n1-protected-manifest.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "f4cbdd5760ac23fbcf9a064cc00d0bd3ec1a6fbf928fcccd8f50042d1ca52e5f",
+      "bytesAfterN1": 6404,
       "kind": "added"
     },
     {
@@ -412,15 +420,15 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/n1-verify-gn1-naming.mjs",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "dd92b34ec25646adc22b22234aa7cf0fda5973f3b38972950a8370c0b6fa851a",
-      "bytesAfterN1": 13732,
+      "sha256AfterN1": "1263dd7bcda12c4086e03fbab19a819e7325aec137bafecd47757db275e10ed0",
+      "bytesAfterN1": 15967,
       "kind": "added"
     },
     {
       "scope": "scripts",
       "relativePath": "scripts/evidence/u1-build-jest-summary.mjs",
       "sha256BeforeN1": "cc0acf24230d6b423ecf6328c51fc97aadbfe4b95484fec43302267d9798132e",
-      "sha256AfterN1": "cfad761f5332aaddf59fe22d7093a9929200b57fedaca8fdcd1d9eb27da40a1d",
+      "sha256AfterN1": "ea7348b0ce07e7a88c2b4ef8e964f4aef14a7379798a4d2c93fd20561b786e72",
       "bytesAfterN1": 5304,
       "kind": "modified"
     },
@@ -500,8 +508,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/u1-verify-protected-and-layout.mjs",
       "sha256BeforeN1": "450b74f7907bb098a402c380dc98a340804c64fd8614e8b30e18303999088949",
-      "sha256AfterN1": "f93997a16053acc41bfd53374cb3e83fc891df61ff92d50422678ceac17b2514",
-      "bytesAfterN1": 11148,
+      "sha256AfterN1": "1e37e320a7acbaee6ee46c7df4d216d86b1fda60366451ab30075aee5f31212c",
+      "bytesAfterN1": 11829,
       "kind": "modified"
     },
     {
@@ -548,8 +556,8 @@
       "scope": "scripts",
       "relativePath": "scripts/release/verify-memory-extraction-b1.mjs",
       "sha256BeforeN1": "8a10e9e633154f3b85ae6f5dc65452607e713f83c63f33ea987f7107969d6413",
-      "sha256AfterN1": "f80cc209d8e475fb8f082f3335d8bec057cbd6f4b1de05a6722ac640f7ef750a",
-      "bytesAfterN1": 95119,
+      "sha256AfterN1": "fdfc4d0cbc24ad38c287773601556ed5de9504dc2ff3c59f54b7232fc92d3783",
+      "bytesAfterN1": 99840,
       "kind": "modified"
     },
     {
@@ -564,8 +572,8 @@
       "scope": "tests",
       "relativePath": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
       "sha256BeforeN1": "ce50510092387592b9a204239059d3dc6e0fc46300552a3e381e5244526505d0",
-      "sha256AfterN1": "81d8c7b0c519170e0e1eb96ae030d36e43b8f56ed94ff6ff03628fa524ab7a78",
-      "bytesAfterN1": 17290,
+      "sha256AfterN1": "ba7c98eabf3c86949dfb26d5f9c12202c4563fb7bb8ff6efecf43033e3cb69ba",
+      "bytesAfterN1": 20484,
       "kind": "modified"
     }
   ],
@@ -574,81 +582,126 @@
       "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
       "policy": "identifier-only-rename-in-N1",
       "sha256At5f55d1d3": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+      "expectedBeforeSha256": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
       "sha256Now": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "expectedAfterSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
       "bytesAt5f55d1d3": 20076,
       "bytesNow": 20076,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "expectedBeforeSha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
       "sha256Now": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "expectedAfterSha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
       "bytesAt5f55d1d3": 5471,
       "bytesNow": 5471,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/normalization.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "expectedBeforeSha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
       "sha256Now": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "expectedAfterSha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
       "bytesAt5f55d1d3": 10718,
       "bytesNow": 10718,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "expectedBeforeSha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
       "sha256Now": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "expectedAfterSha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
       "bytesAt5f55d1d3": 5847,
       "bytesNow": 5847,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "expectedBeforeSha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
       "sha256Now": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "expectedAfterSha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
       "bytesAt5f55d1d3": 4940,
       "bytesNow": 4940,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "expectedBeforeSha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
       "sha256Now": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "expectedAfterSha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
       "bytesAt5f55d1d3": 2085,
       "bytesNow": 2085,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "expectedBeforeSha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
       "sha256Now": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "expectedAfterSha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
       "bytesAt5f55d1d3": 15532,
       "bytesNow": 15532,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "expectedBeforeSha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
       "sha256Now": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "expectedAfterSha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
       "bytesAt5f55d1d3": 2269,
       "bytesNow": 2269,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
       "path": "tests/mcp/memory-capability-ab.test.mjs",
       "policy": "byte-identical-zero-diff-KEEP",
       "sha256At5f55d1d3": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "expectedBeforeSha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
       "sha256Now": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "expectedAfterSha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
       "bytesAt5f55d1d3": 141211,
       "bytesNow": 141211,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     },
     {
@@ -658,12 +711,38 @@
       "reverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
       "reverseProjectionMatchesW1Patched": true,
       "sha256At5f55d1d3": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "expectedBeforeSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
       "sha256Now": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "expectedAfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
       "bytesAt5f55d1d3": 57369,
       "bytesNow": 57477,
+      "ledgerEntryPresent": true,
+      "ledgerEntryOk": true,
+      "ledgerIntegrityOk": true,
       "pass": true
     }
   ],
+  "protectedLedger": {
+    "path": "scripts/evidence/zero-change-protected-files.json",
+    "sha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "expectedSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ok": true,
+    "errors": [],
+    "count": 10,
+    "paths": [
+      "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "packages/memory-runtime/src/sidecar/normalization.ts",
+      "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "tests/mcp/memory-capability-ab.test.mjs"
+    ],
+    "hardcodedProtectedFileCount": 10
+  },
   "fixtures": [
     {
       "path": "tests/fixtures/memory-extraction-b1/b1-r12-redaction-b1-rules-1.json",

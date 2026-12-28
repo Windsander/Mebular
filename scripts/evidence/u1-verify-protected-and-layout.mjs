@@ -3,41 +3,60 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ROOT, BASE_COMMIT, readJson, sha256Buffer, sha256File, writeReport } from './u1-verify-lib.mjs';
+import {
+  PROTECTED_FILE_PINS, ROLE_POLICY_REL, ROLE_POLICY_N1_SHA256,
+  INTEGRATION_TEST_REL, INTEGRATION_TEST_N1_SHA256, INTEGRATION_TEST_BEFORE_SHA256,
+  ZERO_CHANGE_PROTECTED_LEDGER_SHA256, readAndValidateProtectedLedger, reverseN1IntegrationIdentifiers,
+} from './n1-protected-manifest.mjs';
 
 const checks = [];
 const check = (id, pass, detail = null) => checks.push({ id, pass: Boolean(pass), detail });
 const gitFile = (rel) => execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 });
 
-const protectedLedger = readJson(path.join(ROOT, 'scripts/evidence/zero-change-protected-files.json'));
-const ROLE_POLICY_N1_SHA256 = '29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34';
-const INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
-const INTEGRATION_TEST_BASE_SHA256 = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
-const INTEGRATION_TEST_N1_SHA256 = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
-for (const item of protectedLedger.files) {
-  const baseBuf = gitFile(item.path);
+const protectedLedgerValidation = readAndValidateProtectedLedger(ROOT);
+const ROLE_POLICY_N1_SHA256_PIN = ROLE_POLICY_N1_SHA256;
+const INTEGRATION_TEST_REL_PIN = INTEGRATION_TEST_REL;
+const INTEGRATION_TEST_BASE_SHA256_PIN = INTEGRATION_TEST_BEFORE_SHA256;
+const INTEGRATION_TEST_N1_SHA256_PIN = INTEGRATION_TEST_N1_SHA256;
+for (const pin of PROTECTED_FILE_PINS) {
+  const baseBuf = gitFile(pin.path);
   const baseSha = sha256Buffer(baseBuf);
-  const nowBuf = fs.readFileSync(path.join(ROOT, item.path));
+  const nowBuf = fs.readFileSync(path.join(ROOT, pin.path));
   const nowSha = sha256Buffer(nowBuf);
-  if (item.path.endsWith('/role-policy.ts')) {
-    check(`n1-role-policy-identifier-codemod:${item.path}`,
-      baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
-        && nowSha === ROLE_POLICY_N1_SHA256 && nowSha !== item.sha256At5f55d1d3,
-      { before: item.sha256At5f55d1d3, base: baseSha, after: nowSha, expectedAfter: ROLE_POLICY_N1_SHA256, bytes: nowBuf.length });
-  } else if (item.path === INTEGRATION_TEST_REL) {
-    const reverse = nowBuf.toString('utf8')
-      .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
-      .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+  const ledgerOk = protectedLedgerValidation.ok;
+  const ledgerDetail = {
+    ok: protectedLedgerValidation.ok,
+    sha256: protectedLedgerValidation.sha256,
+    expectedSha256: ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+    count: protectedLedgerValidation.shape?.count,
+    errors: protectedLedgerValidation.errors,
+  };
+  if (pin.path === ROLE_POLICY_REL) {
+    check(`n1-role-policy-identifier-codemod:${pin.path}`,
+      ledgerOk
+        && baseSha === pin.beforeSha256 && baseSha === '1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63'
+        && baseBuf.length === 20076
+        && nowSha === ROLE_POLICY_N1_SHA256_PIN && nowSha === pin.afterSha256
+        && nowSha !== pin.beforeSha256 && nowBuf.length === 20076,
+      { before: pin.beforeSha256, base: baseSha, after: nowSha, expectedAfter: ROLE_POLICY_N1_SHA256_PIN, bytes: nowBuf.length, ledger: ledgerDetail });
+  } else if (pin.path === INTEGRATION_TEST_REL_PIN) {
+    const reverse = reverseN1IntegrationIdentifiers(nowBuf.toString('utf8'));
     const reverseSha = sha256Buffer(Buffer.from(reverse, 'utf8'));
-    check(`n1-cd-n1-01-integration-test-identifier-codemod:${item.path}`,
-      baseSha === INTEGRATION_TEST_BASE_SHA256 && baseBuf.length === item.bytesAt5f55d1d3
-        && nowSha === INTEGRATION_TEST_N1_SHA256
-        && reverseSha === INTEGRATION_TEST_BASE_SHA256,
-      { before: INTEGRATION_TEST_BASE_SHA256, base: baseSha, after: nowSha, expectedAfter: INTEGRATION_TEST_N1_SHA256, reverseProjectionSha256: reverseSha, reverseProjectionMatchesW1Patched: reverseSha === INTEGRATION_TEST_BASE_SHA256, bytes: nowBuf.length, decision: 'CD-N1-01' });
+    check(`n1-cd-n1-01-integration-test-identifier-codemod:${pin.path}`,
+      ledgerOk
+        && baseSha === INTEGRATION_TEST_BASE_SHA256_PIN && baseSha === pin.beforeSha256
+        && baseBuf.length === 57369
+        && nowSha === INTEGRATION_TEST_N1_SHA256_PIN && nowSha === pin.afterSha256
+        && nowBuf.length === 57477
+        && reverseSha === INTEGRATION_TEST_BASE_SHA256_PIN,
+      { before: INTEGRATION_TEST_BASE_SHA256_PIN, base: baseSha, after: nowSha, expectedAfter: INTEGRATION_TEST_N1_SHA256_PIN, reverseProjectionSha256: reverseSha, reverseProjectionMatchesW1Patched: reverseSha === INTEGRATION_TEST_BASE_SHA256_PIN, bytes: nowBuf.length, decision: 'CD-N1-01', ledger: ledgerDetail });
   } else {
-    check(`protected-zero-diff:${item.path}`,
-      baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
-        && nowSha === item.sha256At5f55d1d3 && nowBuf.length === item.bytesAt5f55d1d3,
-      { expected: item.sha256At5f55d1d3, base: baseSha, now: nowSha, bytes: nowBuf.length });
+    check(`protected-zero-diff:${pin.path}`,
+      ledgerOk
+        && baseSha === pin.beforeSha256 && baseSha === pin.afterSha256
+        && nowSha === pin.beforeSha256 && nowSha === pin.afterSha256
+        && baseBuf.length === nowBuf.length,
+      { expected: pin.beforeSha256, base: baseSha, now: nowSha, bytes: nowBuf.length, ledger: ledgerDetail });
   }
 }
 

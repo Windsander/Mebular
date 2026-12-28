@@ -78,10 +78,10 @@
       "pass": true
     },
     "verify-runner": {
-      "expectedTotal": 6,
+      "expectedTotal": 9,
       "expectedSuites": 1,
-      "total": 6,
-      "passed": 6,
+      "total": 9,
+      "passed": 9,
       "failed": 0,
       "pending": 0,
       "todo": 0,
@@ -89,8 +89,8 @@
       "suites": [
         {
           "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
-          "total": 6,
-          "passed": 6,
+          "total": 9,
+          "passed": 9,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -131,9 +131,9 @@
       "pass": true
     }
   },
-  "totalExpectedTests": 208,
-  "totalTests": 208,
-  "totalPassed": 208,
+  "totalExpectedTests": 211,
+  "totalTests": 211,
+  "totalPassed": 211,
   "totalFailed": 0,
   "totalBlocked": 0,
   "totalSkippedOrPending": 0,

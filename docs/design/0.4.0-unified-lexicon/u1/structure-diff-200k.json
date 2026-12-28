@@ -1,7 +1,7 @@
 {
   "schemaVersion": "u1-structure-differential-verification-v1",
   "N": 200000,
-  "durationMs": 247549,
+  "durationMs": 239449,
   "diffs": {
     "scanFences": 0,
     "sentSpans": 0,

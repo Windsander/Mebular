@@ -20,6 +20,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  PROTECTED_FILE_PINS, ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+  ROLE_POLICY_REL, ROLE_POLICY_BEFORE_SHA256, ROLE_POLICY_N1_SHA256,
+  INTEGRATION_TEST_REL as CD_INTEGRATION_TEST_REL,
+  INTEGRATION_TEST_BEFORE_SHA256, INTEGRATION_TEST_N1_SHA256,
+  readAndValidateProtectedLedger, reverseN1IntegrationIdentifiers,
+} from '../evidence/n1-protected-manifest.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(__filename), '..', '..');
@@ -101,7 +108,9 @@ const N1_VERIFICATION_FILES = Object.freeze([
   'docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json',
   'docs/design/0.4.0-unified-lexicon/n1/category-registry.json',
   'docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md',
+  'docs/design/0.4.0-unified-lexicon/n1/track-b-p1-1-attack-reproduction.json',
   'scripts/evidence/n1-build-evidence.mjs',
+  'scripts/evidence/n1-protected-manifest.mjs',
 ]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
 const U1_CI_WORKFLOW_SHA256 = '90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2';
@@ -158,6 +167,8 @@ const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-i
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
 const W1_INTEGRATION_PATCHED_SHA256 = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
 const W1_INTEGRATION_N1_SHA256 = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
+const U1_BASELINE_COMMIT = '5f55d1d39636114cbca6a3cadbd0eb158008237b';
+const W1_ROLE_POLICY_BASE_SHA256 = '73c94a7a95c2169a928f50dbd875502978a1d3fb47bd33c7b89252796de878f0';
 const W1_AB_TEST_REL = 'tests/mcp/memory-capability-ab.test.mjs';
 const W1_AB_TEST_SHA256 = '44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a';
 const W1_NORMALIZATION_REL = 'packages/memory-runtime/src/sidecar/normalization.ts';
@@ -499,6 +510,44 @@ function verifyW1ScopeStatic() {
   const normalizationOk = normSha === W1_NORMALIZATION_SHA256 && normBaseOk;
   assert(normalizationOk, 'W1 normalization.ts sha256 pin and zero diff');
 
+  // N1 Track B P1-1 fail-closed protected boundary: validate writable ledger against hardcoded pins,
+  // pin ledger bytes and role-policy/integration after-shas, and verify git base role-policy when history exists.
+  const protectedLedgerValidation = readAndValidateProtectedLedger(ROOT);
+  assert(protectedLedgerValidation.ok,
+    `protected ledger integrity pin failed (sha=${protectedLedgerValidation.sha256} expected=${ZERO_CHANGE_PROTECTED_LEDGER_SHA256}): ${protectedLedgerValidation.errors.join('; ')}`);
+  assert(protectedLedgerValidation.sha256 === ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+    `ZERO_CHANGE_PROTECTED_LEDGER_SHA256_MISMATCH: expected=${ZERO_CHANGE_PROTECTED_LEDGER_SHA256} actual=${protectedLedgerValidation.sha256}`);
+  assert(protectedLedgerValidation.shape?.count === PROTECTED_FILE_PINS.length,
+    `protected ledger count mismatch: expected=${PROTECTED_FILE_PINS.length} actual=${String(protectedLedgerValidation.shape?.count)}`);
+  for (const pin of PROTECTED_FILE_PINS) {
+    const abs = join(ROOT, pin.path);
+    assert(existsSync(abs), `protected file missing: ${pin.path}`);
+    const actualSha = sha256File(abs);
+    assert(actualSha === pin.afterSha256,
+      `PROTECTED_FILE_PIN_MISMATCH:${pin.path} expected=${pin.afterSha256} actual=${actualSha}`);
+  }
+  const rolePolicyCurrentSha = sha256File(join(ROOT, ROLE_POLICY_REL));
+  assert(rolePolicyCurrentSha === ROLE_POLICY_N1_SHA256,
+    `ROLE_POLICY_N1_SHA256_MISMATCH: expected=${ROLE_POLICY_N1_SHA256} actual=${rolePolicyCurrentSha}`);
+  const integrationTestCurrentSha = sha256File(join(ROOT, W1_INTEGRATION_TEST_REL));
+  assert(W1_INTEGRATION_TEST_REL === CD_INTEGRATION_TEST_REL && integrationTestCurrentSha === INTEGRATION_TEST_N1_SHA256,
+    `INTEGRATION_TEST_N1_SHA256_MISMATCH: expected=${INTEGRATION_TEST_N1_SHA256} actual=${integrationTestCurrentSha}`);
+  const integrationReverseSha = sha256Buffer(Buffer.from(reverseN1IntegrationIdentifiers(readFileSync(join(ROOT, W1_INTEGRATION_TEST_REL), 'utf8')), 'utf8'));
+  assert(integrationReverseSha === INTEGRATION_TEST_BEFORE_SHA256,
+    `INTEGRATION_TEST_REVERSE_PROJECTION_MISMATCH: expected=${INTEGRATION_TEST_BEFORE_SHA256} actual=${integrationReverseSha}`);
+  let rolePolicyBaseOk = true;
+  let rolePolicyBaseSha256 = ROLE_POLICY_BEFORE_SHA256;
+  if (baseExists) {
+    assert(gitRefExists(`${U1_BASELINE_COMMIT}^{commit}`), 'U1 baseline git object required for role-policy base pin');
+    const baseRoleBuf = gitBuffer(['show', `${U1_BASELINE_COMMIT}:${ROLE_POLICY_REL}`]);
+    rolePolicyBaseSha256 = sha256Buffer(baseRoleBuf);
+    assert(rolePolicyBaseSha256 === ROLE_POLICY_BEFORE_SHA256,
+      `ROLE_POLICY_BEFORE_SHA256_MISMATCH: expected=${ROLE_POLICY_BEFORE_SHA256} actual=${rolePolicyBaseSha256}`);
+    const w1RoleSha = sha256Buffer(gitBuffer(['show', `${W1_GIT_BASE}:${ROLE_POLICY_REL}`]));
+    assert(w1RoleSha === W1_ROLE_POLICY_BASE_SHA256,
+      `W1_ROLE_POLICY_BASE_SHA256_MISMATCH: expected=${W1_ROLE_POLICY_BASE_SHA256} actual=${w1RoleSha}`);
+  }
+
   const sidecarRoot = join(ROOT, 'packages/memory-runtime/src/sidecar');
   const sidecarRootTsFiles = readdirSync(sidecarRoot).filter((name) => name.endsWith('.ts')).sort();
   const lexiconDir = join(sidecarRoot, 'evidence', 'lexicon');
@@ -517,6 +566,16 @@ function verifyW1ScopeStatic() {
     integrationTestSha256: currentIntegSha,
     integrationProjectionSha256,
     n1IntegrationCodemodOk,
+    rolePolicyCurrentSha256: rolePolicyCurrentSha,
+    rolePolicyBaseSha256,
+    rolePolicyBeforeSha256: ROLE_POLICY_BEFORE_SHA256,
+    rolePolicyN1Sha256: ROLE_POLICY_N1_SHA256,
+    rolePolicyPinOk: true,
+    rolePolicyBaseOk,
+    protectedLedgerSha256: protectedLedgerValidation.sha256,
+    protectedLedgerPinOk: protectedLedgerValidation.ok,
+    protectedLedgerCount: protectedLedgerValidation.shape?.count,
+    protectedFilesPinOk: true,
     abOk,
     syncOk,
     normalizationOk,
@@ -1275,6 +1334,10 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   const w1Rev8ScopeBoundaryIntact = w1ScopeStatic.whitelistOk === true
     && w1ScopeStatic.integrationOk === true
     && w1ScopeStatic.n1IntegrationCodemodOk === true
+    && w1ScopeStatic.rolePolicyPinOk === true
+    && w1ScopeStatic.rolePolicyBaseOk === true
+    && w1ScopeStatic.protectedLedgerPinOk === true
+    && w1ScopeStatic.protectedFilesPinOk === true
     && w1ScopeStatic.abOk === true
     && w1ScopeStatic.syncOk === true
     && w1ScopeStatic.normalizationOk === true
@@ -1329,6 +1392,14 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     n1IntegrationTestSha256: w1ScopeStatic.integrationTestSha256,
     n1IntegrationReverseProjectionSha256: w1ScopeStatic.integrationProjectionSha256,
     n1IntegrationCodemodOk: w1ScopeStatic.n1IntegrationCodemodOk,
+    rolePolicyCurrentSha256: w1ScopeStatic.rolePolicyCurrentSha256,
+    rolePolicyBaseSha256: w1ScopeStatic.rolePolicyBaseSha256,
+    rolePolicyPinOk: w1ScopeStatic.rolePolicyPinOk,
+    rolePolicyBaseOk: w1ScopeStatic.rolePolicyBaseOk,
+    protectedLedgerSha256: w1ScopeStatic.protectedLedgerSha256,
+    protectedLedgerPinOk: w1ScopeStatic.protectedLedgerPinOk,
+    protectedLedgerCount: w1ScopeStatic.protectedLedgerCount,
+    protectedFilesPinOk: w1ScopeStatic.protectedFilesPinOk,
     blockerPriorityCount: blockerPriority.length,
     noTsNocheck: true,
   });

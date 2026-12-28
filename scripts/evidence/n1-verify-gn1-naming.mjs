@@ -6,6 +6,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import {
+  PROTECTED_FILE_PINS, ZERO_CHANGE_PROTECTED_LEDGER_SHA256, readAndValidateProtectedLedger,
+  reverseN1IntegrationIdentifiers, ROLE_POLICY_REL, ROLE_POLICY_N1_SHA256,
+  INTEGRATION_TEST_REL, INTEGRATION_TEST_N1_SHA256, INTEGRATION_TEST_BEFORE_SHA256,
+} from './n1-protected-manifest.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(path.join(ROOT, 'package.json'));
@@ -132,56 +137,77 @@ check('G-N1.naming-mapping-table-includes-all-5-flagged-consts-and-zero-collisio
   fiveMappedOk && allRenameNoAlias && nm.summary.collisionsAmongNewNames === 0 && nm.summary.symbolsToRenameInN1 >= 189,
   { total: nm.summary.totalDistinctSymbolsInventoried, rename: nm.summary.symbolsToRenameInN1, keep: nm.summary.symbolsAlreadyGenericKeepName, collisions: nm.summary.collisionsAmongNewNames, fiveMappedOk });
 
-// 5. Protected non-role-policy files byte-identical to 5f55d1d3; role-policy identifier codemod applied:
-const prot = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/evidence/zero-change-protected-files.json'), 'utf8'));
+// 5. Protected boundary: ledger integrity + hardcoded 10-file before/after pins (role-policy exact after, CD-N1-01 reverse proof, 8 byte-identical):
+const ledgerValidation = readAndValidateProtectedLedger(ROOT);
 const badProt = [];
 const protectedAudit = [];
-const INTEGRATION_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
-const INTEGRATION_W1_SHA = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
-const INTEGRATION_N1_SHA = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
-for (const f of prot.files) {
-  const p = path.join(ROOT, f.path);
-  if (!fs.existsSync(p)) { badProt.push(f.path + ':missing'); continue; }
+if (!ledgerValidation.ok) {
+  for (const e of ledgerValidation.errors) badProt.push(`ledger:${e}`);
+}
+if (ledgerValidation.sha256 !== ZERO_CHANGE_PROTECTED_LEDGER_SHA256) badProt.push('ledger:sha-pin-mismatch');
+if (ledgerValidation.shape?.count !== PROTECTED_FILE_PINS.length) badProt.push(`ledger:count=${String(ledgerValidation.shape?.count)}`);
+for (const pin of PROTECTED_FILE_PINS) {
+  const p = path.join(ROOT, pin.path);
+  if (!fs.existsSync(p)) { badProt.push(pin.path + ':missing'); continue; }
   const bytes = fs.readFileSync(p);
   const h = sha256Buf(bytes);
-  if (f.path.endsWith('/role-policy.ts')) {
-    if (h === f.sha256At5f55d1d3) badProt.push('role-policy.ts:unexpectedly-unchanged');
-    protectedAudit.push({ path: f.path, policy: 'identifier-only-rename-in-N1', before: f.sha256At5f55d1d3, after: h });
-  } else if (f.path === INTEGRATION_REL) {
-    const reverse = bytes.toString('utf8')
-      .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
-      .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
+  if (h !== pin.afterSha256) badProt.push(`${pin.path}:after-sha-mismatch`);
+  const ledgerEntry = ledgerValidation.ledger?.files?.find((f) => f && f.path === pin.path);
+  if (!ledgerEntry) badProt.push(`${pin.path}:ledger-entry-missing`);
+  else {
+    if (ledgerEntry.sha256At5f55d1d3 !== pin.beforeSha256) badProt.push(`${pin.path}:ledger-before-sha-mismatch`);
+    if (Object.prototype.hasOwnProperty.call(ledgerEntry, 'sha256InN1') && ledgerEntry.sha256InN1 !== pin.afterSha256) badProt.push(`${pin.path}:ledger-after-sha-mismatch`);
+  }
+  if (pin.path === ROLE_POLICY_REL) {
+    if (h !== ROLE_POLICY_N1_SHA256) badProt.push('role-policy.ts:exact-after-pin-mismatch');
+    protectedAudit.push({ path: pin.path, policy: pin.policy, before: pin.beforeSha256, after: h, exactAfterPin: ROLE_POLICY_N1_SHA256 });
+  } else if (pin.path === INTEGRATION_TEST_REL) {
+    const reverse = reverseN1IntegrationIdentifiers(bytes.toString('utf8'));
     const reverseSha = sha256Buf(Buffer.from(reverse, 'utf8'));
-    if (h === f.sha256At5f55d1d3) badProt.push('b1-pr2-integration:unexpectedly-unchanged');
-    if (h !== INTEGRATION_N1_SHA) badProt.push('b1-pr2-integration:after-sha-mismatch');
-    if (f.sha256At5f55d1d3 !== INTEGRATION_W1_SHA) badProt.push('b1-pr2-integration:before-pin-mismatch');
-    if (reverseSha !== INTEGRATION_W1_SHA) badProt.push('b1-pr2-integration:reverse-projection-mismatch');
-    protectedAudit.push({ path: f.path, policy: 'identifier-only-rename-in-N1-per-CD-N1-01', before: f.sha256At5f55d1d3, after: h, reverseProjectionSha256: reverseSha, reverseMatchesW1Patched: reverseSha === INTEGRATION_W1_SHA });
-  } else if (h !== f.sha256At5f55d1d3) {
-    badProt.push(f.path + ':sha-changed');
+    if (pin.beforeSha256 !== INTEGRATION_TEST_BEFORE_SHA256) badProt.push('b1-pr2-integration:before-pin-mismatch');
+    if (pin.afterSha256 !== INTEGRATION_TEST_N1_SHA256) badProt.push('b1-pr2-integration:after-pin-mismatch');
+    if (reverseSha !== INTEGRATION_TEST_BEFORE_SHA256) badProt.push('b1-pr2-integration:reverse-projection-mismatch');
+    protectedAudit.push({ path: pin.path, policy: pin.policy, before: pin.beforeSha256, after: h, reverseProjectionSha256: reverseSha, reverseMatchesW1Patched: reverseSha === INTEGRATION_TEST_BEFORE_SHA256 });
+  } else {
+    if (h !== pin.beforeSha256 || pin.beforeSha256 !== pin.afterSha256) badProt.push(`${pin.path}:not-byte-identical`);
+    protectedAudit.push({ path: pin.path, policy: pin.policy, before: pin.beforeSha256, after: h });
   }
 }
-check('G-N1.N1-9-non-role-policy-protected-files-sha-unchanged-role-policy-codemod-applied', badProt.length === 0, { badProt, protectedAudit });
+check('G-N1.N1-9-non-role-policy-protected-files-sha-unchanged-role-policy-codemod-applied', badProt.length === 0, { badProt, ledgerSha256: ledgerValidation.sha256, expectedLedgerSha256: ZERO_CHANGE_PROTECTED_LEDGER_SHA256, ledgerCount: ledgerValidation.shape?.count, protectedAudit });
 
-// 6. Post-N1 schema enum/const simulation: after N1 rulePrefix const + grammarVersion const rename, 0 b1 values in schema enum/const:
+// 6. Post-N1 schema enum/const: baseline simulation AND formal N1 schema direct check (enum/const zero b1):
 const schemaU1 = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/evidence/n1-unified-lexicon-v4.schema.json'), 'utf8'));
 const schemaN1 = JSON.parse(JSON.stringify(schemaU1));
 schemaN1.definitions.pack.properties.compatibility.properties.rulePrefix.const = 'evidence-auth-v1:';
 schemaN1.definitions.pack.properties.compatibility.properties.grammarVersion.const = 'evidence-grammar-v4';
-const n1EnumConstB1 = [];
-const walkEc = (o, p = '$') => {
-  if (Array.isArray(o)) { o.forEach((x, i) => walkEc(x, `${p}[${i}]`)); return; }
-  if (o && typeof o === 'object') {
-    for (const [k, v] of Object.entries(o)) {
-      if (k === 'enum' || k === 'const') {
-        for (const x of (Array.isArray(v) ? v : [v])) if (typeof x === 'string' && /b1-|B1_|b1_|b1\./.test(x)) n1EnumConstB1.push(`${p}.${k}=${x}`);
+const collectEnumConstB1 = (schema) => {
+  const hits = [];
+  const walkEc = (o, p = '$') => {
+    if (Array.isArray(o)) { o.forEach((x, i) => walkEc(x, `${p}[${i}]`)); return; }
+    if (o && typeof o === 'object') {
+      for (const [k, v] of Object.entries(o)) {
+        if (k === 'enum' || k === 'const') {
+          for (const x of (Array.isArray(v) ? v : [v])) if (typeof x === 'string' && /b1-|B1_|b1_|b1\./.test(x)) hits.push(`${p}.${k}=${x}`);
+        }
+        walkEc(v, `${p}.${k}`);
       }
-      walkEc(v, `${p}.${k}`);
     }
-  }
+  };
+  walkEc(schema);
+  return hits;
 };
-walkEc(schemaN1);
-check('G-N1.post-N1-schema-enum-const-simulated-zero-b1-values', n1EnumConstB1.length === 0, n1EnumConstB1);
+const n1EnumConstB1 = collectEnumConstB1(schemaN1);
+const formalSchemaPath = path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json');
+const formalSchema = JSON.parse(fs.readFileSync(formalSchemaPath, 'utf8'));
+const formalSchemaSha256 = sha256Buf(fs.readFileSync(formalSchemaPath));
+const FORMAL_N1_SCHEMA_SHA256 = '46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30';
+const formalSchemaEnumConstB1 = collectEnumConstB1(formalSchema);
+const formalCompat = formalSchema.definitions?.pack?.properties?.compatibility?.properties;
+const formalSchemaOk = formalSchemaSha256 === FORMAL_N1_SCHEMA_SHA256
+  && formalCompat?.rulePrefix?.const === 'evidence-auth-v1:'
+  && formalCompat?.grammarVersion?.const === 'evidence-grammar-v4'
+  && formalSchemaEnumConstB1.length === 0;
+check('G-N1.post-N1-schema-enum-const-simulated-zero-b1-values', n1EnumConstB1.length === 0 && formalSchemaOk, { n1EnumConstB1, formalSchemaPath: 'docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json', formalSchemaSha256, expectedFormalSchemaSha256: FORMAL_N1_SCHEMA_SHA256, formalSchemaEnumConstB1, formalRulePrefixConst: formalCompat?.rulePrefix?.const, formalGrammarVersionConst: formalCompat?.grammarVersion?.const, formalSchemaOk });
 
 const failed = results.filter((r) => !r.pass);
 const report = {

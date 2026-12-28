@@ -5,6 +5,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  PROTECTED_FILE_PINS, ZERO_CHANGE_PROTECTED_LEDGER_REL, ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+  ROLE_POLICY_REL, ROLE_POLICY_BEFORE_SHA256, ROLE_POLICY_N1_SHA256,
+  INTEGRATION_TEST_REL, INTEGRATION_TEST_BEFORE_SHA256, INTEGRATION_TEST_N1_SHA256,
+  readAndValidateProtectedLedger, reverseN1IntegrationIdentifiers,
+} from './n1-protected-manifest.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const U1_BASE = '42e32824eb6d476cb510e02cbc1ac3dab1f45ecf';
@@ -60,37 +66,41 @@ const changedFiles = changedPaths.map((rel) => {
 });
 
 // ---- Protected files / fixtures / frozen docs ----
-const protectedLedger = readJson('scripts/evidence/zero-change-protected-files.json');
-const INTEGRATION_TEST_REL_CD = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
-const INTEGRATION_W1_SHA = '4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9';
-const INTEGRATION_N1_SHA = '3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2';
-const protectedFiles = protectedLedger.files.map((item) => {
-  const baseBuf = gitShow(V35_BASE, item.path);
-  const nowBuf = fs.readFileSync(path.join(ROOT, item.path));
-  const baseSha = shaBuf(baseBuf);
+const protectedLedgerValidation = readAndValidateProtectedLedger(ROOT);
+const protectedFiles = PROTECTED_FILE_PINS.map((pin) => {
+  const baseBuf = gitShow(V35_BASE, pin.path);
+  const nowBuf = fs.readFileSync(path.join(ROOT, pin.path));
+  const baseSha = baseBuf ? shaBuf(baseBuf) : null;
   const nowSha = shaBuf(nowBuf);
-  const isRolePolicy = item.path.endsWith('/role-policy.ts');
-  const isIntegration = item.path === INTEGRATION_TEST_REL_CD;
+  const isIntegration = pin.path === INTEGRATION_TEST_REL;
   let reverseProjectionSha256 = null;
   let reverseProjectionPass = null;
   if (isIntegration) {
-    const reverse = nowBuf.toString('utf8')
-      .replaceAll('computeEvidenceSourceChunkId', 'computeB1SourceChunkId')
-      .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
-    reverseProjectionSha256 = shaBuf(Buffer.from(reverse, 'utf8'));
-    reverseProjectionPass = reverseProjectionSha256 === INTEGRATION_W1_SHA;
+    reverseProjectionSha256 = shaBuf(Buffer.from(reverseN1IntegrationIdentifiers(nowBuf.toString('utf8')), 'utf8'));
+    reverseProjectionPass = reverseProjectionSha256 === INTEGRATION_TEST_BEFORE_SHA256;
   }
-  const expectedNow = isRolePolicy ? '29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34' : isIntegration ? INTEGRATION_N1_SHA : baseSha;
+  const ledgerEntry = protectedLedgerValidation.ledger?.files?.find((f) => f && f.path === pin.path);
+  const ledgerEntryOk = Boolean(ledgerEntry)
+    && ledgerEntry.sha256At5f55d1d3 === pin.beforeSha256
+    && (!Object.prototype.hasOwnProperty.call(ledgerEntry, 'sha256InN1') || ledgerEntry.sha256InN1 === pin.afterSha256);
   return {
-    path: item.path,
-    policy: isRolePolicy ? 'identifier-only-rename-in-N1'
-      : isIntegration ? 'identifier-only-rename-in-N1-per-CD-N1-01' : 'byte-identical-zero-diff-KEEP',
+    path: pin.path,
+    policy: pin.policy,
     ...(isIntegration ? { decision: 'CD-N1-01', reverseProjectionSha256, reverseProjectionMatchesW1Patched: reverseProjectionPass } : {}),
     sha256At5f55d1d3: baseSha,
+    expectedBeforeSha256: pin.beforeSha256,
     sha256Now: nowSha,
-    bytesAt5f55d1d3: baseBuf.length,
+    expectedAfterSha256: pin.afterSha256,
+    bytesAt5f55d1d3: baseBuf ? baseBuf.length : null,
     bytesNow: nowBuf.length,
-    pass: baseSha === item.sha256At5f55d1d3 && nowSha === expectedNow && (isRolePolicy ? nowSha !== baseSha : isIntegration ? (nowSha !== baseSha && reverseProjectionPass === true) : nowSha === baseSha),
+    ledgerEntryPresent: Boolean(ledgerEntry),
+    ledgerEntryOk,
+    ledgerIntegrityOk: protectedLedgerValidation.ok,
+    pass: protectedLedgerValidation.ok && ledgerEntryOk
+      && baseSha === pin.beforeSha256 && nowSha === pin.afterSha256
+      && (isIntegration ? reverseProjectionPass === true : true)
+      && (pin.path === ROLE_POLICY_REL ? nowSha === ROLE_POLICY_N1_SHA256 && nowSha !== pin.beforeSha256 : true)
+      && (isIntegration ? nowSha !== pin.beforeSha256 : true),
   };
 });
 const fixtures = [
@@ -159,6 +169,7 @@ const reportPaths = {
   jestSummary: 'docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json',
   cleanArchive: 'docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json',
   verifyManifest: 'docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json',
+  trackBP1AttackReproduction: 'docs/design/0.4.0-unified-lexicon/n1/track-b-p1-1-attack-reproduction.json',
 };
 const reports = {};
 for (const [k, rel] of Object.entries(reportPaths)) reports[k] = exists(rel) ? readJson(rel) : null;
@@ -179,6 +190,7 @@ const checks = {
   evaluate200k: reports.evaluate200k ? { pass: reports.evaluate200k.pass, N: reports.evaluate200k.N, mismatchCount: reports.evaluate200k.mismatchCount } : null,
   jestSummary: reports.jestSummary ? { pass: reports.jestSummary.pass, totalExpectedTests: reports.jestSummary.totalExpectedTests, totalTests: reports.jestSummary.totalTests, totalPassed: reports.jestSummary.totalPassed, totalFailed: reports.jestSummary.totalFailed, totalBlocked: reports.jestSummary.totalBlocked, groups: Object.fromEntries(Object.entries(reports.jestSummary.groups || {}).map(([k, g]) => [k, { expectedTotal: g.expectedTotal, total: g.total, passed: g.passed, failed: g.failed, blocked: g.blocked ?? 0, pass: g.pass }])), blockedSuites: reports.jestSummary.blockedSuites, contractConflict: reports.jestSummary.contractConflict, perfThresholdsUnchanged: reports.jestSummary.perfThresholdsUnchanged, perfLowHeapTestPresent: reports.jestSummary.perfLowHeapTestPresent } : null,
   cleanArchive: reports.cleanArchive ? { pass: reports.cleanArchive.pass, commitSha: reports.cleanArchive.commitSha, buildExitCode: reports.cleanArchive.buildExitCode, runnerExitCode: reports.cleanArchive.runnerExitCode, staticGateJestPassed: reports.cleanArchive.staticGateJestPassed, staticGateJestTotal: reports.cleanArchive.staticGateJestTotal } : null,
+  trackBP1AttackReproduction: reports.trackBP1AttackReproduction ? { pass: reports.trackBP1AttackReproduction.pass, negativeCases: reports.trackBP1AttackReproduction.negativeCases?.map((c) => ({ id: c.id, runnerExitCode: c.runnerExitCode, manifestWritten: c.manifestWritten, expectedErrorPresent: c.expectedErrorPresent })) } : null,
   verifyManifest: reports.verifyManifest ? { dirty: reports.verifyManifest.dirty, exitCode: reports.verifyManifest.exitCode, buildHash: reports.verifyManifest.buildHash, expectedFiles: reports.verifyManifest.sourceBuild?.expectedFiles, expectedAllFiles: reports.verifyManifest.sourceBuild?.expectedAllFiles, fixtureCount: reports.verifyManifest.fixtures?.length, grammarVersion: reports.verifyManifest.checks?.find((c) => c.name === 'pr3-evidence-engine')?.grammarVersion, grammarHash: reports.verifyManifest.checks?.find((c) => c.name === 'pr3-evidence-engine')?.grammarHash, seedO1Anchor: reports.verifyManifest.checks?.find((c) => c.name === 'u1-unified-lexicon-v4')?.seedO1Anchor, nonSeedO1Composition: reports.verifyManifest.checks?.find((c) => c.name === 'u1-unified-lexicon-v4')?.nonSeedO1Composition, packTamperRejected: reports.verifyManifest.checks?.find((c) => c.name === 'u1-unified-lexicon-v4')?.packTamperRejected } : null,
 };
 
@@ -201,6 +213,16 @@ const ledger = {
   },
   changedFiles,
   protectedFiles,
+  protectedLedger: {
+    path: ZERO_CHANGE_PROTECTED_LEDGER_REL,
+    sha256: protectedLedgerValidation.sha256,
+    expectedSha256: ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+    ok: protectedLedgerValidation.ok,
+    errors: protectedLedgerValidation.errors,
+    count: protectedLedgerValidation.shape?.count ?? 0,
+    paths: protectedLedgerValidation.shape?.paths ?? [],
+    hardcodedProtectedFileCount: PROTECTED_FILE_PINS.length,
+  },
   fixtures,
   frozenDocs,
   seedPackMigration: seedMigration,
@@ -223,7 +245,8 @@ const summary = {
   baseMainCommit: U1_BASE,
   baselineV35Commit: V35_BASE,
   mappingTable: ledger.mappingTable,
-  protectedFilesAllPass: protectedFiles.every((p) => p.pass),
+  protectedLedger: ledger.protectedLedger,
+  protectedFilesAllPass: protectedLedgerValidation.ok && protectedFiles.every((p) => p.pass),
   fixturesAllPass: fixtures.every((f) => f.pass),
   frozenDocsAllPass: frozenDocs.every((d) => d.pass),
   seedPackMigration: seedMigration,
@@ -236,14 +259,43 @@ const summary = {
     summary: 'Protected integration test authorized for one-time identifier-only AST codemod of computeB1SourceChunkId→computeEvidenceSourceChunkId and evaluateB1Candidate→evaluateEvidenceCandidate; reverse projection must equal W1 patched sha256 45451412…; no legacy aliases; frozen G0 docs unchanged.',
   },
   integrationTestCodemodProof: {
-    path: INTEGRATION_TEST_REL_CD,
-    baseBeforeSha256: INTEGRATION_W1_SHA,
-    n1AfterSha256: INTEGRATION_N1_SHA,
-    reverseProjectionSha256: protectedFiles.find((f) => f.path === INTEGRATION_TEST_REL_CD)?.reverseProjectionSha256 ?? null,
-    reverseProjectionMatchesW1Patched: protectedFiles.find((f) => f.path === INTEGRATION_TEST_REL_CD)?.reverseProjectionMatchesW1Patched ?? false,
+    path: INTEGRATION_TEST_REL,
+    baseBeforeSha256: INTEGRATION_TEST_BEFORE_SHA256,
+    n1AfterSha256: INTEGRATION_TEST_N1_SHA256,
+    reverseProjectionSha256: protectedFiles.find((f) => f.path === INTEGRATION_TEST_REL)?.reverseProjectionSha256 ?? null,
+    reverseProjectionMatchesW1Patched: protectedFiles.find((f) => f.path === INTEGRATION_TEST_REL)?.reverseProjectionMatchesW1Patched ?? false,
     reverseRule: 'replaceAll computeEvidenceSourceChunkId→computeB1SourceChunkId; evaluateEvidenceCandidate→evaluateB1Candidate',
   },
+  protectedBoundaryPins: {
+    ledgerSha256: protectedLedgerValidation.sha256,
+    ledgerExpectedSha256: ZERO_CHANGE_PROTECTED_LEDGER_SHA256,
+    rolePolicyBeforeSha256: ROLE_POLICY_BEFORE_SHA256,
+    rolePolicyAfterSha256: ROLE_POLICY_N1_SHA256,
+    integrationTestBeforeSha256: INTEGRATION_TEST_BEFORE_SHA256,
+    integrationTestAfterSha256: INTEGRATION_TEST_N1_SHA256,
+    hardcodedManifestPath: 'scripts/evidence/n1-protected-manifest.mjs',
+    ledgerIntegrityOk: protectedLedgerValidation.ok,
+  },
+  evidenceCommitSemantics: {
+    note: 'Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.',
+    codeCommitTestedByCleanArchive: reports.cleanArchive?.commitSha ?? null,
+    verifyManifestCommit: reports.verifyManifest?.commit ?? null,
+    finalEvidenceCommit: 'reported separately (cannot embed own commit sha without self-reference)',
+  },
   openItems: [],
+  acceptedNonBlocking: [
+    {
+      id: 'P2-4',
+      status: 'accepted-non-blocking',
+      detail: 'Private/legacy B1/b1 identifiers and comments outside the 215-symbol mapping (e.g., computeB1Scope, isB1ClosedWord, b1-ingest/candidates exports, protected normalization/trust-score exports) are not old export aliases and do not affect NC-2/G-N1; no behavior change in this slice.',
+    },
+  ],
+  p2Closure: {
+    'P2-1': 'gn1 check 5 now pins role-policy exact after-sha 29cf26ad… and full hardcoded 10-file manifest + ledger integrity.',
+    'P2-2': 'commit semantics documented in evidenceCommitSemantics (code commit vs evidence commit / self-referential fields).',
+    'P2-3': 'gn1 check 9 directly validates formal docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json enum/const zero b1 and const values, in addition to baseline simulation.',
+    'P2-4': 'recorded as accepted/non-blocking above.',
+  },
   resolvedItems: [
     {
       id: 'PROTECTED_INTEGRATION_TEST_LEGACY_IMPORTS_CONFLICT',

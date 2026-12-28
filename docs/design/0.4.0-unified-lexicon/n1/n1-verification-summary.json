@@ -15,6 +15,27 @@
       "fiveFlaggedConstsMapped": true
     }
   },
+  "protectedLedger": {
+    "path": "scripts/evidence/zero-change-protected-files.json",
+    "sha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "expectedSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ok": true,
+    "errors": [],
+    "count": 10,
+    "paths": [
+      "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "packages/memory-runtime/src/sidecar/normalization.ts",
+      "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "tests/mcp/memory-capability-ab.test.mjs"
+    ],
+    "hardcodedProtectedFileCount": 10
+  },
   "protectedFilesAllPass": true,
   "fixturesAllPass": true,
   "frozenDocsAllPass": true,
@@ -259,9 +280,9 @@
     },
     "jestSummary": {
       "pass": true,
-      "totalExpectedTests": 208,
-      "totalTests": 208,
-      "totalPassed": 208,
+      "totalExpectedTests": 211,
+      "totalTests": 211,
+      "totalPassed": 211,
       "totalFailed": 0,
       "totalBlocked": 0,
       "groups": {
@@ -274,9 +295,9 @@
           "pass": true
         },
         "verify-runner": {
-          "expectedTotal": 6,
-          "total": 6,
-          "passed": 6,
+          "expectedTotal": 9,
+          "total": 9,
+          "passed": 9,
           "failed": 0,
           "blocked": 0,
           "pass": true
@@ -349,7 +370,36 @@
     "reverseProjectionMatchesW1Patched": true,
     "reverseRule": "replaceAll computeEvidenceSourceChunkId→computeB1SourceChunkId; evaluateEvidenceCandidate→evaluateB1Candidate"
   },
+  "protectedBoundaryPins": {
+    "ledgerSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "ledgerExpectedSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "rolePolicyBeforeSha256": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+    "rolePolicyAfterSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+    "integrationTestBeforeSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+    "integrationTestAfterSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "hardcodedManifestPath": "scripts/evidence/n1-protected-manifest.mjs",
+    "ledgerIntegrityOk": true
+  },
+  "evidenceCommitSemantics": {
+    "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.",
+    "codeCommitTestedByCleanArchive": "e8a550e6d1f958e5a2c589ad6fa8f1fd55244121",
+    "verifyManifestCommit": "9e18ff010006e73bbf72ac3b1716061513555c6a",
+    "finalEvidenceCommit": "reported separately (cannot embed own commit sha without self-reference)"
+  },
   "openItems": [],
+  "acceptedNonBlocking": [
+    {
+      "id": "P2-4",
+      "status": "accepted-non-blocking",
+      "detail": "Private/legacy B1/b1 identifiers and comments outside the 215-symbol mapping (e.g., computeB1Scope, isB1ClosedWord, b1-ingest/candidates exports, protected normalization/trust-score exports) are not old export aliases and do not affect NC-2/G-N1; no behavior change in this slice."
+    }
+  ],
+  "p2Closure": {
+    "P2-1": "gn1 check 5 now pins role-policy exact after-sha 29cf26ad… and full hardcoded 10-file manifest + ledger integrity.",
+    "P2-2": "commit semantics documented in evidenceCommitSemantics (code commit vs evidence commit / self-referential fields).",
+    "P2-3": "gn1 check 9 directly validates formal docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json enum/const zero b1 and const values, in addition to baseline simulation.",
+    "P2-4": "recorded as accepted/non-blocking above."
+  },
   "resolvedItems": [
     {
       "id": "PROTECTED_INTEGRATION_TEST_LEGACY_IMPORTS_CONFLICT",

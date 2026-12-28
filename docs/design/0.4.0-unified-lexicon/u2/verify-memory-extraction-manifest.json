@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-28T11:28:44.865Z",
+  "generatedAt": "2026-12-28T13:20:41.026Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "2971da53ae2f5fb425947d444cf29f704bbfb4e4",
+  "commit": "9ff518d8862789004db33bc8dd50afb03868e283",
   "branch": "feat/0.4-u2-pack-registry-loader",
   "dirty": false,
   "dirtyPaths": [],
@@ -77,11 +77,11 @@
     "stderr": ""
   },
   "exitCode": 0,
-  "buildHash": "031ab6e84bcfbf9dfdcc183485f22b8437724277b6582f14095f4feefc1eab81",
+  "buildHash": "12ca9c0c2633ce444de4fe961db187d83abad70703d7da52c24e0f9b0abb2150",
   "sourceBuild": {
-    "sourceHash": "f573a9ff6140fba57abbc5acfc91817c0719af58b97a1168085f308347c9dff2",
-    "distHash": "ec8c1f8438b338b7c715e6f8a103709d9178215968ada52064d16619efe1c2f7",
-    "buildHash": "031ab6e84bcfbf9dfdcc183485f22b8437724277b6582f14095f4feefc1eab81",
+    "sourceHash": "662dabcee66e73bc718b19d2f2eed35848042332940b8cf4c1b96c437e3b028c",
+    "distHash": "6d8914805f7eaae6726000a040b4434d976d67aa01fe39d7b860ae4ea98d8600",
+    "buildHash": "12ca9c0c2633ce444de4fe961db187d83abad70703d7da52c24e0f9b0abb2150",
     "consistent": true,
     "fileScope": "all dist/sidecar files (js + d.ts + d.ts.map + js.map; map sources normalized to src/ paths)",
     "expectedFiles": 104,
@@ -214,7 +214,7 @@
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
-        "sha256": "917d947c3686755ea4bf958377d14c9fb1327f82a1296aeac33cf646a81c6769"
+        "sha256": "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
@@ -222,15 +222,15 @@
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
-        "sha256": "41994c2a31169dbb336c0d0650a3b2948cf2f727752247ce159dea5f3176e96b"
+        "sha256": "2c83f9c56aec739a577bce174510044e0a86de5ef13090937ab6923149e97e59"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
-        "sha256": "d99f12e0d98c40ff302c93e6bb06347c3e0875edb18a79e6cde12be5566e7d56"
+        "sha256": "255f48c5db4e6881bfb34c26e1c3224bb0ecf5bc33fb8901f225b83c98c269ae"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
-        "sha256": "3d47e120b6ba223716fb812c4987cd7bcdb8fcdf206d05ac06894b34c33f3176"
+        "sha256": "8467da2f9047c14f1b0e5bddb5b6637783aa5919a74fbe0d2b07ba2df37001ba"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
@@ -704,15 +704,15 @@
       },
       {
         "file": "sidecar/evidence/lexicon/integrity-credential.d.ts.map",
-        "sha256": "08dcb725371e563d1d854e79ea477239b43b7571ea1cc63fadca831006dc4db9"
+        "sha256": "4ea131fdccf90421a7722c6c00b87c2ae3f55628ee3a7842f237d3df37a00be6"
       },
       {
         "file": "sidecar/evidence/lexicon/integrity-credential.js",
-        "sha256": "af9113ecebea6ef0b42c8c07127c74ad80426ed5b10d6d86f5daae4751366c5c"
+        "sha256": "001ba04241d62c8e658cdb07d37c566282bc442fd572cf7b2ed4802defc6750a"
       },
       {
         "file": "sidecar/evidence/lexicon/integrity-credential.js.map",
-        "sha256": "b5accb769a24d2ea076073d446d2b14afff5fc36a630f3f6ef5e7ef378bdb5d1"
+        "sha256": "a06c42a7efb6a9703ee14145bd84e4e738b4c0a1562cb85be2fda773e69ca175"
       },
       {
         "file": "sidecar/evidence/lexicon/lexicon-view.d.ts",
@@ -732,19 +732,19 @@
       },
       {
         "file": "sidecar/evidence/lexicon/lru-and-budget.d.ts",
-        "sha256": "e3fec0507960ea35e7d90bf34ea1e43f3dee930bca7ca85c60a7e208ad72c6de"
+        "sha256": "d14e1a68c0c5e55fd9c6a04c509340dfedcedc9e66f5e24bbd98f5ea496e91bd"
       },
       {
         "file": "sidecar/evidence/lexicon/lru-and-budget.d.ts.map",
-        "sha256": "a2819d4e641b8d23118f66e2e6219ac7f6747fe3ed73b13d01c2e39e5abffc1e"
+        "sha256": "5b12b0a9292ae76bf3322b143e64a8b78f5b76bf6bbef0ce742d1bbbf4b27a3f"
       },
       {
         "file": "sidecar/evidence/lexicon/lru-and-budget.js",
-        "sha256": "bf6258bfe64ebb0952821bbb1f01baac4f3b4b060012afab796e57b434dcf6ec"
+        "sha256": "71a625734dcf287c09771881a069aeafd0e1ed5847e09f8122b690167bb38ab8"
       },
       {
         "file": "sidecar/evidence/lexicon/lru-and-budget.js.map",
-        "sha256": "89f29454e5b001fb95658a9bcee380952e4c67bb30c1d22af5dba9ef9b5de4f3"
+        "sha256": "7ebf95e1f9c023aa37490d2adefa3369f02714c97527579423df53568955ca8d"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-registry-loader.d.ts",
@@ -752,31 +752,31 @@
       },
       {
         "file": "sidecar/evidence/lexicon/pack-registry-loader.d.ts.map",
-        "sha256": "06ebc52dc2e58addec1c220400c4012b3b99fe0ee64ac6af1fc5ac68d6711ae5"
+        "sha256": "72c32b09343b41dbe00afe6be59e662288542789ad2e7fff43a56a8be1117a3a"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-registry-loader.js",
-        "sha256": "bfea2437e96be503a716bb9d6f07e397147a811eec1b8893b639760d3d624d1b"
+        "sha256": "684d65709f176e0ab307ebc8499672db2cfccb0cd33630df6c0c7eaf721262de"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-registry-loader.js.map",
-        "sha256": "35d40df5891de3357cd63abccc364d14156d8c30facaedf918bce28518dd1e7e"
+        "sha256": "43058cba73669851cd994ae36da18a2770c967ee06e9580957eee1d2fb75daa3"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.d.ts",
-        "sha256": "cc1ac4f12916c0fc918297ffc490ac60b386cdcb0184be1741efa1f3b3412d6a"
+        "sha256": "24aeb65ab3e7c0d83d887a19c5e3dc306a20a99cd119bebb2e090852501904e0"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.d.ts.map",
-        "sha256": "715e83739944ce04a229b997c5ca0f36c48659aa17174c711e876cb73cac5905"
+        "sha256": "6c2b0630a0afd724734a318b22d2df8c99c1e1c10f08563dfcc0bf4815a984f3"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.js",
-        "sha256": "97f77f7f106deccb38ad7076942bbe15f8746d62e43447cbda7e49cea10dd29f"
+        "sha256": "ba0172da2573923180f3587877c695e08bc1fe8408194894d2b139abfb36a1d0"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.js.map",
-        "sha256": "8670b71401079fa1caf5c852abe47c80769084020cf96aed41ae8644d384f498"
+        "sha256": "d2653e45fa0c4935c7a98ca151335407928637dba5ed970d1f0d3d87b1028161"
       },
       {
         "file": "sidecar/evidence/lexicon/rules-core.d.ts",
@@ -1966,7 +1966,7 @@
   },
   "script": {
     "path": "scripts/release/verify-memory-extraction-b1.mjs",
-    "sha256": "32f236442cff8fb7ad18b6f3d3a8e87cf1d36fef6a3c0a7204d24fc7b7ce010a"
+    "sha256": "dfb705c70c08a30291d9900adfa82e76ad1f72bf0d3f49d0f53430905253c107"
   },
   "runtimeUnicode": {
     "runtimeUnicodeVersion": "17.0",
@@ -2092,7 +2092,7 @@
       "contractSha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
       "lexiconModuleCountK": 18,
       "sidecarRootNewTsCount": 0,
-      "ciWorkflowSha256": "66531ec566099cfb9e5b732301ef05cee6568d4e6f38b35dc1ba3196fa3e3b6f",
+      "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
       "seedO1Anchor": true,
       "nonSeedO1Composition": true,
       "packTamperRejected": true,

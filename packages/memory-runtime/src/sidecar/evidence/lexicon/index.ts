@@ -81,20 +81,20 @@ export interface PackDrivenEngine {
   readonly blockers: BlockerCore;
   readonly rules: RulesCore;
   readonly decision: DecisionCore;
-  classifyB1Evidence: DecisionCore['classifyB1Evidence'];
-  classifyB1Directness: DecisionCore['classifyB1Directness'];
+  classifyEvidence: DecisionCore['classifyEvidence'];
+  classifyEvidenceDirectness: DecisionCore['classifyEvidenceDirectness'];
   hasPastedExternalContent: DecisionCore['hasPastedExternalContent'];
   isDirectUserStatementContext: DecisionCore['isDirectUserStatementContext'];
-  isB1DirectSkillContext: DecisionCore['isB1DirectSkillContext'];
+  isDirectSkillEvidenceContext: DecisionCore['isDirectSkillEvidenceContext'];
   routeUndecided: DecisionCore['routeUndecided'];
-  parseB1Stage2Output: DecisionCore['parseB1Stage2Output'];
+  parseEvidenceStage2Output: DecisionCore['parseEvidenceStage2Output'];
   stage2OutputCanGrantExplicit: DecisionCore['stage2OutputCanGrantExplicit'];
-  isB1Stage2Output: DecisionCore['isB1Stage2Output'];
-  isB1P2DbOpaqueAtomV3: TokenizerCore['isB1P2DbOpaqueAtomV3'];
-  b1ValueTextHasBlockedStructure: TokenizerCore['b1ValueTextHasBlockedStructure'];
-  tokenizeB1Capped: TokenizerCore['tokenizeB1Capped'];
-  collectB1Blockers: BlockerCore['collectB1Blockers'];
-  matchB1PositiveRules: RulesCore['matchB1PositiveRules'];
+  isEvidenceStage2Output: DecisionCore['isEvidenceStage2Output'];
+  isEvidenceP2DbOpaqueAtomV3: TokenizerCore['isEvidenceP2DbOpaqueAtomV3'];
+  evidenceValueTextHasBlockedStructure: TokenizerCore['evidenceValueTextHasBlockedStructure'];
+  tokenizeEvidenceCapped: TokenizerCore['tokenizeEvidenceCapped'];
+  collectEvidenceBlockers: BlockerCore['collectEvidenceBlockers'];
+  matchEvidencePositiveRules: RulesCore['matchEvidencePositiveRules'];
   resolveQuoteContext: StructureCore['resolveQuoteContext'];
   computeGrayObservationHints: (input: string | GrayObservationInput, opts?: GrayObservationOptions) => Readonly<GrayObservationHints>;
   readonly grayCore?: GrayCore;
@@ -135,20 +135,20 @@ export function createPackDrivenEngine(packs: readonly LexiconPack[], options: P
   return {
     view: C, tok, st, blockers, rules, decision,
     // Top-level unified entry points (mirror evidence facade/decision exports):
-    classifyB1Evidence: decision.classifyB1Evidence,
-    classifyB1Directness: decision.classifyB1Directness,
+    classifyEvidence: decision.classifyEvidence,
+    classifyEvidenceDirectness: decision.classifyEvidenceDirectness,
     hasPastedExternalContent: decision.hasPastedExternalContent,
     isDirectUserStatementContext: decision.isDirectUserStatementContext,
-    isB1DirectSkillContext: decision.isB1DirectSkillContext,
+    isDirectSkillEvidenceContext: decision.isDirectSkillEvidenceContext,
     routeUndecided: decision.routeUndecided,
-    parseB1Stage2Output: decision.parseB1Stage2Output,
+    parseEvidenceStage2Output: decision.parseEvidenceStage2Output,
     stage2OutputCanGrantExplicit: decision.stage2OutputCanGrantExplicit,
-    isB1Stage2Output: decision.isB1Stage2Output,
-    isB1P2DbOpaqueAtomV3: tok.isB1P2DbOpaqueAtomV3,
-    b1ValueTextHasBlockedStructure: tok.b1ValueTextHasBlockedStructure,
-    tokenizeB1Capped: tok.tokenizeB1Capped,
-    collectB1Blockers: blockers.collectB1Blockers,
-    matchB1PositiveRules: rules.matchB1PositiveRules,
+    isEvidenceStage2Output: decision.isEvidenceStage2Output,
+    isEvidenceP2DbOpaqueAtomV3: tok.isEvidenceP2DbOpaqueAtomV3,
+    evidenceValueTextHasBlockedStructure: tok.evidenceValueTextHasBlockedStructure,
+    tokenizeEvidenceCapped: tok.tokenizeEvidenceCapped,
+    collectEvidenceBlockers: blockers.collectEvidenceBlockers,
+    matchEvidencePositiveRules: rules.matchEvidencePositiveRules,
     resolveQuoteContext: st.resolveQuoteContext,
     computeGrayObservationHints,
   };

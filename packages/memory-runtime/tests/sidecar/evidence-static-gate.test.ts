@@ -6,8 +6,8 @@ import { posix as pathPosix } from 'node:path';
 import { describe, expect, it } from '@jest/globals';
 import ts from 'typescript';
 import * as normalizationModule from '../../src/sidecar/normalization.js';
-import { B1_EVIDENCE_GRAMMAR_V1, B1_CATEGORY_META_HASH, b1GrammarMeta } from '../../src/sidecar/evidence/grammar.js';
-import { classifyB1Directness, classifyB1Evidence, hasPastedExternalContent, isUserDirectiveQuote, parseB1Stage2Output, routeUndecided, type B1EvidenceDecision } from '../../src/sidecar/evidence.js';
+import { EVIDENCE_GRAMMAR_V1, EVIDENCE_CATEGORY_META_HASH, evidenceGrammarMeta } from '../../src/sidecar/evidence/grammar.js';
+import { classifyEvidenceDirectness, classifyEvidence, hasPastedExternalContent, isUserDirectiveQuote, parseEvidenceStage2Output, routeUndecided, type EvidenceDecision } from '../../src/sidecar/evidence.js';
 import { E as __Engine } from '../../src/sidecar/evidence/lexicon/engine-singleton.js';
 import { buildLexiconView, computePackContentHash } from '../../src/sidecar/evidence/lexicon/lexicon-view.js';
 
@@ -56,40 +56,40 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
   it('keeps one versioned closed grammar <=220 entries / <=8KB with canonical hash and closed categories (pack-projected anchor)', () => {
     const pinnedHash = '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5';
     const pinnedMetaHash = 'ffd9e9df66d16c3ad6ef042489d74acbfb323e8460a54791cdfbbd02c3ccd8a0';
-    const rawObj = Object.fromEntries(Object.entries(B1_EVIDENCE_GRAMMAR_V1.lists).map(([k, v]) => [k, [...v]]));
-    const rules = B1_EVIDENCE_GRAMMAR_V1.rules;
+    const rawObj = Object.fromEntries(Object.entries(EVIDENCE_GRAMMAR_V1.lists).map(([k, v]) => [k, [...v]]));
+    const rules = EVIDENCE_GRAMMAR_V1.rules;
     const entriesCount = Object.values(rawObj).reduce((sum, words) => sum + new Set(words).size, 0);
     expect(entriesCount).toBe(220);
     expect(entriesCount).toBeLessThanOrEqual(220);
     expect(Buffer.byteLength(canonical({ entries: rawObj, rules }), 'utf8')).toBe(3122);
     expect(rules).toHaveLength(5);
     expect(rules.length).toBeLessThanOrEqual(16);
-    expect(B1_EVIDENCE_GRAMMAR_V1.version).toBe('b1-evidence-grammar-v4');
-    expect(B1_EVIDENCE_GRAMMAR_V1.hash).toBe(pinnedHash);
-    expect(B1_EVIDENCE_GRAMMAR_V1.canonicalBytes).toBe(3122);
+    expect(EVIDENCE_GRAMMAR_V1.version).toBe('evidence-grammar-v4');
+    expect(EVIDENCE_GRAMMAR_V1.hash).toBe(pinnedHash);
+    expect(EVIDENCE_GRAMMAR_V1.canonicalBytes).toBe(3122);
     const metaObj = Object.fromEntries(Object.entries(__Engine.view.catRoles).map(([k, role]) => [k, { role, lang: __Engine.view.catLangs[k] }]));
     expect(createHash('sha256').update(canonical(metaObj), 'utf8').digest('hex')).toBe(pinnedMetaHash);
-    expect(B1_CATEGORY_META_HASH).toBe(pinnedMetaHash);
-    expect(b1GrammarMeta()).toEqual({ version: 'b1-evidence-grammar-v4', hash: pinnedHash, entries: 220, bytes: 3122, rules: 5 });
-    expect(Object.isFrozen(b1GrammarMeta())).toBe(true);
-    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1)).toBe(true);
-    expect(Reflect.ownKeys(B1_EVIDENCE_GRAMMAR_V1).sort()).toEqual(['canonicalBytes', 'entries', 'hash', 'lists', 'rules', 'version']);
-    expect(Object.values(B1_EVIDENCE_GRAMMAR_V1).some((v) => v instanceof Set)).toBe(false);
-    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.entries)).toBe(true);
-    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.rules)).toBe(true);
-    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.lists.enFirstPerson)).toBe(true);
-    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.entries[0])).toBe(true);
-    expect(Object.isFrozen(B1_EVIDENCE_GRAMMAR_V1.rules[0])).toBe(true);
-    expect(() => { (B1_EVIDENCE_GRAMMAR_V1.entries as unknown[]).push('mutated'); }).toThrow();
-    expect(() => { (B1_EVIDENCE_GRAMMAR_V1.rules as unknown[]).push('mutated'); }).toThrow();
+    expect(EVIDENCE_CATEGORY_META_HASH).toBe(pinnedMetaHash);
+    expect(evidenceGrammarMeta()).toEqual({ version: 'evidence-grammar-v4', hash: pinnedHash, entries: 220, bytes: 3122, rules: 5 });
+    expect(Object.isFrozen(evidenceGrammarMeta())).toBe(true);
+    expect(Object.isFrozen(EVIDENCE_GRAMMAR_V1)).toBe(true);
+    expect(Reflect.ownKeys(EVIDENCE_GRAMMAR_V1).sort()).toEqual(['canonicalBytes', 'entries', 'hash', 'lists', 'rules', 'version']);
+    expect(Object.values(EVIDENCE_GRAMMAR_V1).some((v) => v instanceof Set)).toBe(false);
+    expect(Object.isFrozen(EVIDENCE_GRAMMAR_V1.entries)).toBe(true);
+    expect(Object.isFrozen(EVIDENCE_GRAMMAR_V1.rules)).toBe(true);
+    expect(Object.isFrozen(EVIDENCE_GRAMMAR_V1.lists.enFirstPerson)).toBe(true);
+    expect(Object.isFrozen(EVIDENCE_GRAMMAR_V1.entries[0])).toBe(true);
+    expect(Object.isFrozen(EVIDENCE_GRAMMAR_V1.rules[0])).toBe(true);
+    expect(() => { (EVIDENCE_GRAMMAR_V1.entries as unknown[]).push('mutated'); }).toThrow();
+    expect(() => { (EVIDENCE_GRAMMAR_V1.rules as unknown[]).push('mutated'); }).toThrow();
     const allowedRoles = new Set(['PRON1', 'PRON_OTHER', 'DET', 'AUX', 'NEG', 'PREP', 'CONJ', 'REL', 'DIRECTIVE', 'ATTR_OP', 'STANCE_OP', 'TIME_HIST', 'HEDGE', 'SCHEMA_HEAD', 'CONTENT', 'SYMBOL']);
     const allowedLangs = new Set(['en', 'zh', 'und']);
     for (const m of Object.values(metaObj)) { expect(allowedRoles.has(m.role as string)).toBe(true); expect(allowedLangs.has(m.lang as string)).toBe(true); }
     expect(Object.keys(rawObj)).toHaveLength(39);
     expect(Object.keys(rawObj).some((key) => /(?:vendor|brand|company|people|human|occupation|persona|relative|product|modifier|collective)/iu.test(key))).toBe(false);
     // O-1: seed decision grammar anchor and non-seed active composition behavior:
-    const dSeed = classifyB1Evidence('I use VS Code', 'VS Code');
-    expect(dSeed.grammarVersion).toBe('b1-evidence-grammar-v4');
+    const dSeed = classifyEvidence('I use VS Code', 'VS Code');
+    expect(dSeed.grammarVersion).toBe('evidence-grammar-v4');
     expect(dSeed.grammarHash).toBe(pinnedHash);
     expect(dSeed.outcome).toBe('direct');
     // Non-seed pack composition -> O-1 non-seed grammarVersion & compositionHash:
@@ -191,12 +191,12 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
       expect(src).not.toContain('node:fs');
       expect(src).not.toContain('observation-cue'); // hot cores do not touch gray observation entries
     }
-    expect(ALL_SOURCE).toContain('collectB1Blockers(safeText, value, trimmed, profile)');
-    expect(ALL_SOURCE).toContain('const positive = matchB1PositiveRules(safeText, value, profile);');
-    expect(SOURCES['evidence/decision.ts']!.indexOf('collectB1Blockers')).toBeLessThan(SOURCES['evidence/decision.ts']!.indexOf('matchB1PositiveRules'));
+    expect(ALL_SOURCE).toContain('collectEvidenceBlockers(safeText, value, trimmed, profile)');
+    expect(ALL_SOURCE).toContain('const positive = matchEvidencePositiveRules(safeText, value, profile);');
+    expect(SOURCES['evidence/decision.ts']!.indexOf('collectEvidenceBlockers')).toBeLessThan(SOURCES['evidence/decision.ts']!.indexOf('matchEvidencePositiveRules'));
     expect(SOURCES['evidence/decision.ts']).toContain("if (decision.outcome !== 'undecided' || decision.blockers.length > 0) return 'none';");
-    expect(parseB1Stage2Output({ output: 'observation_only', confidence: 1 })).toBe('abstain');
-    const decision: B1EvidenceDecision = classifyB1Evidence('I use VS Code', 'VS Code');
+    expect(parseEvidenceStage2Output({ output: 'observation_only', confidence: 1 })).toBe('abstain');
+    const decision: EvidenceDecision = classifyEvidence('I use VS Code', 'VS Code');
     expect(decision.outcome).toBe('direct');
     expect(routeUndecided(decision)).toBe('none');
   });
@@ -226,7 +226,7 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
   });
 
   it('de-permit mutation: disabling Phase B turns every core/non-core/filler expression non-direct (v4 recursive module graph)', () => {
-    const phaseBCall = 'const positive = matchB1PositiveRules(safeText, value, profile);';
+    const phaseBCall = 'const positive = matchEvidencePositiveRules(safeText, value, profile);';
     expect(SOURCES['evidence/decision.ts']).toContain(phaseBCall);
     const mutated = compileEvidenceRecursive({ file: 'evidence/decision.ts', source: SOURCES['evidence/decision.ts']!.replace(phaseBCall, 'const positive = null;') });
     const positives: Array<[string, string, 'assertion' | 'skill']> = [
@@ -237,18 +237,18 @@ describe('evidence/static-gate v4 preview (G0-H ledger): pack grammar, DAG, puri
       ['I want you to use Vim', 'Vim', 'skill'], ['请记住以后使用 Vim 编辑', 'Vim', 'skill'],
     ];
     for (const [text, value, profile] of positives) {
-      expect(mutated.classifyB1Evidence(text, value, { profile }).outcome).not.toBe('direct');
-      expect(mutated.classifyB1Directness(text, value).trusted).toBe(false);
+      expect(mutated.classifyEvidence(text, value, { profile }).outcome).not.toBe('direct');
+      expect(mutated.classifyEvidenceDirectness(text, value).trusted).toBe(false);
     }
     for (const directive of ['Please use Vim', 'Kindly remember to use Vim', '请记住以后使用 Vim 编辑']) {
       expect(mutated.isUserDirectiveQuote(directive)).toBe(false);
       expect(mutated.hasPastedExternalContent(directive, 'Vim')).toBe(true);
     }
     for (const [text, value] of [['I use filler-1', 'filler-1'], ['My editor is filler-2', 'filler-2'], ['我的编辑器是 filler-3', 'filler-3'], ['Please use filler-4', 'filler-4'], ['I heard about filler-5 and prefer it', 'filler-5']] as Array<[string, string]>) {
-      expect(mutated.classifyB1Evidence(text, value).outcome).not.toBe('direct');
-      expect(mutated.classifyB1Directness(text, value).trusted).toBe(false);
+      expect(mutated.classifyEvidence(text, value).outcome).not.toBe('direct');
+      expect(mutated.classifyEvidenceDirectness(text, value).trusted).toBe(false);
     }
-    expect(classifyB1Directness('I use VS Code', 'VS Code').trusted).toBe(true);
+    expect(classifyEvidenceDirectness('I use VS Code', 'VS Code').trusted).toBe(true);
     expect(isUserDirectiveQuote('Please use Vim', 'vim')).toBe(true);
     expect(hasPastedExternalContent('I use VS Code', 'VS Code')).toBe(false);
   });

@@ -1,0 +1,164 @@
+{
+  "schemaVersion": "n1-jest-verification-summary-v1",
+  "groups": {
+    "evidence-7-suites": {
+      "expectedTotal": 175,
+      "expectedSuites": 7,
+      "total": 175,
+      "passed": 175,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "blocked": 0,
+      "suites": [
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+          "total": 103,
+          "passed": 103,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+          "total": 47,
+          "passed": 47,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+          "total": 9,
+          "passed": 9,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+          "total": 4,
+          "passed": 4,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+          "total": 6,
+          "passed": 6,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        }
+      ],
+      "pass": true
+    },
+    "verify-runner": {
+      "expectedTotal": 6,
+      "expectedSuites": 1,
+      "total": 6,
+      "passed": 6,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "blocked": 0,
+      "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+          "total": 6,
+          "passed": 6,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        }
+      ],
+      "pass": true
+    },
+    "integration-memory-extraction-b1": {
+      "expectedTotal": 27,
+      "expectedSuites": 2,
+      "total": 15,
+      "passed": 15,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "blocked": 12,
+      "suites": [
+        {
+          "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+          "total": 15,
+          "passed": 15,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+          "total": 0,
+          "passed": 0,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "blocked": 12,
+          "suiteStatus": "failed"
+        }
+      ],
+      "pass": false
+    }
+  },
+  "totalExpectedTests": 208,
+  "totalTests": 196,
+  "totalPassed": 196,
+  "totalFailed": 0,
+  "totalBlocked": 12,
+  "totalSkippedOrPending": 0,
+  "blockedSuites": [
+    {
+      "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "expectedTests": 12,
+      "message": "  ● Test suite failed to run |     SyntaxError: The requested module '../../../packages/memory-runtime/src/sidecar/evidence.ts' does not provide an export named 'computeB1SourceChunkId'"
+    }
+  ],
+  "perfThresholdsUnchanged": true,
+  "perfOnlyIdentifierRename": true,
+  "perfTestFileSha256": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+  "perfBaseTestFileSha256": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
+  "perfLowHeapTestPresent": true,
+  "contractConflict": "Protected tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs (sha256 4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9, zero-change KEEP) imports legacy computeB1SourceChunkId/evaluateB1Candidate exports removed by N1; cannot both keep 0-diff and pass without a legacy alias (forbidden). Open item for Chief.",
+  "pass": false
+}

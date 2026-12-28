@@ -24,16 +24,16 @@ import {
   sortAndTrimDetailItems,
 } from './b1-ingest.js';
 import {
-  B1_MAX_CANDIDATES_PER_BATCH,
-  type B1EvidenceChunk,
-  type B1EvidenceMeta,
+  MAX_EVIDENCE_CANDIDATES_PER_BATCH,
+  type EvidenceChunk,
+  type EvidenceMeta,
 } from './evidence.js';
 import {
   B1_NORMALIZATION_UNICODE_VERSION,
   B1_NORMALIZATION_VERSION,
 } from './normalization.js';
 import { resolveB1RuntimeContext, type B1RuntimeContext } from './b1-release-gate.js';
-import { isB1ModelExtractor } from './role-policy.js';
+import { isModelExtractor } from './role-policy.js';
 import {
   buildDetailAttestationBody,
   buildWriteAttestationBody,
@@ -357,7 +357,7 @@ interface DetailSettlementOutcome {
 interface CandidateEvidence {
   stagingChunkIds: string[];
   messageIds: string[];
-  b1Evidence?: B1EvidenceMeta[];
+  b1Evidence?: EvidenceMeta[];
 }
 
 interface CandidateContext {
@@ -977,7 +977,7 @@ export class IngestService {
     chunks: RawChunk[],
     agentId: string,
     threadId: string,
-  ): { chunks: B1EvidenceChunk[]; ambiguous: boolean } {
+  ): { chunks: EvidenceChunk[]; ambiguous: boolean } {
     return buildB1EvidenceChunks(chunks.map((chunk) => ({
       ...(chunk.sourceChunkId !== undefined ? { sourceChunkId: chunk.sourceChunkId } : {}),
       ...(chunk.messageId !== undefined ? { messageId: chunk.messageId } : {}),
@@ -996,7 +996,7 @@ export class IngestService {
   private b1EvidenceCandidate(
     routed: RoutedCandidate,
     chunks: RawChunk[],
-    b1Chunks: B1EvidenceChunk[],
+    b1Chunks: EvidenceChunk[],
   ): CandidateEvidence {
     const sourceIds = new Set((routed.b1?.evidence ?? []).map((entry) => entry.sourceChunkId));
     const stagingChunkIds: string[] = [];
@@ -1014,7 +1014,7 @@ export class IngestService {
   private evaluateB1CandidateBatch(input: {
     rawCandidates: unknown[];
     chunks: RawChunk[];
-    b1Chunks: B1EvidenceChunk[];
+    b1Chunks: EvidenceChunk[];
     agentId: string;
     threadId: string;
     receivedAt: number;
@@ -1032,10 +1032,10 @@ export class IngestService {
     const evidenceByClientItemId = new Map<string, CandidateEvidence>();
     const warnings: string[] = [];
     if (!Array.isArray(input.rawCandidates)) return { routed, evidenceByClientItemId, warnings, allRejected: false };
-    if (input.rawCandidates.length > B1_MAX_CANDIDATES_PER_BATCH) {
-      throw new SidecarSettlementError('validation_failed', `每批最多 ${B1_MAX_CANDIDATES_PER_BATCH} 条候选`, {
+    if (input.rawCandidates.length > MAX_EVIDENCE_CANDIDATES_PER_BATCH) {
+      throw new SidecarSettlementError('validation_failed', `每批最多 ${MAX_EVIDENCE_CANDIDATES_PER_BATCH} 条候选`, {
         status: 422,
-        details: { field: 'candidates', maxCandidates: B1_MAX_CANDIDATES_PER_BATCH },
+        details: { field: 'candidates', maxCandidates: MAX_EVIDENCE_CANDIDATES_PER_BATCH },
       });
     }
     const seenKeys = new Set<string>();
@@ -1111,7 +1111,7 @@ export class IngestService {
 
   private evaluateB1HeuristicBatch(input: {
     chunks: RawChunk[];
-    b1Chunks: B1EvidenceChunk[];
+    b1Chunks: EvidenceChunk[];
     agentId: string;
     threadId: string;
     receivedAt: number;
@@ -1239,7 +1239,7 @@ export class IngestService {
     const b1ChunkInfo = b1GateOn && chunks.length > 0
       ? this.b1ChunksOf(chunks, agentId, threadId)
       : null;
-    const b1ChunkList: B1EvidenceChunk[] = b1ChunkInfo?.chunks ?? [];
+    const b1ChunkList: EvidenceChunk[] = b1ChunkInfo?.chunks ?? [];
 
     let routedHost: RoutedCandidate[] = [];
     let explicitEvidence = new Map<string, CandidateEvidence>();
@@ -1252,7 +1252,7 @@ export class IngestService {
     if (b1GateOn) {
       const rawCandidates = minimizeValue(input.candidates);
       if (Array.isArray(rawCandidates) && rawCandidates.length > 0) {
-        const hostModelExtractor: 'host' | 'local' | 'api' | null = isB1ModelExtractor(extractor)
+        const hostModelExtractor: 'host' | 'local' | 'api' | null = isModelExtractor(extractor)
           ? extractor
           : (extractor === 'auto' ? 'host' : null);
         const hostExtraction = extractionMetaForRequest(input, {
@@ -1385,10 +1385,10 @@ export class IngestService {
       // Host/model candidates were supplied and every one was rejected: keep
       // t9 strict (no same-request heuristic fallback / new user fact), differ
       // from legal empty_valid and from a real heuristic-only request.
-      resolvedExtractor = isB1ModelExtractor(extractor) ? extractor : 'host';
+      resolvedExtractor = isModelExtractor(extractor) ? extractor : 'host';
       appendWarnings(warnings, ['no_extractable_memory']);
     } else if (b1HostEmptyValid) {
-      resolvedExtractor = isB1ModelExtractor(extractor) ? extractor : 'host';
+      resolvedExtractor = isModelExtractor(extractor) ? extractor : 'host';
       model = 'host-provided';
     } else if (routedHost.length > 0) {
       this.models?.noteHostCandidates();
@@ -2080,7 +2080,7 @@ export class IngestService {
           stagingChunkIds: [...value.stagingChunkIds],
           messageIds: [...value.messageIds],
           ...(Array.isArray(value.b1Evidence)
-            ? { b1Evidence: value.b1Evidence as B1EvidenceMeta[] } : {}),
+            ? { b1Evidence: value.b1Evidence as EvidenceMeta[] } : {}),
         }]),
       );
       const storedB1 = isObject(item.meta?.b1)

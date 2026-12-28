@@ -1,108 +1,108 @@
 // §4 Legacy detectors (U1 pack-driven adapter: all detectors are Lexicon blocker bindings)
 // Legacy detectors cannot produce directness or permit decisions; blockers accumulate without early return.
 import { E } from './lexicon/engine-singleton.js';
-import type { B1EvidenceBlockerCode, B1EvidenceProfile } from './types.js';
-import type { B1Token } from './tokenizer.js';
-import type { B1ClauseView, B1SentenceView } from './structure.js';
-export interface B1BlockerHit {
-  readonly code: B1EvidenceBlockerCode;
+import type { EvidenceBlockerCode, EvidenceProfile } from './types.js';
+import type { Token } from './tokenizer.js';
+import type { ClauseView, SentenceView } from './structure.js';
+export interface BlockerHit {
+  readonly code: EvidenceBlockerCode;
   readonly clauseId: string;
   readonly offset: number;
 }
-export interface B1BlockerCollection {
-  readonly hits: B1BlockerHit[];
+export interface BlockerCollection {
+  readonly hits: BlockerHit[];
   readonly capped: boolean;
   readonly rawCount: number;
 }
-export function b1HasUnsupportedToken(token: B1Token): boolean {
-  return E.blockers.b1HasUnsupportedToken(token);
+export function evidenceHasUnsupportedToken(token: Token): boolean {
+  return E.blockers.evidenceHasUnsupportedToken(token);
 }
 
-export function sentenceHasB1UnsupportedContent(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1UnsupportedContent(sentence);
+export function sentenceHasEvidenceUnsupportedContent(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidenceUnsupportedContent(sentence);
 }
 
-export function clauseHasB1HanThirdPartySubject(clause: B1ClauseView): boolean {
-  return E.blockers.clauseHasB1HanThirdPartySubject(clause);
+export function clauseHasEvidenceHanThirdPartySubject(clause: ClauseView): boolean {
+  return E.blockers.clauseHasEvidenceHanThirdPartySubject(clause);
 }
 
-export function clauseHasB1VendorOrigin(clause: B1ClauseView): boolean {
-  return E.blockers.clauseHasB1VendorOrigin(clause);
+export function clauseHasEvidenceVendorOrigin(clause: ClauseView): boolean {
+  return E.blockers.clauseHasEvidenceVendorOrigin(clause);
 }
 
-export function hasB1NegationCue(sentence: B1SentenceView): boolean {
-  return E.blockers.hasB1NegationCue(sentence);
+export function hasEvidenceNegationCue(sentence: SentenceView): boolean {
+  return E.blockers.hasEvidenceNegationCue(sentence);
 }
 
-export function hasB1HistoryCue(sentence: B1SentenceView): boolean {
-  return E.blockers.hasB1HistoryCue(sentence);
+export function hasEvidenceHistoryCue(sentence: SentenceView): boolean {
+  return E.blockers.hasEvidenceHistoryCue(sentence);
 }
 
-export function hasB1QuestionCue(sentence: B1SentenceView): boolean {
-  return E.blockers.hasB1QuestionCue(sentence);
+export function hasEvidenceQuestionCue(sentence: SentenceView): boolean {
+  return E.blockers.hasEvidenceQuestionCue(sentence);
 }
 
-export function hasB1ConditionalCue(sentence: B1SentenceView): boolean {
-  return E.blockers.hasB1ConditionalCue(sentence);
+export function hasEvidenceConditionalCue(sentence: SentenceView): boolean {
+  return E.blockers.hasEvidenceConditionalCue(sentence);
 }
 
-export function hasB1ModalCue(sentence: B1SentenceView): boolean {
-  return E.blockers.hasB1ModalCue(sentence);
+export function hasEvidenceModalCue(sentence: SentenceView): boolean {
+  return E.blockers.hasEvidenceModalCue(sentence);
 }
 
-export function sentenceHasB1PassiveByAttribution(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1PassiveByAttribution(sentence);
+export function sentenceHasEvidencePassiveByAttribution(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidencePassiveByAttribution(sentence);
 }
 
-export function sentenceHasB1ThirdPartyPossessive(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1ThirdPartyPossessive(sentence);
+export function sentenceHasEvidenceThirdPartyPossessive(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidenceThirdPartyPossessive(sentence);
 }
 
-export function sentenceHasB1PrepositionalAttribution(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1PrepositionalAttribution(sentence);
+export function sentenceHasEvidencePrepositionalAttribution(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidencePrepositionalAttribution(sentence);
 }
 
-export function sentenceHasB1SchemaHeadReference(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1SchemaHeadReference(sentence);
+export function sentenceHasEvidenceSchemaHeadReference(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidenceSchemaHeadReference(sentence);
 }
 
-export function sentenceHasB1ReportVerb(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1ReportVerb(sentence);
+export function sentenceHasEvidenceReportVerb(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidenceReportVerb(sentence);
 }
 
-export function sentenceHasB1PerceptionCue(sentence: B1SentenceView): boolean {
-  return E.blockers.sentenceHasB1PerceptionCue(sentence);
+export function sentenceHasEvidencePerceptionCue(sentence: SentenceView): boolean {
+  return E.blockers.sentenceHasEvidencePerceptionCue(sentence);
 }
 
-export function b1SentenceHasFirstPersonMarker(sentence: B1SentenceView): boolean {
-  return E.blockers.b1SentenceHasFirstPersonMarker(sentence);
+export function evidenceSentenceHasFirstPersonMarker(sentence: SentenceView): boolean {
+  return E.blockers.evidenceSentenceHasFirstPersonMarker(sentence);
 }
 
 export function collectStructuralBlockerHits(
   text: string,
   assertedValue: string | undefined,
-  profile: B1EvidenceProfile,
-): B1BlockerHit[] {
-  return E.blockers.collectStructuralBlockerHits(text, assertedValue, profile) as B1BlockerHit[];
+  profile: EvidenceProfile,
+): BlockerHit[] {
+  return E.blockers.collectStructuralBlockerHits(text, assertedValue, profile) as BlockerHit[];
 }
 
-export function textHasB1ExternalSourceFrame(text: string): boolean {
-  return E.blockers.textHasB1ExternalSourceFrame(text);
+export function textHasEvidenceExternalSourceFrame(text: string): boolean {
+  return E.blockers.textHasEvidenceExternalSourceFrame(text);
 }
 
 export function collectFormattingBlockerHits(
   text: string,
   trimmed: string,
   assertedValue: string | undefined,
-): B1BlockerHit[] {
-  return E.blockers.collectFormattingBlockerHits(text, trimmed, assertedValue) as B1BlockerHit[];
+): BlockerHit[] {
+  return E.blockers.collectFormattingBlockerHits(text, trimmed, assertedValue) as BlockerHit[];
 }
 
-export function collectB1Blockers(
+export function collectEvidenceBlockers(
   text: string,
   assertedValue: string | undefined,
   trimmed: string,
-  profile: B1EvidenceProfile,
-): B1BlockerCollection {
-  return E.blockers.collectB1Blockers(text, assertedValue, trimmed, profile) as B1BlockerCollection;
+  profile: EvidenceProfile,
+): BlockerCollection {
+  return E.blockers.collectEvidenceBlockers(text, assertedValue, trimmed, profile) as BlockerCollection;
 }

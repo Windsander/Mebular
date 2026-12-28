@@ -42,36 +42,36 @@ for (let it = 0; it < N; it++) {
   if (rnd() < 0.25) s = pick(joiners) + s;
   const mode = it % 10;
   if (mode === 0) {
-    const a = b.tok.foldB1ClosedToken(s), o = c.tok.foldB1ClosedToken(s);
+    const a = b.tok.foldB1ClosedToken(s), o = c.tok.foldEvidenceClosedToken(s);
     if (a !== o) note('fold', s, a, o);
   } else if (mode === 1) {
-    const a = b.tok.normalizeB1TokenNorm(s), o = c.tok.normalizeB1TokenNorm(s);
+    const a = b.tok.normalizeB1TokenNorm(s), o = c.tok.normalizeEvidenceTokenNorm(s);
     if (a !== o) note('normalizeNorm', s, a, o);
   } else if (mode === 2) {
-    const a = b.tok.b1TextHasPossessiveCue(s), o = c.tok.b1TextHasPossessiveCue(s);
+    const a = b.tok.b1TextHasPossessiveCue(s), o = c.tok.evidenceTextHasPossessiveCue(s);
     if (a !== o) note('possessiveCue', s, a, o);
   } else if (mode === 3) {
-    const a = b.tok.tokenizeB1Capped(s), o = c.tok.tokenizeB1Capped(s);
+    const a = b.tok.tokenizeB1Capped(s), o = c.tok.tokenizeEvidenceCapped(s);
     if (J(a) !== J(o)) note('tokenize', s, a, o);
   } else if (mode === 4) {
-    const a = b.tok.scanB1Delimiters(s), o = c.tok.scanB1Delimiters(s);
+    const a = b.tok.scanB1Delimiters(s), o = c.tok.scanEvidenceDelimiters(s);
     if (J(a) !== J(o)) note('delimiters', s, a, o);
   } else if (mode === 5) {
-    const a = b.st.trimB1EdgePunctuation(s), o = c.st.trimB1EdgePunctuation(s);
+    const a = b.st.trimB1EdgePunctuation(s), o = c.st.trimEvidenceEdgePunctuation(s);
     if (a !== o) note('trimEdge', s, a, o);
   } else if (mode === 6) {
-    const a = b.st.compactB1Normalized(s), o = c.st.compactB1Normalized(s);
+    const a = b.st.compactB1Normalized(s), o = c.st.compactEvidenceNormalized(s);
     if (a !== o) note('compact', s, a, o);
   } else if (mode === 7) {
     const v = rnd() < 0.5 ? s : pick(vals);
-    const a = b.tok.isB1P2DbOpaqueAtomV3(v), o = c.tok.isB1P2DbOpaqueAtomV3(v);
+    const a = b.tok.isB1P2DbOpaqueAtomV3(v), o = c.tok.isEvidenceP2DbOpaqueAtomV3(v);
     if (a !== o) note('opaque', String(v), a, o);
   } else if (mode === 8) {
     const v = rnd() < 0.5 ? s : pick(vals);
-    const a = b.tok.b1ValueTextHasBlockedStructure(v), o = c.tok.b1ValueTextHasBlockedStructure(v);
+    const a = b.tok.b1ValueTextHasBlockedStructure(v), o = c.tok.evidenceValueTextHasBlockedStructure(v);
     if (a !== o) note('valueBlocked', String(v), a, o);
   } else {
-    const a = b.st.splitB1SentenceSpans(s), o = c.st.splitB1SentenceSpans(s);
+    const a = b.st.splitB1SentenceSpans(s), o = c.st.splitEvidenceSentenceSpans(s);
     if (J(a) !== J(o)) note('sentenceSpans', s, a, o);
   }
 }

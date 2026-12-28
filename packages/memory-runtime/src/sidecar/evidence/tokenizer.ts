@@ -1,74 +1,74 @@
 // §5 Tokenizer/segmenter (U1 pack-driven adapter)
 import { C, E } from './lexicon/engine-singleton.js';
-import type { B1GrammarCategory } from './grammar.js';
+import type { GrammarCategory } from './grammar.js';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- module-private projections retained for role topConstNames compatibility pin
-const B1_VALUE_BLOCKED_CATEGORIES = Object.freeze([...C.cats('gluedBlockedCategories')]);
+const EVIDENCE_VALUE_BLOCKED_CATEGORIES = Object.freeze([...C.cats('gluedBlockedCategories')]);
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-const B1_VALUE_BLOCKED_PHRASE_CATEGORIES = Object.freeze([...C.cats('gluedBlockedCategories')]);
+const EVIDENCE_VALUE_BLOCKED_PHRASE_CATEGORIES = Object.freeze([...C.cats('gluedBlockedCategories')]);
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-const B1_GLUED_BLOCKED_CATEGORIES = Object.freeze([...C.cats('gluedBlockedCategories')]);
+const EVIDENCE_GLUED_BLOCKED_CATEGORIES = Object.freeze([...C.cats('gluedBlockedCategories')]);
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-const B1_CANONICAL_CUES = Object.freeze([]);
+const EVIDENCE_CANONICAL_CUES = Object.freeze([]);
 // Module-private category/cue projections (not exported — matches baseline module-private const status; listed by role topConstNames check):
-export type B1TokenKind = 'word' | 'cjk' | 'other-letter' | 'symbol' | 'punct';
-export interface B1Token {
+export type TokenKind = 'word' | 'cjk' | 'other-letter' | 'symbol' | 'punct';
+export interface Token {
   raw: string;
   norm: string;
   start: number;
   end: number;
-  kind: B1TokenKind;
+  kind: TokenKind;
   isValue: boolean;
 }
-export interface B1ClosedCueMatch {
+export interface ClosedCueMatch {
   startToken: number;
   endToken: number;
   offset: number;
   cue: string;
-  categories: readonly B1GrammarCategory[];
+  categories: readonly GrammarCategory[];
   phrase: boolean;
   clean: boolean;
   anomalous: boolean;
 }
-export interface B1DelimiterScan {
+export interface DelimiterScan {
   maxNesting: number;
   unclosed: boolean;
   unclosedOffset: number;
   overflow: boolean;
   overflowOffset: number;
 }
-export function normalizeB1PossessiveSpacing(input: string): string {
-  return E.tok.normalizeB1PossessiveSpacing(input);
+export function normalizeEvidencePossessiveSpacing(input: string): string {
+  return E.tok.normalizeEvidencePossessiveSpacing(input);
 }
 
-export function normalizeB1TokenNorm(raw: string): string {
-  return E.tok.normalizeB1TokenNorm(raw);
+export function normalizeEvidenceTokenNorm(raw: string): string {
+  return E.tok.normalizeEvidenceTokenNorm(raw);
 }
 
-export function isB1HanChar(ch: string): boolean {
-  return E.tok.isB1HanChar(ch);
+export function isEvidenceHanChar(ch: string): boolean {
+  return E.tok.isEvidenceHanChar(ch);
 }
 
-export function consumeB1LatinAtom(text: string, start: number): number {
-  return E.tok.consumeB1LatinAtom(text, start);
+export function consumeEvidenceLatinAtom(text: string, start: number): number {
+  return E.tok.consumeEvidenceLatinAtom(text, start);
 }
 
-export function consumeB1SymbolCluster(text: string, start: number): number {
-  return E.tok.consumeB1SymbolCluster(text, start);
+export function consumeEvidenceSymbolCluster(text: string, start: number): number {
+  return E.tok.consumeEvidenceSymbolCluster(text, start);
 }
 
-export function foldB1ClosedToken(norm: string): string {
-  return E.tok.foldB1ClosedToken(norm);
+export function foldEvidenceClosedToken(norm: string): string {
+  return E.tok.foldEvidenceClosedToken(norm);
 }
 
-export function foldB1SurfaceText(text: string): string {
-  return E.tok.foldB1SurfaceText(text);
+export function foldEvidenceSurfaceText(text: string): string {
+  return E.tok.foldEvidenceSurfaceText(text);
 }
 
-export function b1TextHasPossessiveCue(text: string): boolean {
-  return E.tok.b1TextHasPossessiveCue(text);
+export function evidenceTextHasPossessiveCue(text: string): boolean {
+  return E.tok.evidenceTextHasPossessiveCue(text);
 }
 
-export function tokenIsInflectedClosedVerb(norm: string, category?: B1GrammarCategory): boolean {
+export function tokenIsInflectedClosedVerb(norm: string, category?: GrammarCategory): boolean {
   return E.tok.tokenIsInflectedClosedVerb(norm, category);
 }
 
@@ -76,46 +76,46 @@ export function tokenIsGerundClosedVerb(norm: string): boolean {
   return E.tok.tokenIsGerundClosedVerb(norm);
 }
 
-export function b1SpanFindClosedCue(
-  tokens: readonly B1Token[], start: number, end: number, category?: B1GrammarCategory,
-): B1ClosedCueMatch | null {
-  return E.tok.b1SpanFindClosedCue(tokens, start, end, category) as B1ClosedCueMatch | null;
+export function evidenceSpanFindClosedCue(
+  tokens: readonly Token[], start: number, end: number, category?: GrammarCategory,
+): ClosedCueMatch | null {
+  return E.tok.evidenceSpanFindClosedCue(tokens, start, end, category) as ClosedCueMatch | null;
 }
 
-export function b1SpanHasClosedCue(
-  tokens: readonly B1Token[], start: number, end: number, category?: B1GrammarCategory,
+export function evidenceSpanHasClosedCue(
+  tokens: readonly Token[], start: number, end: number, category?: GrammarCategory,
 ): boolean {
-  return E.tok.b1SpanHasClosedCue(tokens, start, end, category);
+  return E.tok.evidenceSpanHasClosedCue(tokens, start, end, category);
 }
 
-export function b1SpanHasLeadingDetArticleGlue(tokens: readonly B1Token[], start: number, end: number): boolean {
-  return E.tok.b1SpanHasLeadingDetArticleGlue(tokens, start, end);
+export function evidenceSpanHasLeadingDetArticleGlue(tokens: readonly Token[], start: number, end: number): boolean {
+  return E.tok.evidenceSpanHasLeadingDetArticleGlue(tokens, start, end);
 }
 
-export function isB1P2DbOpaqueAtomV3(value: string): boolean {
-  return E.tok.isB1P2DbOpaqueAtomV3(value);
+export function isEvidenceP2DbOpaqueAtomV3(value: string): boolean {
+  return E.tok.isEvidenceP2DbOpaqueAtomV3(value);
 }
 
-export function b1ValueTextHasBlockedStructure(value: string): boolean {
-  return E.tok.b1ValueTextHasBlockedStructure(value);
+export function evidenceValueTextHasBlockedStructure(value: string): boolean {
+  return E.tok.evidenceValueTextHasBlockedStructure(value);
 }
 
-export function tokenMatchesB1GluedCategory(token: B1Token, category: B1GrammarCategory): boolean {
-  return E.tok.tokenMatchesB1GluedCategory(token, category);
+export function tokenMatchesEvidenceGluedCategory(token: Token, category: GrammarCategory): boolean {
+  return E.tok.tokenMatchesEvidenceGluedCategory(token, category);
 }
 
-export function tokenHasB1GluedClosedStructure(token: B1Token): boolean {
-  return E.tok.tokenHasB1GluedClosedStructure(token);
+export function tokenHasEvidenceGluedClosedStructure(token: Token): boolean {
+  return E.tok.tokenHasEvidenceGluedClosedStructure(token);
 }
 
-export function markB1ValueOverlay(tokens: B1Token[], assertedValue: string | undefined): void {
-  return E.tok.markB1ValueOverlay(tokens, assertedValue);
+export function markEvidenceValueOverlay(tokens: Token[], assertedValue: string | undefined): void {
+  return E.tok.markEvidenceValueOverlay(tokens, assertedValue);
 }
 
-export function scanB1Delimiters(text: string): B1DelimiterScan {
-  return E.tok.scanB1Delimiters(text);
+export function scanEvidenceDelimiters(text: string): DelimiterScan {
+  return E.tok.scanEvidenceDelimiters(text);
 }
 
-export function tokenizeB1Capped(text: string): { tokens: B1Token[]; capped: boolean } {
-  return E.tok.tokenizeB1Capped(text);
+export function tokenizeEvidenceCapped(text: string): { tokens: Token[]; capped: boolean } {
+  return E.tok.tokenizeEvidenceCapped(text);
 }

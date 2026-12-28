@@ -208,7 +208,7 @@ describe('PR-1 verify runner and development-manifest', () => {
     expect(manifest.checks.some((check) => check.name === 'pr2-evidence-role-trust-supersede')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr2-provenance-attestation-canonical')).toBe(true);
     expect(manifest.checks.some((check) => check.name === 'pr3-evidence-engine'
-      && check.grammarVersion === 'b1-evidence-grammar-v4'
+      && check.grammarVersion === 'evidence-grammar-v4'
       && check.grammarHash === '0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5'
       && check.grammarEntries === 220 && check.grammarBytes === 3122 && check.grammarRules === 5
       && check.grammarImmutable === true

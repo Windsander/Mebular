@@ -6,12 +6,13 @@
   "failedChecks": [],
   "checks": [
     {
-      "id": "protected-zero-diff:packages/memory-runtime/src/sidecar/role-policy.ts",
+      "id": "n1-role-policy-identifier-codemod:packages/memory-runtime/src/sidecar/role-policy.ts",
       "pass": true,
       "detail": {
-        "expected": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+        "before": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
         "base": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
-        "now": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+        "after": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+        "expectedAfter": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
         "bytes": 20076
       }
     },
@@ -106,22 +107,6 @@
       }
     },
     {
-      "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
-      "pass": true,
-      "detail": {
-        "baseSha": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
-        "nowSha": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9"
-      }
-    },
-    {
-      "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
-      "pass": true,
-      "detail": {
-        "baseSha": "1441b0f6dcbbb5694fb406f27d9e11943a6114e2d14e8ee38ee82a2a60a94750",
-        "nowSha": "1441b0f6dcbbb5694fb406f27d9e11943a6114e2d14e8ee38ee82a2a60a94750"
-      }
-    },
-    {
       "id": "unmodified-test-byte-identical:packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
       "pass": true,
       "detail": {
@@ -138,27 +123,43 @@
       }
     },
     {
-      "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+      "id": "n1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4",
-        "nowSha": "2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4"
+        "expectedSha": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809",
+        "nowSha": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809"
       }
     },
     {
-      "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+      "id": "n1-migrated-test-sha:packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf",
-        "nowSha": "3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf"
+        "expectedSha": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+        "nowSha": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a"
       }
     },
     {
-      "id": "u1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+      "id": "n1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772",
-        "nowSha": "710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772"
+        "expectedSha": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7",
+        "nowSha": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7"
+      }
+    },
+    {
+      "id": "n1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+      "pass": true,
+      "detail": {
+        "expectedSha": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+        "nowSha": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d"
+      }
+    },
+    {
+      "id": "n1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+      "pass": true,
+      "detail": {
+        "expectedSha": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f",
+        "nowSha": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f"
       }
     },
     {

@@ -9,21 +9,27 @@ const check = (id, pass, detail = null) => checks.push({ id, pass: Boolean(pass)
 const gitFile = (rel) => execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 });
 
 const protectedLedger = readJson(path.join(ROOT, 'scripts/evidence/zero-change-protected-files.json'));
+const ROLE_POLICY_N1_SHA256 = '29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34';
 for (const item of protectedLedger.files) {
   const baseBuf = gitFile(item.path);
   const baseSha = sha256Buffer(baseBuf);
   const nowBuf = fs.readFileSync(path.join(ROOT, item.path));
   const nowSha = sha256Buffer(nowBuf);
-  check(`protected-zero-diff:${item.path}`,
-    baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
-      && nowSha === item.sha256At5f55d1d3 && nowBuf.length === item.bytesAt5f55d1d3,
-    { expected: item.sha256At5f55d1d3, base: baseSha, now: nowSha, bytes: nowBuf.length });
+  if (item.path.endsWith('/role-policy.ts')) {
+    check(`n1-role-policy-identifier-codemod:${item.path}`,
+      baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
+        && nowSha === ROLE_POLICY_N1_SHA256 && nowSha !== item.sha256At5f55d1d3,
+      { before: item.sha256At5f55d1d3, base: baseSha, after: nowSha, expectedAfter: ROLE_POLICY_N1_SHA256, bytes: nowBuf.length });
+  } else {
+    check(`protected-zero-diff:${item.path}`,
+      baseSha === item.sha256At5f55d1d3 && baseBuf.length === item.bytesAt5f55d1d3
+        && nowSha === item.sha256At5f55d1d3 && nowBuf.length === item.bytesAt5f55d1d3,
+      { expected: item.sha256At5f55d1d3, base: baseSha, now: nowSha, bytes: nowBuf.length });
+  }
 }
 
-// G0-H pin migration scope: only the three ledger-migrated tests changed; perf/datasheet/attestation/recall tests byte-identical.
+// N1 naming cleanup: b1-attestation / b1-recall-projection remain byte-identical; the five migrated suites are pinned to N1 hashes.
 const unchangedTestFiles = [
-  'packages/memory-runtime/tests/sidecar/evidence-perf.test.ts',
-  'packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts',
   'packages/memory-runtime/tests/sidecar/b1-attestation.test.ts',
   'packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts',
 ];
@@ -33,13 +39,15 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4'],
-  ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', '3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf'],
-  ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', '710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', 'be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809'],
+  ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', 'b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a'],
+  ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', 'c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7'],
+  ['packages/memory-runtime/tests/sidecar/evidence-perf.test.ts', '80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d'],
+  ['packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts', 'e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f'],
 ];
 for (const [rel, expectedSha] of migratedTests) {
   const nowSha = sha256File(path.join(ROOT, rel));
-  check(`u1-migrated-test-sha:${rel}`, nowSha === expectedSha, { expectedSha, nowSha });
+  check(`n1-migrated-test-sha:${rel}`, nowSha === expectedSha, { expectedSha, nowSha });
 }
 
 // Sidecar root .ts count and no new root .ts vs base.

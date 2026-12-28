@@ -1,6 +1,6 @@
 // U1 60k 10-interface byte-equivalence differential (formal dist vs 5f55d1d3 baseline) + shared budget checks.
 import path from 'node:path';
-import { ROOT, argValue, loadBaselineAll, loadCandidateAll, mulberry32, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, argValue, loadBaselineAll, loadCandidateAll, n1DecisionToBaselineEquiv, mulberry32, writeReport } from './u1-verify-lib.mjs';
 
 const N = Number(argValue(process.argv.slice(2), 'n', '60000'));
 const base = loadBaselineAll();
@@ -10,15 +10,15 @@ const baseBlk = base.blk;
 const baseRules = base.rules;
 const baseSt = base.st;
 const our = {
-  classifyB1Evidence: cand.ev.classifyB1Evidence,
-  classifyB1Directness: cand.ev.classifyB1Directness,
+  classifyEvidence: cand.ev.classifyEvidence,
+  classifyEvidenceDirectness: cand.ev.classifyEvidenceDirectness,
   hasPastedExternalContent: cand.ev.hasPastedExternalContent,
   isDirectUserStatementContext: cand.ev.isDirectUserStatementContext,
   routeUndecided: cand.ev.routeUndecided,
-  parseB1Stage2Output: cand.ev.parseB1Stage2Output,
-  collectB1Blockers: cand.blk.collectB1Blockers,
-  matchB1PositiveRules: cand.rules.matchB1PositiveRules,
-  parseB1Structure: cand.st.parseB1Structure,
+  parseEvidenceStage2Output: cand.ev.parseEvidenceStage2Output,
+  collectEvidenceBlockers: cand.blk.collectEvidenceBlockers,
+  matchEvidencePositiveRules: cand.rules.matchEvidencePositiveRules,
+  parseEvidenceStructure: cand.st.parseEvidenceStructure,
   resolveQuoteContext: cand.st.resolveQuoteContext,
 };
 
@@ -41,9 +41,9 @@ const co = (fn, ...args) => { try { return { ok: fn(...args) }; } catch (e) { re
 const J = (v) => JSON.stringify(v);
 
 const mismatches = {
-  classifyB1Evidence: 0, classifyB1Directness: 0, collectB1Blockers: 0, matchB1PositiveRules: 0,
-  parseB1Structure: 0, resolveQuoteContext: 0, hasPastedExternalContent: 0,
-  isDirectUserStatementContext: 0, routeUndecided: 0, parseB1Stage2Output: 0,
+  classifyEvidence: 0, classifyEvidenceDirectness: 0, collectEvidenceBlockers: 0, matchEvidencePositiveRules: 0,
+  parseEvidenceStructure: 0, resolveQuoteContext: 0, hasPastedExternalContent: 0,
+  isDirectUserStatementContext: 0, routeUndecided: 0, parseEvidenceStage2Output: 0,
 };
 const samples = {};
 const bump = (k, inp, b, o) => {
@@ -108,21 +108,22 @@ for (let it = 0; it < N; it++) {
     ctxOpt = { quoteKind: pick(['summary', 'quote']), profile: prof };
   }
 
-  const bDec = cb(baseEv.classifyB1Evidence, s, v, ctxOpt), oDec = co(our.classifyB1Evidence, s, v, ctxOpt);
-  if (J(bDec) !== J(oDec)) bump('classifyB1Evidence', [s, v, ctxOpt], bDec, oDec);
+  const bDec = cb(baseEv.classifyB1Evidence, s, v, ctxOpt), oDec = co(our.classifyEvidence, s, v, ctxOpt);
+  const oDecEq = oDec.ok ? { ok: n1DecisionToBaselineEquiv(oDec.ok) } : oDec;
+  if (J(bDec) !== J(oDecEq)) bump('classifyEvidence', [s, v, ctxOpt], bDec, oDecEq);
 
   if (it % 2 === 0) {
-    const bDir = cb(baseEv.classifyB1Directness, s, v), oDir = co(our.classifyB1Directness, s, v);
-    if (J(bDir) !== J(oDir)) bump('classifyB1Directness', [s, v], bDir, oDir);
+    const bDir = cb(baseEv.classifyB1Directness, s, v), oDir = co(our.classifyEvidenceDirectness, s, v);
+    if (J(bDir) !== J(oDir)) bump('classifyEvidenceDirectness', [s, v], bDir, oDir);
   }
   if (it % 4 === 0) {
     const trimB = baseSt.trimB1EdgePunctuation(s);
-    const bBlk = cb(baseBlk.collectB1Blockers, s, v, trimB, prof), oBlk = co(our.collectB1Blockers, s, v, trimB, prof);
-    if (J(bBlk) !== J(oBlk)) bump('collectB1Blockers', [s, v, trimB, prof], bBlk, oBlk);
-    const bR = cb(baseRules.matchB1PositiveRules, s, v, prof), oR = co(our.matchB1PositiveRules, s, v, prof);
-    if (J(bR) !== J(oR)) bump('matchB1PositiveRules', [s, v, prof], bR, oR);
-    const bP = cb(baseSt.parseB1Structure, s, v), oP = co(our.parseB1Structure, s, v);
-    if (J(bP) !== J(oP)) bump('parseB1Structure', [s, v], bP, oP);
+    const bBlk = cb(baseBlk.collectB1Blockers, s, v, trimB, prof), oBlk = co(our.collectEvidenceBlockers, s, v, trimB, prof);
+    if (J(bBlk) !== J(oBlk)) bump('collectEvidenceBlockers', [s, v, trimB, prof], bBlk, oBlk);
+    const bR = cb(baseRules.matchB1PositiveRules, s, v, prof), oR = co(our.matchEvidencePositiveRules, s, v, prof);
+    if (J(bR) !== J(oR)) bump('matchEvidencePositiveRules', [s, v, prof], bR, oR);
+    const bP = cb(baseSt.parseB1Structure, s, v), oP = co(our.parseEvidenceStructure, s, v);
+    if (J(bP) !== J(oP)) bump('parseEvidenceStructure', [s, v], bP, oP);
   }
   if (contextInput && it % 3 === 0) {
     const bQ = cb(baseSt.resolveQuoteContext, contextInput), oQ = co(our.resolveQuoteContext, contextInput);
@@ -130,8 +131,8 @@ for (let it = 0; it < N; it++) {
   }
   if (it % 50 === 0) {
     const stg = pick([undefined, null, 'abstain', 'explicit', { output: 'observation_only', confidence: 1 }, { output: 'explicit' }, { output: 'reject' }]);
-    const bS = cb(baseEv.parseB1Stage2Output, stg), oS = co(our.parseB1Stage2Output, stg);
-    if (J(bS) !== J(oS)) bump('parseB1Stage2Output', [stg], bS, oS);
+    const bS = cb(baseEv.parseB1Stage2Output, stg), oS = co(our.parseEvidenceStage2Output, stg);
+    if (J(bS) !== J(oS)) bump('parseEvidenceStage2Output', [stg], bS, oS);
     const bU = cb(baseEv.hasPastedExternalContent, s, v), oU = co(our.hasPastedExternalContent, s, v);
     if (J(bU) !== J(oU)) bump('hasPastedExternalContent', [s, v], bU, oU);
     const bC = cb(baseEv.isDirectUserStatementContext, s, v), oC = co(our.isDirectUserStatementContext, s, v);
@@ -145,24 +146,24 @@ const budgetChecks = [];
 for (const [s, v] of [['I use VS Code', 'VS Code'], ['我觉得我喜欢使用 Zed', 'Zed'], ['My editor is dark because I like it', 'dark'], ['Please use Vim', 'Vim']]) {
   trackedBudgets.length = 0;
   const seen = new Set();
-  const origP = engine.st.parseB1Structure, origT = engine.tok.tokenizeB1Capped, origB = engine.blockers.collectB1Blockers;
-  engine.st.parseB1Structure = (a, b, budget) => { seen.add(budget); return origP(a, b, budget); };
-  engine.tok.tokenizeB1Capped = (a, budget) => { seen.add(budget); return origT(a, budget); };
-  engine.blockers.collectB1Blockers = (a, b, c, d, budget) => { seen.add(budget); return origB(a, b, c, d, budget); };
-  engine.classifyB1Evidence(s, v, { profile: 'assertion' });
-  engine.st.parseB1Structure = origP; engine.tok.tokenizeB1Capped = origT; engine.blockers.collectB1Blockers = origB;
+  const origP = engine.st.parseEvidenceStructure, origT = engine.tok.tokenizeEvidenceCapped, origB = engine.blockers.collectEvidenceBlockers;
+  engine.st.parseEvidenceStructure = (a, b, budget) => { seen.add(budget); return origP(a, b, budget); };
+  engine.tok.tokenizeEvidenceCapped = (a, budget) => { seen.add(budget); return origT(a, budget); };
+  engine.blockers.collectEvidenceBlockers = (a, b, c, d, budget) => { seen.add(budget); return origB(a, b, c, d, budget); };
+  engine.classifyEvidence(s, v, { profile: 'assertion' });
+  engine.st.parseEvidenceStructure = origP; engine.tok.tokenizeEvidenceCapped = origT; engine.blockers.collectEvidenceBlockers = origB;
   budgetChecks.push({ s, topBudgetCreatedCount: trackedBudgets.length, distinctBudgetRefsInSubcalls: seen.size, singleSharedBudget: trackedBudgets.length === 1 && seen.size === 1 && seen.has(trackedBudgets[0]) });
 }
 let maxStepsObservedInSample = 0;
 for (let i = 0; i < 2000; i++) {
   trackedBudgets.length = 0;
   const tx = i % 2 === 0 ? `I use VS Code because ${pick(enWords)} ${pick(enWords)} and we prefer Vim when coding` : `我觉得我喜欢使用 ${pick(values)} 因为 ${pick(zhWords)} 和 ${pick(zhWords)}`;
-  engine.classifyB1Evidence(tx, 'VS Code', { profile: 'assertion' });
+  engine.classifyEvidence(tx, 'VS Code', { profile: 'assertion' });
   for (const b of trackedBudgets) maxStepsObservedInSample = Math.max(maxStepsObservedInSample, b.usedSteps());
 }
 const tinyB = cand.stepBudget.createStepBudget(40);
-const exhausted = engine.classifyB1Evidence('I use VS Code because I like Vim and we use Zed', 'VS Code', { profile: 'assertion' }, undefined, tinyB);
-const budgetExhaustionPass = exhausted.outcome === 'undecided' && exhausted.reason === 'SCOPE_OR_TOKEN_CAP' && exhausted.ruleId === 'b1-auth-v1:SCOPE_OR_TOKEN_CAP';
+const exhausted = engine.classifyEvidence('I use VS Code because I like Vim and we use Zed', 'VS Code', { profile: 'assertion' }, undefined, tinyB);
+const budgetExhaustionPass = exhausted.outcome === 'undecided' && exhausted.reason === 'SCOPE_OR_TOKEN_CAP' && exhausted.ruleId === 'evidence-auth-v1:SCOPE_OR_TOKEN_CAP';
 
 const boundaryCases = [
   ['', undefined], ['   ', undefined], ['x'.repeat(8192), 'x'], ['x'.repeat(8193), 'x'], ['I use VS Code', 'q'.repeat(8192)], ['I use VS Code', 'q'.repeat(8193)],
@@ -171,8 +172,9 @@ const boundaryCases = [
 ];
 for (const [s, v] of boundaryCases) {
   for (const ctx of [{ profile: 'assertion' }, { profile: 'skill' }, { quoteKind: 'summary', profile: 'assertion' }]) {
-    const b = cb(baseEv.classifyB1Evidence, s, v, ctx), o = co(our.classifyB1Evidence, s, v, ctx);
-    if (J(b) !== J(o)) bump('classifyB1Evidence', [s.slice(0, 50), v && v.length, ctx], b, o);
+    const b = cb(baseEv.classifyB1Evidence, s, v, ctx), o = co(our.classifyEvidence, s, v, ctx);
+    const oEq = o.ok ? { ok: n1DecisionToBaselineEquiv(o.ok) } : o;
+    if (J(b) !== J(oEq)) bump('classifyEvidence', [s.slice(0, 50), v && v.length, ctx], b, oEq);
   }
 }
 
@@ -184,7 +186,7 @@ const report = {
   mismatchCounts: mismatches,
   totalMismatchCount,
   samples,
-  o1SeedGrammarAnchorObservedOnDirect: (() => { const d = our.classifyB1Evidence('I use VS Code', 'VS Code'); return { grammarVersion: d.grammarVersion, grammarHash: d.grammarHash, ruleId: d.ruleId }; })(),
+  o1SeedGrammarAnchorObservedOnDirect: (() => { const d = our.classifyEvidence('I use VS Code', 'VS Code'); return { grammarVersion: d.grammarVersion, grammarHash: d.grammarHash, ruleId: d.ruleId }; })(),
   budgetSharingIdentityChecks: budgetChecks,
   allBudgetSharingIdentityPass: budgetChecks.every((c) => c.singleSharedBudget),
   budgetExhaustionFailClosed: { pass: budgetExhaustionPass, result: exhausted },

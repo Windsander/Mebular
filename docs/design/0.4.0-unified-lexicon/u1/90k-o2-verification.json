@@ -5,14 +5,14 @@
   "corpusSize": 90000,
   "corpusSha256": "07d4e9465a6a009c80f90dedc0789f273fec47ee5517ae7c460658258a7f529a",
   "durationsMs": {
-    "baseline": 240786,
-    "candidate": 279215
+    "baseline": 141878,
+    "candidate": 249274
   },
   "seedAnchorO1": {
     "pass": true,
-    "grammarVersion": "b1-evidence-grammar-v4",
+    "grammarVersion": "evidence-grammar-v4",
     "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
-    "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION"
+    "ruleId": "evidence-auth-v1:S1_FIRST_PERSON_ASSERTION"
   },
   "baselineCounters": {
     "corpusSize": 90000,
@@ -109,7 +109,7 @@
       "pass": true
     }
   },
-  "isB1P2DbOpaqueAtomV3VectorParity": {
+  "isEvidenceP2DbOpaqueAtomV3VectorParity": {
     "vectorsChecked": 90000,
     "vectorDiffCount": 0
   },
@@ -124,10 +124,10 @@
   "nonSeedCompositionO1O2": {
     "isSeed": false,
     "decisionGrammarVersion": "evidence-lexicon-v4",
-    "decisionGrammarHash": "50b0593382ef53ac4e6281c5c219a82f28c5d2da08baf3c946248b1b8498e040",
-    "expectedActiveCompositionHash": "50b0593382ef53ac4e6281c5c219a82f28c5d2da08baf3c946248b1b8498e040",
+    "decisionGrammarHash": "2d69cf75439f437cf3467fb49cecebfcaee5a2060346c3d1544b125d47b5614b",
+    "expectedActiveCompositionHash": "2d69cf75439f437cf3467fb49cecebfcaee5a2060346c3d1544b125d47b5614b",
     "grammarFieldsMatchO1": true,
-    "isB1P2DbOpaqueAtomV3DiffCountVsSeed90k": 0,
+    "isEvidenceP2DbOpaqueAtomV3DiffCountVsSeed90k": 0,
     "latticeUpwardViolations": 0,
     "strictTighteningCount": 2,
     "explicitTightProbePass": true,

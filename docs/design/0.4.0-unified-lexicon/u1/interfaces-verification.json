@@ -1,280 +1,314 @@
 {
-  "schemaVersion": "u1-interfaces-freeze-verification-v1",
+  "schemaVersion": "n1-interfaces-freeze-verification-v1",
   "facadePublicFunctionCount": 24,
   "decisionPublicFunctionCount": 10,
   "facadeChecks": [
     {
       "genericName": "evidenceContentHashHex",
-      "u1Name": "b1ContentHashHex",
+      "baselineName": "b1ContentHashHex",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "buildEvidenceChunkIndex",
-      "u1Name": "buildB1ChunkIndex",
+      "baselineName": "buildB1ChunkIndex",
       "expectedLength": 2,
       "baselineLength": 2,
       "candidateLength": 2,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "candidateValueMatchesQuote",
-      "u1Name": "candidateValueMatchesQuote",
+      "baselineName": "candidateValueMatchesQuote",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "classifyEvidenceDirectness",
-      "u1Name": "classifyB1Directness",
+      "baselineName": "classifyB1Directness",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "classifyEvidence",
-      "u1Name": "classifyB1Evidence",
+      "baselineName": "classifyB1Evidence",
       "expectedLength": 4,
       "baselineLength": 4,
       "candidateLength": 4,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "computeEvidenceSourceChunkId",
-      "u1Name": "computeB1SourceChunkId",
+      "baselineName": "computeB1SourceChunkId",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "ensureEvidenceMetaNoQuote",
-      "u1Name": "ensureEvidenceMetaNoQuote",
+      "baselineName": "ensureEvidenceMetaNoQuote",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "evidenceBlockBytes",
-      "u1Name": "evidenceBlockBytes",
+      "baselineName": "evidenceBlockBytes",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "hasPastedExternalContent",
-      "u1Name": "hasPastedExternalContent",
+      "baselineName": "hasPastedExternalContent",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isEvidenceStage2Output",
-      "u1Name": "isB1Stage2Output",
+      "baselineName": "isB1Stage2Output",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isDirectUserStatementContext",
-      "u1Name": "isDirectUserStatementContext",
+      "baselineName": "isDirectUserStatementContext",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isMessageIdAmbiguous",
-      "u1Name": "isMessageIdAmbiguous",
+      "baselineName": "isMessageIdAmbiguous",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isUserDirectiveQuote",
-      "u1Name": "isUserDirectiveQuote",
+      "baselineName": "isUserDirectiveQuote",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "parseEvidenceStage2Output",
-      "u1Name": "parseB1Stage2Output",
+      "baselineName": "parseB1Stage2Output",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "quoteLimitsOk",
-      "u1Name": "quoteLimitsOk",
+      "baselineName": "quoteLimitsOk",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "quoteSpanCodes",
-      "u1Name": "quoteSpanCodes",
+      "baselineName": "quoteSpanCodes",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "resolveCandidateEvidence",
-      "u1Name": "resolveCandidateEvidence",
+      "baselineName": "resolveCandidateEvidence",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "resolveQuoteContext",
-      "u1Name": "resolveQuoteContext",
+      "baselineName": "resolveQuoteContext",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "routeUndecided",
-      "u1Name": "routeUndecided",
+      "baselineName": "routeUndecided",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "sanitizeEvidenceInput",
-      "u1Name": "sanitizeB1EvidenceInput",
+      "baselineName": "sanitizeB1EvidenceInput",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "stage2OutputCanGrantExplicit",
-      "u1Name": "stage2OutputCanGrantExplicit",
+      "baselineName": "stage2OutputCanGrantExplicit",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "validateEvidenceChunkForEvidence",
-      "u1Name": "validateB1ChunkForEvidence",
+      "baselineName": "validateB1ChunkForEvidence",
       "expectedLength": 2,
       "baselineLength": 2,
       "candidateLength": 2,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "validateEvidenceMetaShape",
-      "u1Name": "validateEvidenceMetaShape",
+      "baselineName": "validateEvidenceMetaShape",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "validateSkillEvidence",
-      "u1Name": "validateSkillEvidence",
+      "baselineName": "validateSkillEvidence",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     }
   ],
   "decisionChecks": [
     {
       "genericName": "evidenceDirectiveSlotMatchesSkillCandidate",
-      "u1Name": "b1DirectiveSlotMatchesSkillCandidate",
+      "baselineName": "b1DirectiveSlotMatchesSkillCandidate",
       "expectedLength": 2,
       "baselineLength": 2,
       "candidateLength": 2,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "classifyEvidenceDirectness",
-      "u1Name": "classifyB1Directness",
+      "baselineName": "classifyB1Directness",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "classifyEvidence",
-      "u1Name": "classifyB1Evidence",
+      "baselineName": "classifyB1Evidence",
       "expectedLength": 4,
       "baselineLength": 4,
       "candidateLength": 4,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "hasPastedExternalContent",
-      "u1Name": "hasPastedExternalContent",
+      "baselineName": "hasPastedExternalContent",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isDirectSkillEvidenceContext",
-      "u1Name": "isB1DirectSkillContext",
+      "baselineName": "isB1DirectSkillContext",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isEvidenceStage2Output",
-      "u1Name": "isB1Stage2Output",
+      "baselineName": "isB1Stage2Output",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "isDirectUserStatementContext",
-      "u1Name": "isDirectUserStatementContext",
+      "baselineName": "isDirectUserStatementContext",
       "expectedLength": 3,
       "baselineLength": 3,
       "candidateLength": 3,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "parseEvidenceStage2Output",
-      "u1Name": "parseB1Stage2Output",
+      "baselineName": "parseB1Stage2Output",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "routeUndecided",
-      "u1Name": "routeUndecided",
+      "baselineName": "routeUndecided",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     },
     {
       "genericName": "stage2OutputCanGrantExplicit",
-      "u1Name": "stage2OutputCanGrantExplicit",
+      "baselineName": "stage2OutputCanGrantExplicit",
       "expectedLength": 1,
       "baselineLength": 1,
       "candidateLength": 1,
+      "legacyAliasPresentOnCandidate": false,
       "pass": true
     }
   ],
@@ -303,9 +337,9 @@
   },
   "decisionOnlyExportsNotOnFacade": true,
   "seedO1Values": {
-    "grammarVersion": "b1-evidence-grammar-v4",
+    "grammarVersion": "evidence-grammar-v4",
     "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
-    "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION",
+    "ruleId": "evidence-auth-v1:S1_FIRST_PERSON_ASSERTION",
     "pass": true
   },
   "pass": true

@@ -1,0 +1,755 @@
+{
+  "schemaVersion": "unified-lexicon-n1-naming-migration-ledger-v1",
+  "branch": "feat/0.4-n1-naming-cleanup",
+  "baseMainCommit": "42e32824eb6d476cb510e02cbc1ac3dab1f45ecf",
+  "baselineV35Commit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "mappingTable": {
+    "path": "scripts/evidence/n1-naming-mapping-table.json",
+    "sha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+    "summary": {
+      "totalDistinctSymbolsInventoried": 215,
+      "symbolsToRenameInN1": 189,
+      "symbolsAlreadyGenericKeepName": 26,
+      "collisionsAmongNewNames": 0,
+      "keepLegacyAliasForAllRenames": true,
+      "fiveFlaggedConstsMapped": true
+    }
+  },
+  "changedFiles": [
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/n1/category-registry.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "97361587983968489155249283f0fa754c08b9bc07a058515fd98fcce2851324",
+      "bytesAfterN1": 10164,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "17ae1e56d0412014576a34eba458332017779063b1d19a84c1345212afbef926",
+      "bytesAfterN1": 2563,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "d14ba7ad2a6fa8bf3896fcc16553761d6e42811881e5ecae72247c3c6d278ec3",
+      "bytesAfterN1": 4792,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/n1/unified-lexicon-v4.schema.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "46bae709d72c13098bc27e3c240896d7a3a4753c1edd3a79d51ba6996d8bfd30",
+      "bytesAfterN1": 239422,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json",
+      "sha256BeforeN1": "60425fda865c0e062e0c33a578956d314639b7e03b67d058794a595570958e1b",
+      "sha256AfterN1": "31740d85666617d220b62cdfd4640e01c799c9077fd9c09c4541b134b69996cf",
+      "bytesAfterN1": 3891,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/budget-boundary-verification.json",
+      "sha256BeforeN1": "197127b1bc78c9df67be5079560ffe86e84c48f931d911d7e282c5756bf42ec8",
+      "sha256AfterN1": "5ef9f05a9620ab3793555fbd164073ce748d92e221e9d2cb8aa50d696393b7cf",
+      "bytesAfterN1": 4374,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
+      "sha256BeforeN1": "9688b6651202ce92418c6e760eb0e81503d411326f4d5b70c7c173e38be45f29",
+      "sha256AfterN1": "567f5ec27af7e91e8a3a1cc89c3f82744fabb11415d830897e92098e844d2ac3",
+      "bytesAfterN1": 180,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json",
+      "sha256BeforeN1": "9530dc22c14a35b9de26cc5ddd479a00fbd04d87be5fdfb7596b3d21f6b83dc1",
+      "sha256AfterN1": "5f3e7d1539684cf6c7d6a966c6e9f8636e9c5ae639d5457f1d77baaa62a144bf",
+      "bytesAfterN1": 399,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json",
+      "sha256BeforeN1": "7c9fbec5f3055dd8ff5ce31912211723a00e8608d08e2043e1d3293cf00f6752",
+      "sha256AfterN1": "a5c46bc4016af7d1be6e3e941b657b2f8e3763ee33a11da3abeae2e5644fed6f",
+      "bytesAfterN1": 2172,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/interfaces-verification.json",
+      "sha256BeforeN1": "5d716af94174249aff80e824d321c9068d9e38c956325810e305da150ee21e04",
+      "sha256AfterN1": "40735a2e0c87a85099e9b5e92efebba32a5ed3a0b5c2396be6554836906888d0",
+      "bytesAfterN1": 9548,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/jest-verification-summary.json",
+      "sha256BeforeN1": "1241e87f201f09b2e1ed22f8a7e4e3efd63f14533f383efd072f1a64f00930d6",
+      "sha256AfterN1": "d14ba7ad2a6fa8bf3896fcc16553761d6e42811881e5ecae72247c3c6d278ec3",
+      "bytesAfterN1": 4792,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json",
+      "sha256BeforeN1": "109ee264658ba106c752e8441397656e2fea54f1618d40044d6c124f1591c0e7",
+      "sha256AfterN1": "747e70b222ff82a1469299102d4b9e92f542370a91793dc51d7db919fc1826e8",
+      "bytesAfterN1": 6618,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json",
+      "sha256BeforeN1": "c7b65d097c819581a841744325670ea709210a7bb71304255ab829bbc105e5a2",
+      "sha256AfterN1": "7d8d68e9ad459e61fa820a19e150ee57a818a5afa38ef645afdfb6119452a456",
+      "bytesAfterN1": 11757,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json",
+      "sha256BeforeN1": "78d0eeb034ea9695c9a67b212aaf61d0484f66930a5650001e24118450693ce1",
+      "sha256AfterN1": "30d2faeb7cd5a8e6099601ab0ca73b20c8f818f4a0b20a7208ea1a13cfb74147",
+      "bytesAfterN1": 2778,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json",
+      "sha256BeforeN1": "cd78af18c1a4515e8d45583942056f7afe312e290cfcb0f104df3dcb2f25b494",
+      "sha256AfterN1": "e9126c1a23a5f0bfc60ed7462869e02fd242a69b320946cb953c8d2da2afad39",
+      "bytesAfterN1": 494,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json",
+      "sha256BeforeN1": "3c67ddb1b0b5d74b14692343d3cbcacce3104bb6aabf3c2205757e7c72febd3d",
+      "sha256AfterN1": "336b3cf230964064f5ff3c0a93271867a9f6a7291416529b8e5b7b36fa75fcb6",
+      "bytesAfterN1": 506,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/b1-ingest.ts",
+      "sha256BeforeN1": "1b18b6a97cff6ecb50bafa8394cdc778a56f287f8ecfc38aa4d98e2baf173e09",
+      "sha256AfterN1": "f0a08708d635fc17dc70bd7063ba341d888d4d15d2120f907abca7feff5fe5ab",
+      "bytesAfterN1": 24903,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/candidates.ts",
+      "sha256BeforeN1": "fc25abb58c9719c7b13ad6af547a297af4336797da5b464e255a1851db0dd070",
+      "sha256AfterN1": "d93aec0daf55a289171eae2871a325a0cd244fcffa5a1faf7c3e7b46e5b09b6c",
+      "bytesAfterN1": 28393,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence.ts",
+      "sha256BeforeN1": "f64b5e7ef7c173bb9c32f4eecc8be3b2fb2f9f2a397d4ddd0358b8cd1a3e5458",
+      "sha256AfterN1": "ea72b1486d8e8d3f591b8a2d87a2fc49f3a18b3a349469fa4246211b171f8e49",
+      "bytesAfterN1": 22113,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/blockers.ts",
+      "sha256BeforeN1": "0d6f420da7f90698949392c25c3b541299153643a4b7510447d7b0e6235f0562",
+      "sha256AfterN1": "6f6e97b541b166f9a6fa614c63b1840122f20e11fb55cf62eac6aedfb071de3e",
+      "bytesAfterN1": 3935,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/decision.ts",
+      "sha256BeforeN1": "baa93ed730ed3c44003cc5af64171c90d66390ac9af0ccc7d08484019b036365",
+      "sha256AfterN1": "5bd4f058818f5d9031b3e682cedcfe0f7626854b470104bf7e7b3cbdb374b56c",
+      "bytesAfterN1": 13002,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/grammar.ts",
+      "sha256BeforeN1": "9c907aa7b31d0e62af28677aef2f5ef955d4cd454a2031cfc3b8b165d51179d6",
+      "sha256AfterN1": "be943558538e0e1740bc6544c411a4d6a76e52212999935bb084c920c74e3485",
+      "bytesAfterN1": 4760,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+      "sha256BeforeN1": "ed0f5f5eaf2e6a1075d8dec25598544b08070c1104d0c2ecb0411ff4a4522da3",
+      "sha256AfterN1": "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40",
+      "bytesAfterN1": 49566,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "sha256BeforeN1": "7b04582f78e221940ea2f23fdfbd7b820ddfc778ff8b7884c0d45f4639e7b0b1",
+      "sha256AfterN1": "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1",
+      "bytesAfterN1": 18984,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+      "sha256BeforeN1": "253d5fcea26e151402cfc9704aef2ab100eb3d488bab67550ad5d3982e1515e1",
+      "sha256AfterN1": "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb",
+      "bytesAfterN1": 6874,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+      "sha256BeforeN1": "a90e84d0c21eb38524dd1251b68badff86af80df443dbf9eb67a797b93802bb1",
+      "sha256AfterN1": "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866",
+      "bytesAfterN1": 9189,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+      "sha256BeforeN1": "97d2d49a13ec70f3a24fcd388eed10df42a1c18b98d9fb627e82ef882f8f523d",
+      "sha256AfterN1": "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24",
+      "bytesAfterN1": 25446,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+      "sha256BeforeN1": "04faa87fcbf8dbf7ce941ac05b6d9221d25fffc6fbc28f27d68704f774bdacbc",
+      "sha256AfterN1": "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572",
+      "bytesAfterN1": 499215,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+      "sha256BeforeN1": "656b0c9b8acdac67ff8e162c65366b734551e17804e7b3f32e9a6e9e52921f02",
+      "sha256AfterN1": "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601",
+      "bytesAfterN1": 28958,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+      "sha256BeforeN1": "cad857fe92f5a7081501ae766547109478838224b547236a5108e2a170b1ad9f",
+      "sha256AfterN1": "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266",
+      "bytesAfterN1": 51920,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/rules.ts",
+      "sha256BeforeN1": "0d2972e0b1fb0c8ec8807b2ab9cae26e8f13cb06445f655db74de45c9e62e361",
+      "sha256AfterN1": "5f304dfce56c53151e0278e989451077dce710322d2464114d7c7107386ee94f",
+      "bytesAfterN1": 3832,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/structure.ts",
+      "sha256BeforeN1": "ca033b7e03d59129ccae6e6e7233bae91ec422c6004aa684d44086be063e783b",
+      "sha256AfterN1": "8beb85d28a959411d47c11eca64f55352e3533b14242d8451cc5e7d7f698139e",
+      "bytesAfterN1": 5863,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+      "sha256BeforeN1": "6b71c49a593ed0d7f66225508dac59c7f6450d57232afcf771ded6c243da1877",
+      "sha256AfterN1": "771f928141816576b5bae8902bf14a299f4fac705266ee863f6ef57a068f8332",
+      "bytesAfterN1": 4467,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/types.ts",
+      "sha256BeforeN1": "b4a9e3170ec3e91157681d9e7c00f886ee35d4962a12300773674ccf4bd62ee6",
+      "sha256AfterN1": "799678eb974a957e02feb9e155c006ed1e87c77035e8f4b231e8fe5166fe542e",
+      "bytesAfterN1": 7980,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/index.ts",
+      "sha256BeforeN1": "17246d01f9f58ccedb106564a0a4570a6d8b9c22bce7ff7effe1ec727551ca3f",
+      "sha256AfterN1": "088d792222e6887ad6d7c71329a19b2f3beb32c916b825e2215ef2e771ce3837",
+      "bytesAfterN1": 2495,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/ingest.ts",
+      "sha256BeforeN1": "cb0d99bd59f6f414f3fbc41cdfa61f7728ff0bd18858508524321c5fa9955fa9",
+      "sha256AfterN1": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf",
+      "bytesAfterN1": 174854,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/recall.ts",
+      "sha256BeforeN1": "487f06917b12021af404ceb42cc4d1316976786b1c4f366bef16779ff124e84b",
+      "sha256AfterN1": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1",
+      "bytesAfterN1": 255417,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "sha256BeforeN1": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+      "sha256AfterN1": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "bytesAfterN1": 20076,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+      "sha256BeforeN1": "3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf",
+      "sha256AfterN1": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+      "bytesAfterN1": 311234,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+      "sha256BeforeN1": "1441b0f6dcbbb5694fb406f27d9e11943a6114e2d14e8ee38ee82a2a60a94750",
+      "sha256AfterN1": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f",
+      "bytesAfterN1": 10090,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+      "sha256BeforeN1": "203ad37481702ab796aea7400cc9b2f35262676350353e68877551c9d8da32a9",
+      "sha256AfterN1": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+      "bytesAfterN1": 15345,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+      "sha256BeforeN1": "710e30171b13711510fe306a9621f1af0a4e6452f4247afc6fc85e80c930d772",
+      "sha256AfterN1": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7",
+      "bytesAfterN1": 274974,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+      "sha256BeforeN1": "2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4",
+      "sha256AfterN1": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809",
+      "bytesAfterN1": 18839,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/n1-build-evidence.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "cd873e4549d9a1436cc0da81818fc0865a7ca39b0007a8dc7b368c23c145b553",
+      "bytesAfterN1": 18136,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/n1-naming-mapping-table.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+      "bytesAfterN1": 135619,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/n1-unified-lexicon-v4.schema.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "ab91db9ab6b01133491017c9ce6de5a9957eb2d6239edb07822d6c051fb077e4",
+      "bytesAfterN1": 239660,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/n1-verify-gn1-naming.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "041d344c6c954c047a7d5ec04f889482a95323e733059bac6c78239a46758e24",
+      "bytesAfterN1": 12333,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-build-jest-summary.mjs",
+      "sha256BeforeN1": "cc0acf24230d6b423ecf6328c51fc97aadbfe4b95484fec43302267d9798132e",
+      "sha256AfterN1": "06d5dd0b85cc9f9e0f9db32ceeddcec613e704c17d87f680d792f2208d64aa53",
+      "bytesAfterN1": 6274,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-mutation-probe.mjs",
+      "sha256BeforeN1": "39fff3657f2c5d8f3d0dca5792d33414ca352cb6fd9625965bf26d8cde2e2dc3",
+      "sha256AfterN1": "4e7f142c9153e0ce651347366c257181ca043c5440067be68b9ab9ea2a650565",
+      "bytesAfterN1": 9152,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-budget.mjs",
+      "sha256BeforeN1": "583f636e10b46f106c401ad8171adce224bdb03f78f1819aaafb171a17486711",
+      "sha256AfterN1": "5e54998ebb8243abded7c0a1bad86622b869d12fb3ad40f9644af15ab82dc03a",
+      "bytesAfterN1": 8371,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-evaluate-200k.mjs",
+      "sha256BeforeN1": "d5dd9404d9ba214bf897fe582a67fb076107ba8ab6571a02b7f297a8176dc46a",
+      "sha256AfterN1": "438e27c22e7f92f8481b005d9cf649eb519678a1430a3563150c87bc56dcb9a7",
+      "bytesAfterN1": 3282,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-fast-5m.mjs",
+      "sha256BeforeN1": "73430297f3f2f11195411aa5f4aeecb4f7bbdca025664875767625eaa107574a",
+      "sha256AfterN1": "8c3df7852e2400f2ad91a46e50aeee61e3096e6ca14b3a2070ced15162655d8b",
+      "bytesAfterN1": 4530,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-full-diff-60k.mjs",
+      "sha256BeforeN1": "996c16926da8d92749c39bcb7f0617f22b92d60a130958024059657720abf54f",
+      "sha256AfterN1": "ae38a5f45d53da45e033d3b0317dcfc3437b2f84b73b7908991f91745cb44ea5",
+      "bytesAfterN1": 13563,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-interfaces.mjs",
+      "sha256BeforeN1": "7f045992d8e6eda28a91bb748f52be988c6b7b9f5497f043c35d7f5ecfa2afcf",
+      "sha256AfterN1": "826a9472ee97b5d15dbbdfc4af21e41d2aeff3348827417358d2a64b45a2c020",
+      "bytesAfterN1": 6383,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-lib.mjs",
+      "sha256BeforeN1": "221a11149cff93480fce4dda5561ebeabf59b805e4729e0d765b01ef1678ab14",
+      "sha256AfterN1": "03b8b9efc2041dd83c97ae58e0baa8a89a0e234cc84f5d9df6894e55f06ab9bc",
+      "bytesAfterN1": 8070,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-mutations.mjs",
+      "sha256BeforeN1": "1025da7abc73b735304a4a7e74205e5d2bfaf21d0f51c90231e2b7d20b258293",
+      "sha256AfterN1": "936e93cf6ec2eda903d78909015f6057561e08078de9b5e621645852c90834cd",
+      "bytesAfterN1": 12989,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-o2-90k.mjs",
+      "sha256BeforeN1": "729b611567dd55fc2d6ebd993f4b0a573d5bb60b4c19607a4fb51861762d754b",
+      "sha256AfterN1": "87b1366873d96665f9fc68d8b446f23ab341a4578da3ddd0c11fce8ae82fc26a",
+      "bytesAfterN1": 20128,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-protected-and-layout.mjs",
+      "sha256BeforeN1": "450b74f7907bb098a402c380dc98a340804c64fd8614e8b30e18303999088949",
+      "sha256AfterN1": "f4344165814bab9920bd2328cc42f3180ceb3163c50ee2a9200ee829bea0e72d",
+      "bytesAfterN1": 9980,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-protected-golden.mjs",
+      "sha256BeforeN1": "e840efa73de837ef640cfe2f71f30613a9681019b33b20549e537a1fa702fbd9",
+      "sha256AfterN1": "1aeb9c2dd6b5e640e9d2c96bfa65a6ee00ebf1a10dad9b51e09f4c4b880dcb05",
+      "bytesAfterN1": 2994,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-static-gate-nonweakening.mjs",
+      "sha256BeforeN1": "d4e229763a0fcf1cfe0cd155cc1d939411c0d0c8af2ffb74e160532e81563a38",
+      "sha256AfterN1": "a21d734c58d060a69b221652c6850adfdb4bc45ef30cae9fac3a6371d39e0a8d",
+      "bytesAfterN1": 6943,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-structure-200k.mjs",
+      "sha256BeforeN1": "91ff6c47629093d4cbf83443c27aad7688b33991b26c97460921cea477f0e3b4",
+      "sha256AfterN1": "cf6b1ba60ed1aae332b52ca1ccfbb576a29341173a44a562bcb034238a24cc19",
+      "bytesAfterN1": 5142,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-tokenizer-300k.mjs",
+      "sha256BeforeN1": "b765104b6b480264e4d91a2c0df5ee3cab255d73f921c561dd041645db08792f",
+      "sha256AfterN1": "367c3e7be541fce796d7442b0f3f1c6e9581f4910e731e53ca633de3b66f2285",
+      "bytesAfterN1": 6691,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/release/verify-memory-extraction-b1.mjs",
+      "sha256BeforeN1": "8a10e9e633154f3b85ae6f5dc65452607e713f83c63f33ea987f7107969d6413",
+      "sha256AfterN1": "103c4224140591b94113515fb0486f2a3b3015ebdd7cb5433ab1897e32cf0b09",
+      "bytesAfterN1": 93486,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+      "sha256BeforeN1": "ce50510092387592b9a204239059d3dc6e0fc46300552a3e381e5244526505d0",
+      "sha256AfterN1": "f953cf0e42564cc5f1591ea52290d8e3ad767166973ccaa0c7ab26f82aa6efa2",
+      "bytesAfterN1": 17010,
+      "kind": "modified"
+    }
+  ],
+  "protectedFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "policy": "identifier-only-rename-in-N1",
+      "sha256At5f55d1d3": "1b1e3007d30e18a0d29a4ff29f24e07a652e3219f2bccc7e005ed45f51b9cc63",
+      "sha256Now": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "bytesAt5f55d1d3": 20076,
+      "bytesNow": 20076,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "sha256Now": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "bytesAt5f55d1d3": 5471,
+      "bytesNow": 5471,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "sha256Now": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "bytesAt5f55d1d3": 10718,
+      "bytesNow": 10718,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "sha256Now": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "bytesAt5f55d1d3": 5847,
+      "bytesNow": 5847,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "sha256Now": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "bytesAt5f55d1d3": 4940,
+      "bytesNow": 4940,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "sha256Now": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "bytesAt5f55d1d3": 2085,
+      "bytesNow": 2085,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "sha256Now": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "bytesAt5f55d1d3": 15532,
+      "bytesNow": 15532,
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "sha256Now": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "bytesAt5f55d1d3": 2269,
+      "bytesNow": 2269,
+      "pass": true
+    },
+    {
+      "path": "tests/mcp/memory-capability-ab.test.mjs",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "sha256Now": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "bytesAt5f55d1d3": 141211,
+      "bytesNow": 141211,
+      "pass": true
+    },
+    {
+      "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "policy": "byte-identical-zero-diff-KEEP",
+      "sha256At5f55d1d3": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "sha256Now": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9",
+      "bytesAt5f55d1d3": 57369,
+      "bytesNow": 57369,
+      "pass": true
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r12-redaction-b1-rules-1.json",
+      "sha256": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "expected": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "pass": true
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-tuple-allowlist-v1.json",
+      "sha256": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "expected": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "pass": true
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-normalization-vectors.json",
+      "sha256": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "expected": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "pass": true
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-hmac-canonical-vectors.json",
+      "sha256": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "expected": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "pass": true
+    }
+  ],
+  "frozenDocs": [
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+      "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "expected": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "pass": true
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json",
+      "sha256": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+      "expected": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+      "pass": true
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json",
+      "sha256": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+      "expected": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+      "pass": true
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json",
+      "sha256": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+      "expected": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+      "pass": true
+    }
+  ],
+  "seedPackMigration": {
+    "packs": [
+      {
+        "packId": "und-core",
+        "contentHashBefore": "00be34483d7e8b135beaa1020a21f7cd137ff88ead28e5d38f47af7d0b673281",
+        "contentHashAfter": "37786ac08a9b88bdfb56c2df3fff0a3c8146cdfe10adde1b0c22fb579b4ce7d7",
+        "grammarVersionBefore": "b1-evidence-grammar-v4",
+        "grammarVersionAfter": "evidence-grammar-v4",
+        "rulePrefixBefore": "b1-auth-v1:",
+        "rulePrefixAfter": "evidence-auth-v1:",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "trustPolicyVersion": "b1-trust-v1",
+        "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c"
+      },
+      {
+        "packId": "en-core",
+        "contentHashBefore": "505967a24b8b7b4ce9e728c66c2eaa8d43488e3f9fc10ba6a58566a34a97d229",
+        "contentHashAfter": "fd5ba3439f57c5d6d6512832c035ca3b1cbd2139fece89528a822a21ee38fcfd",
+        "grammarVersionBefore": "b1-evidence-grammar-v4",
+        "grammarVersionAfter": "evidence-grammar-v4",
+        "rulePrefixBefore": "b1-auth-v1:",
+        "rulePrefixAfter": "evidence-auth-v1:",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "trustPolicyVersion": "b1-trust-v1",
+        "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c"
+      },
+      {
+        "packId": "zh-core",
+        "contentHashBefore": "c20d1b3c8e97c97fd91cdd7bf1a6f4dbe36cb8065eb1b3cbd352a13a8fbc825e",
+        "contentHashAfter": "a46c8701c507f98c12dbe45634f0f0f999ed5f1b61788836a3cc734fa0347fec",
+        "grammarVersionBefore": "b1-evidence-grammar-v4",
+        "grammarVersionAfter": "evidence-grammar-v4",
+        "rulePrefixBefore": "b1-auth-v1:",
+        "rulePrefixAfter": "evidence-auth-v1:",
+        "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
+        "trustPolicyVersion": "b1-trust-v1",
+        "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c"
+      }
+    ],
+    "registryActiveCanonical": [
+      {
+        "lang": "und",
+        "packId": "und-core",
+        "packVersion": "1.0.0",
+        "contentHash": "37786ac08a9b88bdfb56c2df3fff0a3c8146cdfe10adde1b0c22fb579b4ce7d7"
+      },
+      {
+        "lang": "en",
+        "packId": "en-core",
+        "packVersion": "1.0.0",
+        "contentHash": "fd5ba3439f57c5d6d6512832c035ca3b1cbd2139fece89528a822a21ee38fcfd"
+      },
+      {
+        "lang": "zh",
+        "packId": "zh-core",
+        "packVersion": "1.0.0",
+        "contentHash": "a46c8701c507f98c12dbe45634f0f0f999ed5f1b61788836a3cc734fa0347fec"
+      }
+    ],
+    "fallbackCanonicalCompositionHashBefore": "e92a7819abfa031cc56414b0369490c9c7b1f5df50bf0a580a9ef942030196c1",
+    "fallbackCanonicalCompositionHashAfter": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+    "parserSemanticsHash": "a4d02309d825d1a9e1d3a160b6b647728003b8785c902dda160c30c1cce5c48c",
+    "budgetPolicyHash": "14d04068d784ba3f3dfc63ab1a75a8f469d26f23a6ba351a3fd3b04fa64d408a",
+    "mergeSemanticsVersion": "unified-lexicon-merge-semantics-v4.1",
+    "n1SchemaConsts": {
+      "grammarVersion": "evidence-grammar-v4",
+      "rulePrefix": "evidence-auth-v1:"
+    }
+  },
+  "nonGoalBoundaries": {
+    "activeCanonicalCompositionHashPolicy": "seed packs/registry content hashes rebuilt; grammarHash stays 0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5 via frozen preimage domain",
+    "nonSeedGrammarVersion": "evidence-lexicon-v4 (unchanged)",
+    "sidecarRootNewTsCount": 0,
+    "lexiconModuleCountK": 13,
+    "sidecarAllTsCount": 99,
+    "sidecarDistAllFileCount": 396,
+    "trustPolicyVersionKeep": "b1-trust-v1",
+    "normalizationKeep": "nfkc-utf16-v1 / 15.1.0"
+  }
+}

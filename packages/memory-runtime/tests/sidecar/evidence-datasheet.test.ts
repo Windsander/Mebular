@@ -2,10 +2,10 @@
 // Synthetic fillers only; no user data, no vendor/person word tables.
 import { describe, expect, it } from '@jest/globals';
 import {
-  classifyB1Directness,
-  classifyB1Evidence,
+  classifyEvidenceDirectness,
+  classifyEvidence,
   isUserDirectiveQuote,
-  type B1EvidenceSupportCode,
+  type EvidenceSupportCode,
 } from '../../src/sidecar/evidence.js';
 
 function mulberry32(seed: number): () => number {
@@ -36,7 +36,7 @@ const SINGLE_ATOM_BUCKETS = new Set(['lowercase', 'digitHyphen', 'vendorBrand', 
 interface TemplateRow {
   readonly id: string;
   readonly profile: 'assertion' | 'skill';
-  readonly support: B1EvidenceSupportCode;
+  readonly support: EvidenceSupportCode;
   render(value: string): string;
 }
 
@@ -86,15 +86,15 @@ describe('evidence/datasheet: template × seeded filler positive matrix', () => 
           const { bucket, value } = seededSingleAtom(random, assertBaskets);
           covered.add(bucket);
           const text = template.render(value);
-          const decision = classifyB1Evidence(text, value, { profile: template.profile });
+          const decision = classifyEvidence(text, value, { profile: template.profile });
           expect({ seed, iteration, template: template.id, bucket, value, text, decision })
             .toMatchObject({
               decision: {
                 outcome: 'direct',
-                ruleId: `b1-auth-v1:${template.support}`,
+                ruleId: `evidence-auth-v1:${template.support}`,
                 reason: 'DIRECT',
                 blockers: [],
-                grammarVersion: 'b1-evidence-grammar-v4',
+                grammarVersion: 'evidence-grammar-v4',
               },
             });
           expect(decision.supports).toHaveLength(1);
@@ -103,7 +103,7 @@ describe('evidence/datasheet: template × seeded filler positive matrix', () => 
             expect(isUserDirectiveQuote(text, value)).toBe(true);
             expect(isUserDirectiveQuote(text, `${value}z`)).toBe(false);
           } else {
-            expect(classifyB1Directness(text, value, { requireDirectSupport: true }))
+            expect(classifyEvidenceDirectness(text, value, { requireDirectSupport: true }))
               .toEqual({ trusted: true, ruleId: 'first_person_direct_assertion' });
           }
         }
@@ -146,8 +146,8 @@ describe('evidence/datasheet: minimal contrast negatives (role/cue swaps)', () =
         ];
         for (const [text, label] of contrasts) {
           const profile = text.startsWith('Please') || text.startsWith('请记住') ? 'skill' : 'assertion';
-          const decision = classifyB1Evidence(text, value, { profile });
-          const legacy = classifyB1Directness(text, value, { requireDirectSupport: true });
+          const decision = classifyEvidence(text, value, { profile });
+          const legacy = classifyEvidenceDirectness(text, value, { requireDirectSupport: true });
           expect({ seed, iteration, label, value, text, outcome: decision.outcome, legacy })
             .toMatchObject({ outcome: expect.not.stringMatching(/^direct$/u), legacy: { trusted: false } });
           expect(decision.outcome).not.toBe('direct');
@@ -172,8 +172,8 @@ describe('evidence/datasheet: minimal contrast negatives (role/cue swaps)', () =
       `My friend works for Google`,
       `VS Code is what John recommended`,
     ]) {
-      const decision = classifyB1Evidence(text, text.includes('Google') ? 'Google' : value);
-      expect({ text, outcome: decision.outcome, trusted: classifyB1Directness(text, value).trusted })
+      const decision = classifyEvidence(text, text.includes('Google') ? 'Google' : value);
+      expect({ text, outcome: decision.outcome, trusted: classifyEvidenceDirectness(text, value).trusted })
         .toMatchObject({ trusted: false });
       expect(decision.outcome).not.toBe('direct');
     }

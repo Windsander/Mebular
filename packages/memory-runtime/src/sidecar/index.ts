@@ -39,7 +39,24 @@ export * from './hmac-canonical.js';
 export * from './b1-release-gate.js';
 export * from './trust-score.js';
 export * from './evidence.js';
-export * from './role-policy.js';
+// CandidateKind / Confirmation are exported once via ./candidates.js (identical structural types);
+// explicit re-export avoids TS2308 duplicate star-export symbol collision after the N1 rename.
+export {
+  EVIDENCE_MODEL_EXTRACTOR_SET,
+  EVIDENCE_CANONICAL_UNTEXT,
+  isModelExtractor,
+  sanitizeModelCandidateFields,
+  synthesizeHeuristicEvidence,
+  deriveEvidenceValidFrom,
+  evaluateEvidenceCandidate,
+  assertEvidenceMetaMetadataOnly,
+  isAllowedEvidenceStatus,
+  evidenceStatusFromCounts,
+  roleFromEvidenceMeta,
+  type ModelFieldSanitizeResult,
+  type RoleEvaluationInput,
+  type RoleEvaluation,
+} from './role-policy.js';
 export * from './supersede-policy.js';
 export * from './provenance-attestation.js';
 export * from './recall.js';

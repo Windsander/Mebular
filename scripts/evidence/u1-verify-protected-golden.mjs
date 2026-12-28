@@ -1,6 +1,6 @@
 // U1 ProtectedGolden 59-vector regression gate (frozen G0-D samples) on formal dist + baseline parity.
 import path from 'node:path';
-import { ROOT, canonical, loadBaselineAll, loadCandidateAll, readJson, sha256Text, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, canonical, loadBaselineAll, loadCandidateAll, n1DecisionToBaselineEquiv, readJson, sha256Text, writeReport } from './u1-verify-lib.mjs';
 
 const vectorsFile = path.join(ROOT, 'scripts/evidence/protected-golden-vectors.json');
 const data = readJson(vectorsFile);
@@ -25,7 +25,8 @@ for (const vector of data.vectors) {
   const args = vector.ctx
     ? [vector.text, vector.hasValue ? vector.value : undefined, vector.ctx]
     : [vector.text, vector.hasValue ? vector.value : undefined];
-  const candDecision = cand.ev.classifyB1Evidence(...args);
+  const candDecisionRaw = cand.ev.classifyEvidence(...args);
+  const candDecision = n1DecisionToBaselineEquiv(candDecisionRaw);
   const candSemantic = semanticOf(candDecision);
   if (canonical(candSemantic) !== canonical(vector.expectedSemantic)) {
     failures.push({ id: vector.id, kind: 'candidate-mismatch', expected: vector.expectedSemantic, got: candSemantic });
@@ -37,7 +38,7 @@ for (const vector of data.vectors) {
     failures.push({ id: vector.id, kind: 'baseline-mismatch', expected: vector.expectedSemantic, got: baseSemantic });
   }
   if (canonical(candDecision) !== canonical(baseDecision)) {
-    failures.push({ id: vector.id, kind: 'byte-mismatch', base: baseDecision, candidate: candDecision });
+    failures.push({ id: vector.id, kind: 'n1-equivalence-mismatch', base: baseDecision, candidate: candDecision, candidateRaw: candDecisionRaw });
   }
 }
 

@@ -1,6 +1,6 @@
 // U1 budget boundary / single shared budget / exhaustion fail-closed verification.
 import path from 'node:path';
-import { ROOT, loadBaselineAll, loadCandidateAll, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, loadBaselineAll, loadCandidateAll, n1DecisionToBaselineEquiv, writeReport } from './u1-verify-lib.mjs';
 
 const base = loadBaselineAll();
 const cand = await loadCandidateAll();
@@ -34,18 +34,18 @@ const sharedDetails = [];
 for (const [s, v] of sharedVectors) {
   tracked.length = 0;
   const seen = new Set();
-  const origParse = engine.st.parseB1Structure;
-  const origTok = engine.tok.tokenizeB1Capped;
-  const origBlk = engine.blockers.collectB1Blockers;
-  engine.st.parseB1Structure = (a, b, budget) => { seen.add(budget); return origParse(a, b, budget); };
-  engine.tok.tokenizeB1Capped = (a, budget) => { seen.add(budget); return origTok(a, budget); };
-  engine.blockers.collectB1Blockers = (a, b, c, d, budget) => { seen.add(budget); return origBlk(a, b, c, d, budget); };
+  const origParse = engine.st.parseEvidenceStructure;
+  const origTok = engine.tok.tokenizeEvidenceCapped;
+  const origBlk = engine.blockers.collectEvidenceBlockers;
+  engine.st.parseEvidenceStructure = (a, b, budget) => { seen.add(budget); return origParse(a, b, budget); };
+  engine.tok.tokenizeEvidenceCapped = (a, budget) => { seen.add(budget); return origTok(a, budget); };
+  engine.blockers.collectEvidenceBlockers = (a, b, c, d, budget) => { seen.add(budget); return origBlk(a, b, c, d, budget); };
   try {
-    engine.classifyB1Evidence(s, v, { profile: 'assertion' });
+    engine.classifyEvidence(s, v, { profile: 'assertion' });
   } finally {
-    engine.st.parseB1Structure = origParse;
-    engine.tok.tokenizeB1Capped = origTok;
-    engine.blockers.collectB1Blockers = origBlk;
+    engine.st.parseEvidenceStructure = origParse;
+    engine.tok.tokenizeEvidenceCapped = origTok;
+    engine.blockers.collectEvidenceBlockers = origBlk;
   }
   const ok = tracked.length === 1 && seen.size === 1 && seen.has(tracked[0]) && currentStepBudget() === null;
   allShared = allShared && ok;
@@ -57,7 +57,7 @@ check('single-shared-budget-per-classify', allShared, sharedDetails);
 tracked.length = 0;
 let stackEmptyAll = true;
 for (let i = 0; i < 16; i++) {
-  const r = engine.classifyB1Evidence('I use VS Code', 'VS Code', { profile: 'assertion' });
+  const r = engine.classifyEvidence('I use VS Code', 'VS Code', { profile: 'assertion' });
   if (r.outcome !== 'direct') stackEmptyAll = false;
   if (currentStepBudget() !== null) stackEmptyAll = false;
 }
@@ -68,8 +68,8 @@ const exhaustionResults = [];
 let exhaustionPass = true;
 for (const steps of [25, 40, 50]) {
   const tiny = createStepBudget(steps);
-  const r = engine.classifyB1Evidence('I use VS Code because I like Vim and we use Zed', 'VS Code', { profile: 'assertion' }, undefined, tiny);
-  const ok = r.outcome === 'undecided' && r.reason === 'SCOPE_OR_TOKEN_CAP' && r.ruleId === 'b1-auth-v1:SCOPE_OR_TOKEN_CAP'
+  const r = engine.classifyEvidence('I use VS Code because I like Vim and we use Zed', 'VS Code', { profile: 'assertion' }, undefined, tiny);
+  const ok = r.outcome === 'undecided' && r.reason === 'SCOPE_OR_TOKEN_CAP' && r.ruleId === 'evidence-auth-v1:SCOPE_OR_TOKEN_CAP'
     && r.blockers.length === 0 && r.supports.length === 0 && r.scope.capped === true && r.scope.truncated === true;
   exhaustionPass = exhaustionPass && ok;
   exhaustionResults.push({ steps, ok, outcome: r.outcome, reason: r.reason, ruleId: r.ruleId });
@@ -98,10 +98,10 @@ check('maxDecisionSharedSteps-clamped-8m', cappedEngine.view.maxDecisionSharedSt
 const tinyEngine = cand.lexiconIndex.createPackDrivenEngine(cand.seedPacks.SEED_PACKS, {
   normalizeB1: cand.norm.normalizeB1, registry: cand.seedPacks.SEED_REGISTRY, maxDecisionSharedSteps: 10,
 });
-const tinyEngineResult = tinyEngine.classifyB1Evidence('I use VS Code', 'VS Code', { profile: 'assertion' });
+const tinyEngineResult = tinyEngine.classifyEvidence('I use VS Code', 'VS Code', { profile: 'assertion' });
 check('tiny-engine-init-succeeds-and-classify-fails-closed',
   tinyEngineResult.outcome === 'undecided' && tinyEngineResult.reason === 'SCOPE_OR_TOKEN_CAP'
-    && tinyEngineResult.ruleId === 'b1-auth-v1:SCOPE_OR_TOKEN_CAP', tinyEngineResult);
+    && tinyEngineResult.ruleId === 'evidence-auth-v1:SCOPE_OR_TOKEN_CAP', tinyEngineResult);
 
 // 6. Deterministic boundary matrix: baseline vs candidate byte equality.
 const boundaryCases = [
@@ -127,7 +127,7 @@ const compare = (s, v, ctx) => {
   boundaryN += 1;
   let b; let o;
   try { b = { ok: base.ev.classifyB1Evidence(s, v, ctx) }; } catch (e) { b = { err: String(e?.message ?? e) }; }
-  try { o = { ok: cand.ev.classifyB1Evidence(s, v, ctx) }; } catch (e) { o = { err: String(e?.message ?? e) }; }
+  try { o = { ok: n1DecisionToBaselineEquiv(cand.ev.classifyEvidence(s, v, ctx)) }; } catch (e) { o = { err: String(e?.message ?? e) }; }
   if (J(b) !== J(o)) boundaryDiffs.push({ s: s.slice(0, 60), v: v && v.length, ctx, base: b, candidate: o });
 };
 for (const [s, v] of boundaryCases) {

@@ -10,6 +10,34 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const BASE_COMMIT = '5f55d1d39636114cbca6a3cadbd0eb158008237b';
 export const EVIDENCE_DIR = path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/u1');
+export const N1_RULE_PREFIX = 'evidence-auth-v1:';
+export const N1_GRAMMAR_VERSION = 'evidence-grammar-v4';
+const BASELINE_RULE_PREFIX = 'b1-auth-v1:';
+const BASELINE_GRAMMAR_VERSION = 'b1-evidence-grammar-v4';
+export function n1RuleIdToBaseline(ruleId) {
+  return typeof ruleId === 'string' && ruleId.startsWith(N1_RULE_PREFIX)
+    ? BASELINE_RULE_PREFIX + ruleId.slice(N1_RULE_PREFIX.length)
+    : ruleId;
+}
+export function n1GrammarVersionToBaseline(version) {
+  return version === N1_GRAMMAR_VERSION ? BASELINE_GRAMMAR_VERSION : version;
+}
+export function n1DecisionToBaselineEquiv(decision) {
+  if (!decision || typeof decision !== 'object' || !Object.prototype.hasOwnProperty.call(decision, 'ruleId')) return decision;
+  return {
+    ...decision,
+    ruleId: n1RuleIdToBaseline(decision.ruleId),
+    grammarVersion: n1GrammarVersionToBaseline(decision.grammarVersion),
+  };
+}
+export function baselineDecisionToN1Expected(decision) {
+  if (!decision || typeof decision !== 'object' || !Object.prototype.hasOwnProperty.call(decision, 'ruleId')) return decision;
+  const ruleId = typeof decision.ruleId === 'string' && decision.ruleId.startsWith(BASELINE_RULE_PREFIX)
+    ? N1_RULE_PREFIX + decision.ruleId.slice(BASELINE_RULE_PREFIX.length)
+    : decision.ruleId;
+  const grammarVersion = decision.grammarVersion === BASELINE_GRAMMAR_VERSION ? N1_GRAMMAR_VERSION : decision.grammarVersion;
+  return { ...decision, ruleId, grammarVersion };
+}
 
 const require = createRequire(path.join(ROOT, 'package.json'));
 const ts = require('typescript');
@@ -132,7 +160,8 @@ export async function loadCandidateAll() {
 }
 export function makeChunk(ev, text, messageId, role = 'user', threadId = 'th_u1_verify') {
   const contentHash = sha256Text(text);
-  const sourceChunkId = ev.computeB1SourceChunkId({
+  const computeSourceChunkId = ev.computeEvidenceSourceChunkId ?? ev.computeB1SourceChunkId;
+  const sourceChunkId = computeSourceChunkId({
     agentId: 'opencode', threadId, messageId, role, chunkIndex: 0, contentHash,
   });
   return {

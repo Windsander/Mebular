@@ -1,25 +1,25 @@
 {
   "schemaVersion": "u1-full-differential-verification-v1",
   "N": 60000,
-  "durationMs": 408243,
+  "durationMs": 297848,
   "mismatchCounts": {
-    "classifyB1Evidence": 0,
-    "classifyB1Directness": 0,
-    "collectB1Blockers": 0,
-    "matchB1PositiveRules": 0,
-    "parseB1Structure": 0,
+    "classifyEvidence": 0,
+    "classifyEvidenceDirectness": 0,
+    "collectEvidenceBlockers": 0,
+    "matchEvidencePositiveRules": 0,
+    "parseEvidenceStructure": 0,
     "resolveQuoteContext": 0,
     "hasPastedExternalContent": 0,
     "isDirectUserStatementContext": 0,
     "routeUndecided": 0,
-    "parseB1Stage2Output": 0
+    "parseEvidenceStage2Output": 0
   },
   "totalMismatchCount": 0,
   "samples": {},
   "o1SeedGrammarAnchorObservedOnDirect": {
-    "grammarVersion": "b1-evidence-grammar-v4",
+    "grammarVersion": "evidence-grammar-v4",
     "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
-    "ruleId": "b1-auth-v1:S1_FIRST_PERSON_ASSERTION"
+    "ruleId": "evidence-auth-v1:S1_FIRST_PERSON_ASSERTION"
   },
   "budgetSharingIdentityChecks": [
     {
@@ -52,7 +52,7 @@
     "pass": true,
     "result": {
       "outcome": "undecided",
-      "ruleId": "b1-auth-v1:SCOPE_OR_TOKEN_CAP",
+      "ruleId": "evidence-auth-v1:SCOPE_OR_TOKEN_CAP",
       "reason": "SCOPE_OR_TOKEN_CAP",
       "blockers": [],
       "supports": [],
@@ -68,7 +68,7 @@
         "maxNesting": 0,
         "blockerCount": 0
       },
-      "grammarVersion": "b1-evidence-grammar-v4",
+      "grammarVersion": "evidence-grammar-v4",
       "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5"
     }
   },

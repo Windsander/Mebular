@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-28T17:30:38.084Z",
+  "generatedAt": "2026-12-28T18:19:19.248Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "a4be773ad0414905c90b6b85729fc98999241759",
+  "commit": "24d1f12e9696276070af88ed668aa9cbbcd3ce52",
   "branch": "feat/0.4-u2-pack-registry-loader",
   "dirty": false,
   "dirtyPaths": [],

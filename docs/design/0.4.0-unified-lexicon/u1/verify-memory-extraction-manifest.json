@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-28T14:38:40.707Z",
+  "generatedAt": "2026-12-28T16:41:50.081Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "5817a943e9978d5fa581cdf11d4817e2f4bcddaf",
+  "commit": "4dbd74cdd1a4c64017a8ddeb604699b54870811a",
   "branch": "feat/0.4-u2-pack-registry-loader",
   "dirty": false,
   "dirtyPaths": [],
@@ -1966,7 +1966,7 @@
   },
   "script": {
     "path": "scripts/release/verify-memory-extraction-b1.mjs",
-    "sha256": "039bac6c019e727958161f717d6d5a6f0d6457321c89a1c9f3a8fe05f32e8b84"
+    "sha256": "e0df0b8a7d47459eaef9ef4f37c751d02e9a747278668d82b125a2515f9c751c"
   },
   "runtimeUnicode": {
     "runtimeUnicodeVersion": "17.0",

@@ -59,16 +59,45 @@ function makeCleanArchiveRoot() {
   const dir = tempDir('mebular-b1-clean-archive-');
   const files = runGit(ROOT, ['ls-files', '-z', '--cached'])
     .split('\0').filter(Boolean);
+  const copied = new Set();
   for (const rel of files) {
     const src = join(ROOT, rel);
     if (!existsSync(src)) continue;
     const dest = join(dir, rel);
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(src, dest);
+    copied.add(rel);
   }
   symlinkSync(join(ROOT, 'node_modules'), join(dir, 'node_modules'), 'dir');
   runGit(dir, ['init', '-q']);
   runGit(dir, ['add', '-A']);
+  // Windows git init defaults core.filemode=false, so git add records every file
+  // as 100644 and drops tracked 100755 executable bits, changing the
+  // non-authorized tree hash. Restore executable index modes from the source
+  // index explicitly via update-index (works without real FS exec bits).
+  const executablePaths = [];
+  for (const entry of runGit(ROOT, ['ls-files', '-s', '-z']).split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const mode = entry.slice(0, tab).split(' ')[0];
+    const rel = entry.slice(tab + 1);
+    if (mode === '100755' && copied.has(rel)) executablePaths.push(rel);
+  }
+  let batch = [];
+  let batchSize = 0;
+  const flush = () => {
+    if (batch.length === 0) return;
+    runGit(dir, ['update-index', '--chmod=+x', '--', ...batch]);
+    batch = [];
+    batchSize = 0;
+  };
+  for (const rel of executablePaths) {
+    if (batch.length > 0 && batchSize + rel.length > 6000) flush();
+    batch.push(rel);
+    batchSize += rel.length + 1;
+  }
+  flush();
   runGit(dir, ['-c', 'user.name=Verify Runner Test', '-c', 'user.email=verify-runner@example.invalid',
     'commit', '-q', '-m', 'clean archive fixture']);
   return dir;

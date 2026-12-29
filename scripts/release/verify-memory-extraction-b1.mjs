@@ -168,6 +168,15 @@ const U3_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/u3-build-jest-summary.mjs',
   'scripts/evidence/u3-verify-differential.mjs',
 ]);
+// FREEZE-LAYOUT formal frozen layout/counts manifest + verification evidence/scripts (final authority).
+const FREEZE_LAYOUT_VERIFICATION_FILES = Object.freeze([
+  'docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json',
+  'docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json',
+  'docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json',
+  'docs/design/0.4.0-unified-lexicon/freeze-layout/README.md',
+  'scripts/evidence/freeze-layout.mjs',
+  'scripts/evidence/freeze-layout-verify.mjs',
+]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
 const U1_CI_WORKFLOW_SHA256 = '16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7';
 const U1_CI_SCOPE_FILES = Object.freeze([
@@ -175,6 +184,11 @@ const U1_CI_SCOPE_FILES = Object.freeze([
 ]);
 const UNIFIED_LEXICON_CONTRACT_REL = UNIFIED_LEXICON_DOC_PATHS[0];
 const UNIFIED_LEXICON_CONTRACT_SHA256 = '9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8';
+const FROZEN_LAYOUT_MANIFEST_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json';
+const FROZEN_LAYOUT_MANIFEST_SHA256 = '6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d';
+const FROZEN_LAYOUT_MANIFEST_SELF_SHA256 = 'e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d';
+const FROZEN_RUNTIME_COMMIT_SHA = '74d09bc7917e5aa86a1c01aae56782c8f65e1791';
+const FROZEN_RUNTIME_TREE_SHA = '16406bed283286c311e04d8c60c6ba330c39af3a';
 const COMMAND_LOG = [];
 const FIXTURES = Object.freeze([
   { name: 'b1-r12-redaction-b1-rules-1.json', sha256: 'fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c' },
@@ -231,6 +245,8 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   'packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts',
   'packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts',
   ...U3_VERIFICATION_FILES,
+  // FREEZE-LAYOUT formal manifest/scripts/evidence (final layout/counts freeze).
+  ...FREEZE_LAYOUT_VERIFICATION_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
@@ -471,6 +487,88 @@ function w1RevertN1IntegrationIdentifierRename(patchedText) {
     .replaceAll('evaluateEvidenceCandidate', 'evaluateB1Candidate');
 }
 
+function verifyFrozenLayoutManifest() {
+  const abs = join(ROOT, FROZEN_LAYOUT_MANIFEST_REL);
+  assert(existsSync(abs), `FREEZE_LAYOUT_MANIFEST_MISSING:${FROZEN_LAYOUT_MANIFEST_REL}`);
+  const bytes = readFileSync(abs);
+  const fileSha = sha256Buffer(bytes);
+  assert(fileSha === FROZEN_LAYOUT_MANIFEST_SHA256,
+    `FREEZE_LAYOUT_MANIFEST_SHA256_MISMATCH: expected=${FROZEN_LAYOUT_MANIFEST_SHA256} actual=${fileSha}`);
+  const manifest = JSON.parse(bytes.toString('utf8'));
+  assert(manifest.status === 'final-frozen-layout-v1', `FREEZE_LAYOUT_STATUS_INVALID:${String(manifest.status)}`);
+  const selfCore = { ...manifest };
+  delete selfCore.manifestSha256;
+  delete selfCore.w2Rev8ResignInputs;
+  const recomputedSelf = sha256Buffer(Buffer.from(canonicalJsonStrict(selfCore), 'utf8'));
+  assert(manifest.manifestSha256 === FROZEN_LAYOUT_MANIFEST_SELF_SHA256 && recomputedSelf === FROZEN_LAYOUT_MANIFEST_SELF_SHA256,
+    `FREEZE_LAYOUT_MANIFEST_SELF_SHA256_MISMATCH: expected=${FROZEN_LAYOUT_MANIFEST_SELF_SHA256} actual=${recomputedSelf}`);
+  assert(manifest.finalFrozenBaseCommitSha === FROZEN_RUNTIME_COMMIT_SHA
+    && manifest.frozenRuntimeCommitSha === FROZEN_RUNTIME_COMMIT_SHA
+    && manifest.gitTreeSha === FROZEN_RUNTIME_TREE_SHA
+    && manifest.frozenRuntimeTreeSha === FROZEN_RUNTIME_TREE_SHA,
+    'FREEZE_LAYOUT_RUNTIME_COMMIT_TREE_PIN_MISMATCH');
+  const paths = manifest.frozenModulePathsSorted ?? [];
+  const sortedPaths = [...paths].sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
+  assert(JSON.stringify(paths) === JSON.stringify(UNIFIED_LEXICON_MODULE_PATHS),
+    `FREEZE_LAYOUT_MODULE_PATHS_MISMATCH: ${paths.join(',')}`);
+  assert(JSON.stringify(paths) === JSON.stringify(sortedPaths), 'FREEZE_LAYOUT_MODULE_PATHS_NOT_UTF8_SORTED');
+  const moduleFiles = manifest.frozenModuleFiles ?? [];
+  assert(moduleFiles.length === 25
+    && JSON.stringify(moduleFiles.map((f) => f.path)) === JSON.stringify(paths)
+    && JSON.stringify(manifest.frozenModuleFileSha256Array) === JSON.stringify(moduleFiles.map((f) => f.sha256)),
+    'FREEZE_LAYOUT_MODULE_FILES_SHAPE_MISMATCH');
+  for (const f of moduleFiles) {
+    const actual = sha256File(join(ROOT, f.path));
+    assert(actual === f.sha256, `FREEZE_LAYOUT_MODULE_FILE_SHA256_MISMATCH:${f.path} expected=${f.sha256} actual=${actual}`);
+  }
+  const cc = manifest.computedCounts ?? {};
+  assert(cc.K === UNIFIED_LEXICON_MODULE_COUNT_K && cc.sourceCount86PlusK === EXPECTED_SIDECAR_JS_FILES
+    && cc.derivedCount4Times86PlusK === EXPECTED_SIDECAR_ALL_FILES
+    && cc.actualSidecarTsCount === EXPECTED_SIDECAR_JS_FILES
+    && cc.distSidecarJsCount === EXPECTED_SIDECAR_JS_FILES
+    && cc.distAllFiles === EXPECTED_SIDECAR_ALL_FILES
+    && cc.sidecarRootTsCount === EXPECTED_SIDECAR_ROOT_TS_FILES
+    && cc.sidecarRootNewTsFilesCount === 0,
+    `FREEZE_LAYOUT_COMPUTED_COUNTS_MISMATCH:${JSON.stringify(cc)}`);
+  assert(manifest.sidecarRootNewTsFilesCount === 0 && manifest.sidecarRootTsCount === EXPECTED_SIDECAR_ROOT_TS_FILES,
+    'FREEZE_LAYOUT_SIDECAR_ROOT_NEW_TS_NONZERO');
+  const sidecarRootAbs = join(ROOT, 'packages/memory-runtime/src/sidecar');
+  const rootTs = readdirSync(sidecarRootAbs).filter((n) => n.endsWith('.ts')).sort();
+  const rootNamesSha = sha256Buffer(Buffer.from(canonicalJsonStrict(rootTs), 'utf8'));
+  assert(rootTs.length === EXPECTED_SIDECAR_ROOT_TS_FILES
+    && JSON.stringify(manifest.sidecarRootTsNamesSorted) === JSON.stringify(rootTs)
+    && manifest.sidecarRootTsNamesSha256 === rootNamesSha,
+    `FREEZE_LAYOUT_SIDECAR_ROOT_NAMES_MISMATCH: count=${rootTs.length} sha=${rootNamesSha}`);
+  const allSidecarTsNow = listFilesRecursive(sidecarRootAbs).filter((f) => f.endsWith('.ts'));
+  const manifestAllTs = manifest.postFreezeRuntimeGuard?.frozenSidecarAllTsFiles ?? [];
+  assert(allSidecarTsNow.length === EXPECTED_SIDECAR_JS_FILES
+    && manifestAllTs.length === EXPECTED_SIDECAR_JS_FILES
+    && JSON.stringify([...allSidecarTsNow].sort()) === JSON.stringify(manifestAllTs.map((f) => f.path.slice('packages/memory-runtime/src/sidecar/'.length)).sort()),
+    `FREEZE_LAYOUT_SIDECAR_ALL_TS_SET_MISMATCH: count=${allSidecarTsNow.length}`);
+  for (const f of manifestAllTs) {
+    const actual = sha256File(join(ROOT, f.path));
+    assert(actual === f.sha256, `FREEZE_LAYOUT_SIDECAR_TS_SHA256_MISMATCH:${f.path} expected=${f.sha256} actual=${actual}`);
+  }
+  assert(manifest.w2Rev8ResignInputs?.manifestSha256 === FROZEN_LAYOUT_MANIFEST_SELF_SHA256,
+    'FREEZE_LAYOUT_W2_REV8_PACK_MISSING_OR_MISMATCH');
+  return {
+    path: FROZEN_LAYOUT_MANIFEST_REL,
+    fileSha256: fileSha,
+    manifestSha256: recomputedSelf,
+    status: manifest.status,
+    computedCounts: {
+      K: cc.K,
+      sourceCount86PlusK: cc.sourceCount86PlusK,
+      derivedCount4Times86PlusK: cc.derivedCount4Times86PlusK,
+      actualSidecarTsCount: cc.actualSidecarTsCount,
+      distSidecarJsCount: cc.distSidecarJsCount,
+      distAllFiles: cc.distAllFiles,
+    },
+    sidecarRootNewTsFilesCount: manifest.sidecarRootNewTsFilesCount,
+    sidecarRootTsCount: manifest.sidecarRootTsCount,
+  };
+}
+
 function verifyW1ScopeStatic() {
   // Track B P1-1: package.json/package-lock.json are whitelisted, so pin their
   // exact bytes unconditionally before either repo or clean-archive branch.
@@ -648,7 +746,8 @@ function verifyW1ScopeStatic() {
     && JSON.stringify(lexiconTsFiles) === JSON.stringify(expectedLexiconNames);
   const sidecarRootTsCountOk = sidecarRootTsFiles.length === EXPECTED_SIDECAR_ROOT_TS_FILES;
   assert(sidecarRootTsCountOk, `sidecar root .ts count is ${EXPECTED_SIDECAR_ROOT_TS_FILES} (got ${sidecarRootTsFiles.length}; U1 adds 0 root .ts files)`);
-  assert(lexiconLayoutOk, `U1 lexicon K=13 module paths mismatch: ${lexiconTsFiles.join(',')}`);
+  assert(lexiconLayoutOk, `FREEZE-LAYOUT lexicon K=25 module paths mismatch: ${lexiconTsFiles.join(',')}`);
+  const frozenLayoutManifest = verifyFrozenLayoutManifest();
   return {
     baseExists,
     changedFiles,
@@ -682,6 +781,12 @@ function verifyW1ScopeStatic() {
     sidecarRootNewTsCount: 0,
     ciWorkflowSha256,
     ciWorkflowPinOk: true,
+    frozenLayoutManifestPath: frozenLayoutManifest.path,
+    frozenLayoutManifestSha256: frozenLayoutManifest.fileSha256,
+    frozenLayoutManifestSelfSha256: frozenLayoutManifest.manifestSha256,
+    frozenLayoutStatus: frozenLayoutManifest.status,
+    frozenLayoutDistAllFiles: frozenLayoutManifest.computedCounts.distAllFiles,
+    frozenLayoutOk: true,
   };
 }
 
@@ -1441,6 +1546,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     && w1ScopeStatic.ciWorkflowPinOk === true
     && w1ScopeStatic.memoryRuntimePackageJsonPinOk === true
     && w1ScopeStatic.packageLockPinOk === true
+    && w1ScopeStatic.frozenLayoutOk === true
     && w1PredicateOk === true;
   assert(w1Rev8ScopeBoundaryIntact, 'W1 rev8 scope boundary + predicate intact');
 
@@ -1503,6 +1609,12 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     protectedLedgerPinOk: w1ScopeStatic.protectedLedgerPinOk,
     protectedLedgerCount: w1ScopeStatic.protectedLedgerCount,
     protectedFilesPinOk: w1ScopeStatic.protectedFilesPinOk,
+    frozenLayoutManifestPath: w1ScopeStatic.frozenLayoutManifestPath,
+    frozenLayoutManifestSha256: w1ScopeStatic.frozenLayoutManifestSha256,
+    frozenLayoutManifestSelfSha256: w1ScopeStatic.frozenLayoutManifestSelfSha256,
+    frozenLayoutStatus: w1ScopeStatic.frozenLayoutStatus,
+    frozenLayoutDistAllFiles: w1ScopeStatic.frozenLayoutDistAllFiles,
+    frozenLayoutOk: w1ScopeStatic.frozenLayoutOk,
     blockerPriorityCount: blockerPriority.length,
     noTsNocheck: true,
   });

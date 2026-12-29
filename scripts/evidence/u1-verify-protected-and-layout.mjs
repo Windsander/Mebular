@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ROOT, BASE_COMMIT, AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256, readJson, sha256Buffer, sha256File, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, BASE_COMMIT, AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256, canonical, sha256Text, sha256Buffer, sha256File, readJson, writeReport } from './u1-verify-lib.mjs';
 import {
   PROTECTED_FILE_PINS, ROLE_POLICY_REL, ROLE_POLICY_N1_SHA256,
   INTEGRATION_TEST_REL, INTEGRATION_TEST_N1_SHA256, INTEGRATION_TEST_BEFORE_SHA256,
@@ -90,11 +90,21 @@ const rootTsBase = execFileSync('git', ['ls-tree', '--name-only', `${BASE_COMMIT
 const newRootTs = rootTsNow.filter((f) => !rootTsBase.includes(f));
 check('sidecar-root-zero-new-ts', newRootTs.length === 0 && rootTsNow.length === 45, { rootTsCount: rootTsNow.length, newRootTs });
 
-// U2 temporary K (not final FREEZE-LAYOUT) preview manifest and formula.
-const preview = readJson(path.join(ROOT, 'scripts/evidence/frozen-module-manifest.preview.json'));
+// FREEZE-LAYOUT formal frozen module manifest is the sole final layout authority
+// (scripts/evidence/frozen-module-manifest.preview.json remains historical input only).
+const frozenManifestRel = 'docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json';
+const frozenManifestAbs = path.join(ROOT, frozenManifestRel);
+const frozenManifestBytes = fs.readFileSync(frozenManifestAbs);
+const frozenManifestFileSha256 = sha256Buffer(frozenManifestBytes);
+const frozenManifest = JSON.parse(frozenManifestBytes.toString('utf8'));
+const frozenManifestSelfCore = { ...frozenManifest };
+delete frozenManifestSelfCore.manifestSha256;
+delete frozenManifestSelfCore.w2Rev8ResignInputs;
+const recomputedFrozenManifestSelfSha256 = sha256Text(canonical(frozenManifestSelfCore));
 const lexiconDir = path.join(sidecarRoot, 'evidence/lexicon');
 const lexiconTs = fs.readdirSync(lexiconDir).filter((f) => f.endsWith('.ts')).sort();
-const expectedLexiconNames = preview.previewModulePaths.map((p) => p.split('/').pop()).sort();
+const frozenPaths = frozenManifest.frozenModulePathsSorted ?? [];
+const expectedLexiconNames = frozenPaths.map((p) => p.split('/').pop()).sort();
 const sidecarAllTs = [];
 (function walk(dir, prefix = '') {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -103,15 +113,41 @@ const sidecarAllTs = [];
     else if (entry.isFile() && entry.name.endsWith('.ts')) sidecarAllTs.push(rel);
   }
 })(sidecarRoot);
-check(`lexicon-K${preview.previewK}-module-paths-exact`, lexiconTs.length === preview.previewK && JSON.stringify(lexiconTs) === JSON.stringify(expectedLexiconNames), { lexiconTs, expectedLexiconNames, temporaryK: preview.previewK });
-check('preview-manifest-86-plus-K-formula', sidecarAllTs.length === 86 + preview.previewK && preview.formula.derivedCountFormulaEval === 4 * (86 + preview.previewK), { sidecarTsCount: sidecarAllTs.length, expected: 86 + preview.previewK, derived: 4 * (86 + preview.previewK), temporaryK: preview.previewK });
-check('preview-module-paths-under-lexicon-dir', preview.previewModulePaths.every((p) => p.startsWith('packages/memory-runtime/src/sidecar/evidence/lexicon/') && p.endsWith('.ts')), preview.previewModulePaths.length);
+const frozenModuleFileShasOk = (frozenManifest.frozenModuleFiles ?? []).length === 25
+  && frozenManifest.frozenModuleFiles.every((f) => JSON.stringify(f.path) && sha256File(path.join(ROOT, f.path)) === f.sha256)
+  && JSON.stringify((frozenManifest.frozenModuleFiles ?? []).map((f) => f.path)) === JSON.stringify(frozenPaths);
+check('lexicon-K25-module-paths-exact',
+  frozenManifest.status === 'final-frozen-layout-v1'
+    && frozenManifest.manifestSha256 === recomputedFrozenManifestSelfSha256
+    && lexiconTs.length === 25
+    && JSON.stringify(lexiconTs) === JSON.stringify(expectedLexiconNames)
+    && frozenModuleFileShasOk,
+  { lexiconTs, expectedLexiconNames, status: frozenManifest.status, manifestSha256: frozenManifest.manifestSha256, recomputedManifestSha256: recomputedFrozenManifestSelfSha256, frozenModuleFileShasOk });
+check('frozen-manifest-86-plus-K-formula',
+  frozenManifest.status === 'final-frozen-layout-v1'
+    && frozenManifest.computedCounts?.K === 25
+    && frozenManifest.computedCounts?.sourceCount86PlusK === 111
+    && frozenManifest.computedCounts?.derivedCount4Times86PlusK === 444
+    && frozenManifest.computedCounts?.actualSidecarTsCount === 111
+    && frozenManifest.computedCounts?.distSidecarJsCount === 111
+    && frozenManifest.computedCounts?.distAllFiles === 444
+    && frozenManifest.sidecarRootNewTsFilesCount === 0
+    && sidecarAllTs.length === 111
+    && frozenManifest.computedCounts?.derivedCount4Times86PlusK === 4 * (86 + 25),
+  {
+    sidecarTsCount: sidecarAllTs.length,
+    computedCounts: frozenManifest.computedCounts,
+    status: frozenManifest.status,
+    manifestSha256: frozenManifest.manifestSha256,
+    manifestFileSha256: frozenManifestFileSha256,
+  });
+check('frozen-module-paths-under-lexicon-dir', frozenPaths.every((p) => p.startsWith('packages/memory-runtime/src/sidecar/evidence/lexicon/') && p.endsWith('.ts')), frozenPaths.length);
 
 // No @ts-nocheck in evidence domain sources.
 const evidenceFiles = [
   'packages/memory-runtime/src/sidecar/evidence.ts',
   ...fs.readdirSync(path.join(sidecarRoot, 'evidence')).filter((f) => f.endsWith('.ts')).map((f) => `packages/memory-runtime/src/sidecar/evidence/${f}`),
-  ...preview.previewModulePaths,
+  ...frozenPaths,
 ];
 const nocheckFiles = evidenceFiles.filter((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').includes('@ts-nocheck'));
 check('no-ts-nocheck-in-evidence-sources', nocheckFiles.length === 0, nocheckFiles);
@@ -211,6 +247,14 @@ const report = {
   checks,
   frozenDocHashes: docHashes,
   lexiconModules: lexiconTs,
+  finalFrozenLayout: {
+    path: frozenManifestRel,
+    manifestFileSha256: frozenManifestFileSha256,
+    manifestSha256: frozenManifest.manifestSha256,
+    status: frozenManifest.status,
+    computedCounts: frozenManifest.computedCounts,
+    note: 'Formal FREEZE-LAYOUT manifest is the sole final layout authority; preview manifest remains historical input.',
+  },
 };
 const out = writeReport('docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json', report);
 console.log(JSON.stringify({ pass: report.pass, totalChecks: report.totalChecks, failedChecks: report.failedChecks, report: path.relative(ROOT, out) }, null, 2));

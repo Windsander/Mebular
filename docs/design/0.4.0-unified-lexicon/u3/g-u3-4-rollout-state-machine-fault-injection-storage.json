@@ -1,7 +1,7 @@
 {
   "schemaVersion": "g-u3-4-rollout-state-machine-fault-injection-storage-v1",
   "section": "G-U3-4",
-  "generatedAt": "2026-12-29T04:44:17.072Z",
+  "generatedAt": "2026-12-29T06:54:22.781Z",
   "pass": true,
   "totalChecks": 35,
   "passedChecks": 35,
@@ -476,7 +476,7 @@
         "stateMode": "0600",
         "dirMode": "0700",
         "witnessSha": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-        "witnessMtimeMs": 1798519454147.9197,
+        "witnessMtimeMs": 1798527259837.58,
         "witnessSize": 20
       }
     },
@@ -748,7 +748,7 @@
   },
   "storageZeroRewrite": {
     "sha256": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-    "mtimeMs": 1798519454147.9197,
+    "mtimeMs": 1798527259837.58,
     "size": 20,
     "pass": true
   }

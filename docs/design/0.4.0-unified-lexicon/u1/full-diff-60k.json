@@ -1,7 +1,7 @@
 {
   "schemaVersion": "u1-full-differential-verification-v1",
   "N": 60000,
-  "durationMs": 276362,
+  "durationMs": 255879,
   "mismatchCounts": {
     "classifyEvidence": 0,
     "classifyEvidenceDirectness": 0,

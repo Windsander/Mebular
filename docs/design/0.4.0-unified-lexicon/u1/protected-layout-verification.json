@@ -302,21 +302,80 @@
           "structure-core.ts",
           "tokenizer-core.ts"
         ],
-        "temporaryK": 25
+        "status": "final-frozen-layout-v1",
+        "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "recomputedManifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "frozenModuleFileShasOk": true
       }
     },
     {
-      "id": "preview-manifest-86-plus-K-formula",
+      "id": "frozen-manifest-86-plus-K-formula",
       "pass": true,
       "detail": {
         "sidecarTsCount": 111,
-        "expected": 111,
-        "derived": 444,
-        "temporaryK": 25
+        "computedCounts": {
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "actualSidecarTsCount": 111,
+          "distSidecarJsCount": 111,
+          "distAllFiles": 444,
+          "baseSidecarTsCountWithoutLexicon": 86,
+          "sidecarRootTsCount": 45,
+          "sidecarRootNewTsFilesCount": 0,
+          "sourceFormulaMatchesActual": true,
+          "derivedFormulaMatchesActual": true,
+          "formulaFamilyEvolution": [
+            {
+              "stage": "G0-H preview K=17 historical formula point",
+              "K": 17,
+              "sourceCount86PlusK": 103,
+              "derivedCount4Times86PlusK": 412,
+              "sourceMatches": true,
+              "derivedMatches": true
+            },
+            {
+              "stage": "U1 preview K=13 historical formula point",
+              "K": 13,
+              "sourceCount86PlusK": 99,
+              "derivedCount4Times86PlusK": 396,
+              "sourceMatches": true,
+              "derivedMatches": true
+            },
+            {
+              "stage": "U2 temporary K=18",
+              "K": 18,
+              "sourceCount86PlusK": 104,
+              "derivedCount4Times86PlusK": 416,
+              "sourceMatches": true,
+              "derivedMatches": true
+            },
+            {
+              "stage": "U3 temporary K=25",
+              "K": 25,
+              "sourceCount86PlusK": 111,
+              "derivedCount4Times86PlusK": 444,
+              "sourceMatches": true,
+              "derivedMatches": true
+            },
+            {
+              "stage": "FREEZE-LAYOUT final K=25",
+              "K": 25,
+              "sourceCount86PlusK": 111,
+              "derivedCount4Times86PlusK": 444,
+              "sourceMatches": true,
+              "derivedMatches": true
+            }
+          ],
+          "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+        },
+        "status": "final-frozen-layout-v1",
+        "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d"
       }
     },
     {
-      "id": "preview-module-paths-under-lexicon-dir",
+      "id": "frozen-module-paths-under-lexicon-dir",
       "pass": true,
       "detail": 25
     },
@@ -452,5 +511,68 @@
     "step-budget.ts",
     "structure-core.ts",
     "tokenizer-core.ts"
-  ]
+  ],
+  "finalFrozenLayout": {
+    "path": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+    "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+    "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+    "status": "final-frozen-layout-v1",
+    "computedCounts": {
+      "K": 25,
+      "sourceCount86PlusK": 111,
+      "derivedCount4Times86PlusK": 444,
+      "actualSidecarTsCount": 111,
+      "distSidecarJsCount": 111,
+      "distAllFiles": 444,
+      "baseSidecarTsCountWithoutLexicon": 86,
+      "sidecarRootTsCount": 45,
+      "sidecarRootNewTsFilesCount": 0,
+      "sourceFormulaMatchesActual": true,
+      "derivedFormulaMatchesActual": true,
+      "formulaFamilyEvolution": [
+        {
+          "stage": "G0-H preview K=17 historical formula point",
+          "K": 17,
+          "sourceCount86PlusK": 103,
+          "derivedCount4Times86PlusK": 412,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U1 preview K=13 historical formula point",
+          "K": 13,
+          "sourceCount86PlusK": 99,
+          "derivedCount4Times86PlusK": 396,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U2 temporary K=18",
+          "K": 18,
+          "sourceCount86PlusK": 104,
+          "derivedCount4Times86PlusK": 416,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U3 temporary K=25",
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "FREEZE-LAYOUT final K=25",
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "sourceMatches": true,
+          "derivedMatches": true
+        }
+      ],
+      "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+    },
+    "note": "Formal FREEZE-LAYOUT manifest is the sole final layout authority; preview manifest remains historical input."
+  }
 }

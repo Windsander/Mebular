@@ -170,17 +170,20 @@ function deriveCanonicalComposition(packs: unknown, parserSemanticsHashOverride?
   };
 }
 
-function verifiedCompositionPayload(derived: CanonicalCompositionDerivation): Record<string, unknown> {
+function verifiedCompositionPayload(derived: CanonicalCompositionDerivation, parentHash: string | null = null): Record<string, unknown> {
+  const hasParent = typeof parentHash === 'string' && parentHash.length > 0;
   return {
     verifiedPackRecords: derived.packRecords,
     verifiedGrammarVersion: derived.grammarVersion,
     verifiedGrammarHash: derived.grammarHash,
     verifiedCompositionHash: derived.activeCompositionHash,
+    verifiedParentHash: hasParent ? parentHash : null,
     verifiedComposition: {
       compositionHash: derived.activeCompositionHash,
       grammarVersion: derived.grammarVersion,
       grammarHash: derived.grammarHash,
       packRecords: derived.packRecords,
+      ...(hasParent ? { declaredParentCompositionHash: parentHash } : {}),
     },
   };
 }
@@ -217,13 +220,25 @@ function resolveSeedEvidence(
   if (config.seedPackRecords !== undefined) {
     const records = canonicalPackRecordsArray(config.seedPackRecords);
     if (!records) return { ok: false, failure: 'SEED_PACK_RECORDS_INVALID' };
-    const seedRecords = activePackRecordsOf(SEED_PACKS);
-    const isSeed = canonicalJsonStrict(records) === canonicalJsonStrict(seedRecords);
+    const builtinSeedRecords = activePackRecordsOf(SEED_PACKS);
+    if (canonicalJsonStrict(records) !== canonicalJsonStrict(builtinSeedRecords)) {
+      return { ok: false, failure: 'SEED_PACK_RECORDS_NOT_BUILTIN_SEED' };
+    }
+    let parserSemanticsHash = config.parserSemanticsHash;
+    if (parserSemanticsHash === undefined) {
+      const compat = SEED_PACKS[0]?.compatibility;
+      parserSemanticsHash = compat && typeof compat.parserSemanticsHash === 'string' ? compat.parserSemanticsHash : undefined;
+    }
+    if (typeof parserSemanticsHash !== 'string' || !/^[0-9a-f]{64}$/.test(parserSemanticsHash)) {
+      return { ok: false, failure: 'SEED_PARSER_SEMANTICS_HASH_INVALID' };
+    }
+    const computedHash = computeActiveCompositionHashFromRecords(records, parserSemanticsHash, MERGE_SEMANTICS_VERSION);
+    if (computedHash !== seedHash) return { ok: false, failure: 'SEED_PACK_COMPOSITION_HASH_MISMATCH' };
     const seedMeta = seedGrammarMeta();
     return {
-      ok: true, records, compositionHash: seedHash,
-      grammarVersion: isSeed ? seedMeta.grammarVersion : NON_SEED_GRAMMAR_VERSION,
-      grammarHash: isSeed ? seedMeta.grammarHash : seedHash,
+      ok: true, records, compositionHash: computedHash,
+      grammarVersion: seedMeta.grammarVersion,
+      grammarHash: seedMeta.grammarHash,
     };
   }
   for (const packs of [config.basePacks, targetPacks]) {
@@ -366,7 +381,7 @@ export function createP14ActivationHook(config: IntegrityActivationHookConfig): 
         checks: verification.checks,
         boundTupleHash: verification.boundTupleHash,
         proofResultHash: verification.proofResultHash,
-        ...verifiedCompositionPayload(derived),
+        ...verifiedCompositionPayload(derived, parentHash),
         structuralProofSummary: structuralProof ? {
           classEligible: structuralProof.classEligible,
           effectiveReason: structuralProof.effectiveReason,
@@ -482,8 +497,11 @@ export function createP14RollbackTargetHook(config: IntegrityRollbackHookConfig)
         return { valid: false, failures: [`ROLLBACK_TARGET_STRUCTURAL_PROOF_RERUN_FAILED:${String((error as Error)?.message ?? error)}`] };
       }
       const parserSemanticsHash = derived.parserSemanticsHash!;
-      const parentHash = config.parentHash !== undefined ? config.parentHash
-        : (typeof context.declaredParentCompositionHash === 'string' ? context.declaredParentCompositionHash : null);
+      const parentHash = typeof context.targetDeclaredParentCompositionHash === 'string'
+        ? context.targetDeclaredParentCompositionHash
+        : (config.parentHash !== undefined
+          ? config.parentHash
+          : (typeof context.declaredParentCompositionHash === 'string' ? context.declaredParentCompositionHash : null));
       const tuple: MachineIntegrityBoundTuple = {
         packHash: derived.activeCompositionHash,
         parentHash,
@@ -518,7 +536,7 @@ export function createP14RollbackTargetHook(config: IntegrityRollbackHookConfig)
         checks: verification.checks,
         boundTupleHash: verification.boundTupleHash,
         proofResultHash: verification.proofResultHash,
-        ...verifiedCompositionPayload(derived),
+        ...verifiedCompositionPayload(derived, parentHash),
       };
     } catch (error) {
       return { valid: false, failures: [`ROLLBACK_HOOK_ERROR:${String((error as Error)?.message ?? error)}`] };

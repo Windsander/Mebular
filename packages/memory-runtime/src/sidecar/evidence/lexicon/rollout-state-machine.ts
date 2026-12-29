@@ -40,6 +40,7 @@ export interface SafeHookResult {
   readonly verifiedGrammarVersion?: unknown;
   readonly verifiedGrammarHash?: unknown;
   readonly verifiedCompositionHash?: unknown;
+  readonly verifiedParentHash?: unknown;
   readonly seedExempt?: boolean;
 }
 
@@ -302,6 +303,9 @@ function sanitizeComposition(target: Record<string, unknown>): RolloutCompositio
   };
   if (typeof target.grammarVersion === 'string') out.grammarVersion = target.grammarVersion;
   if (typeof target.grammarHash === 'string') out.grammarHash = target.grammarHash;
+  if (typeof target.declaredParentCompositionHash === 'string' && target.declaredParentCompositionHash.length > 0) {
+    out.declaredParentCompositionHash = target.declaredParentCompositionHash;
+  }
   if (Array.isArray(target.packRecords)) {
     out.packRecords = target.packRecords.map((r) => {
       if (!isObj(r)) return r;
@@ -424,7 +428,7 @@ export class RolloutStateMachine {
           ? ((result as { failures?: unknown[] }).failures ?? []).map(String) : [];
         const record = result as Record<string, unknown>;
         const extras: Record<string, unknown> = {};
-        for (const key of ['verifiedComposition', 'verifiedPackRecords', 'verifiedGrammarVersion', 'verifiedGrammarHash', 'verifiedCompositionHash', 'seedExempt']) {
+        for (const key of ['verifiedComposition', 'verifiedPackRecords', 'verifiedGrammarVersion', 'verifiedGrammarHash', 'verifiedCompositionHash', 'verifiedParentHash', 'seedExempt']) {
           if (record[key] !== undefined) extras[key] = deepClone(record[key]);
         }
         return { valid: true, failures, ...extras } as SafeHookResult;
@@ -599,9 +603,17 @@ export class RolloutStateMachine {
     if (raw.grammarHash !== undefined && typeof raw.grammarHash !== 'string') {
       return { ok: false, composition: null, failures: ['VERIFIED_GRAMMAR_HASH_INVALID'] };
     }
+    if (raw.declaredParentCompositionHash !== undefined && typeof raw.declaredParentCompositionHash !== 'string') {
+      return { ok: false, composition: null, failures: ['VERIFIED_DECLARED_PARENT_HASH_INVALID'] };
+    }
     const out: Record<string, unknown> = { compositionHash: expectedHash, packRecords: records };
     if (typeof raw.grammarVersion === 'string') out.grammarVersion = raw.grammarVersion;
     if (typeof raw.grammarHash === 'string') out.grammarHash = raw.grammarHash;
+    if (typeof raw.declaredParentCompositionHash === 'string' && raw.declaredParentCompositionHash.length > 0) {
+      out.declaredParentCompositionHash = raw.declaredParentCompositionHash;
+    } else if (typeof result.verifiedParentHash === 'string' && result.verifiedParentHash.length > 0) {
+      out.declaredParentCompositionHash = result.verifiedParentHash;
+    }
     return { ok: true, composition: out as RolloutComposition, failures: [] };
   }
 
@@ -619,6 +631,14 @@ export class RolloutStateMachine {
       if (typeof verified.grammarHash !== 'string' || target.grammarHash !== verified.grammarHash) failures.push('TARGET_GRAMMAR_HASH_MISMATCH');
     } else if (target.grammarHash !== undefined && target.grammarHash !== null) {
       failures.push('TARGET_GRAMMAR_HASH_MISMATCH');
+    }
+    if (typeof target.declaredParentCompositionHash === 'string') {
+      if (typeof verified.declaredParentCompositionHash !== 'string'
+        || target.declaredParentCompositionHash !== verified.declaredParentCompositionHash) {
+        failures.push('TARGET_DECLARED_PARENT_HASH_MISMATCH');
+      }
+    } else if (target.declaredParentCompositionHash !== undefined && target.declaredParentCompositionHash !== null) {
+      failures.push('TARGET_DECLARED_PARENT_HASH_MISMATCH');
     }
     return failures;
   }
@@ -646,6 +666,9 @@ export class RolloutStateMachine {
       // Seed target MUST materialize from constructor deep clone; never copy extra fields from disk.
       return { ok: true, materialized: deepClone(this.seedComposition), isSeed: true, failures: [] };
     }
+    const targetDeclaredParent = typeof target.declaredParentCompositionHash === 'string' && target.declaredParentCompositionHash.length > 0
+      ? { declaredParentCompositionHash: target.declaredParentCompositionHash, targetDeclaredParentCompositionHash: target.declaredParentCompositionHash }
+      : {};
     const integrity = this.safeCallHook(this.verifyRollbackTargetIntegrityHook, {
       phase: 'restore_from_disk',
       field,
@@ -655,6 +678,7 @@ export class RolloutStateMachine {
       targetCompositionHash: target.compositionHash,
       compositionHash: target.compositionHash,
       seedCompositionHash: this.seedCompositionHash,
+      ...targetDeclaredParent,
       nowEpochMs,
     });
     const activation = this.safeCallHook(this.verifyActivationCredentialHook, {
@@ -665,6 +689,7 @@ export class RolloutStateMachine {
       candidateComposition: target,
       candidateCompositionHash: target.compositionHash,
       seedCompositionHash: this.seedCompositionHash,
+      ...targetDeclaredParent,
       nowEpochMs,
     });
     const failures: string[] = [];
@@ -684,8 +709,11 @@ export class RolloutStateMachine {
         failures.push(...verified.failures.map((f) => `ACTIVATION_VERIFIED_COMPOSITION:${f}`));
       } else verifiedCompositions.push(verified.composition);
     }
+    if (failures.length > 0) {
+      return { ok: false, materialized: null, isSeed: false, failures };
+    }
     if (verifiedCompositions.length === 0) {
-      if (failures.length === 0) failures.push(`${field}:VERIFIED_COMPOSITION_REQUIRED`);
+      failures.push(`${field}:VERIFIED_COMPOSITION_REQUIRED`);
       return { ok: false, materialized: null, isSeed: false, failures };
     }
     if (verifiedCompositions.length > 1 && stableStringify(verifiedCompositions[0]) !== stableStringify(verifiedCompositions[1])) {
@@ -1002,6 +1030,8 @@ export class RolloutStateMachine {
         packRecords: extracted.composition.packRecords,
         ...(extracted.composition.grammarVersion !== undefined ? { grammarVersion: extracted.composition.grammarVersion } : {}),
         ...(extracted.composition.grammarHash !== undefined ? { grammarHash: extracted.composition.grammarHash } : {}),
+        ...(typeof extracted.composition.declaredParentCompositionHash === 'string'
+          ? { declaredParentCompositionHash: extracted.composition.declaredParentCompositionHash } : {}),
       } as RolloutComposition;
     }
     if (wasHalfOpen) this.halfOpenProbesUsed += 1;
@@ -1299,6 +1329,8 @@ export class RolloutStateMachine {
       candidateHash,
       fingerprint,
       declaredParentCompositionHash: declaredParent,
+      targetDeclaredParentCompositionHash: typeof target.declaredParentCompositionHash === 'string'
+        ? target.declaredParentCompositionHash : undefined,
       activeComposition: deepClone(this.activeComposition),
       activeCompositionHash: previousActiveHash,
       seedCompositionHash: this.seedCompositionHash,
@@ -1327,6 +1359,8 @@ export class RolloutStateMachine {
             packRecords: extracted.composition.packRecords,
             ...(extracted.composition.grammarVersion !== undefined ? { grammarVersion: extracted.composition.grammarVersion } : {}),
             ...(extracted.composition.grammarHash !== undefined ? { grammarHash: extracted.composition.grammarHash } : {}),
+            ...(typeof extracted.composition.declaredParentCompositionHash === 'string'
+              ? { declaredParentCompositionHash: extracted.composition.declaredParentCompositionHash } : {}),
           } as RolloutComposition;
         }
       }

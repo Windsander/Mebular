@@ -1,10 +1,10 @@
 {
   "schemaVersion": "g-u3-4-rollout-state-machine-fault-injection-storage-v1",
   "section": "G-U3-4",
-  "generatedAt": "2026-12-29T00:55:16.809Z",
+  "generatedAt": "2026-12-29T02:27:44.997Z",
   "pass": true,
-  "totalChecks": 33,
-  "passedChecks": 33,
+  "totalChecks": 35,
+  "passedChecks": 35,
   "failedChecks": [],
   "checks": [
     {
@@ -476,7 +476,7 @@
         "stateMode": "0600",
         "dirMode": "0700",
         "witnessSha": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-        "witnessMtimeMs": 1798505714790.5056,
+        "witnessMtimeMs": 1798511262539.6985,
         "witnessSize": 20
       }
     },
@@ -651,6 +651,52 @@
         "skipStatus": "rejected",
         "skipOk": false
       }
+    },
+    {
+      "id": "trackA-delta-p2-2-single-sided-malformed-verifiedComposition-fail-closed-and-seed-records-hash-binding",
+      "pass": true,
+      "detail": {
+        "singleReport": {
+          "restored": false,
+          "failClosedToSeed": true,
+          "persistedFileOverwritten": false,
+          "integrityVerified": false,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "seed-hash",
+          "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+          "failures": [
+            "ACTIVATION_VERIFIED_COMPOSITION:VERIFIED_COMPOSITION_HASH_MISMATCH"
+          ]
+        },
+        "seedBadHash": [
+          "SEED_EXEMPTION_SEED_PACK_COMPOSITION_HASH_MISMATCH"
+        ],
+        "seedBadRecords": [
+          "SEED_EXEMPTION_SEED_PACK_RECORDS_NOT_BUILTIN_SEED"
+        ]
+      }
+    },
+    {
+      "id": "trackA-delta-p2-3-parent-hash-promotion-persist-restore-official-hooks",
+      "pass": true,
+      "detail": {
+        "start": true,
+        "promote": "promoted_to_active",
+        "persistedParent": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+        "restore": {
+          "restored": true,
+          "failClosedToSeed": false,
+          "persistedFileOverwritten": false,
+          "integrityVerified": true,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "7dee143bd3a28d9f472e32cca213b47e1ef29d6f016c17e4c35ddb74b87bb4bc",
+          "reason": null,
+          "failures": []
+        },
+        "diskUnchanged": true
+      }
     }
   ],
   "eightFaultInjectionGroups": [
@@ -702,7 +748,7 @@
   },
   "storageZeroRewrite": {
     "sha256": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-    "mtimeMs": 1798505714790.5056,
+    "mtimeMs": 1798511262539.6985,
     "size": 20,
     "pass": true
   }

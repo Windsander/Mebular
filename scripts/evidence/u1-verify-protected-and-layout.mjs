@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ROOT, BASE_COMMIT, readJson, sha256Buffer, sha256File, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, BASE_COMMIT, AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256, readJson, sha256Buffer, sha256File, writeReport } from './u1-verify-lib.mjs';
 import {
   PROTECTED_FILE_PINS, ROLE_POLICY_REL, ROLE_POLICY_N1_SHA256,
   INTEGRATION_TEST_REL, INTEGRATION_TEST_N1_SHA256, INTEGRATION_TEST_BEFORE_SHA256,
@@ -71,7 +71,7 @@ for (const rel of unchangedTestFiles) {
   check(`unmodified-test-byte-identical:${rel}`, baseSha === nowSha, { baseSha, nowSha });
 }
 const migratedTests = [
-  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', '5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472'],
+  ['packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts', AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256],
   ['packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts', 'b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a'],
   ['packages/memory-runtime/tests/sidecar/evidence-properties.test.ts', 'c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7'],
   ['packages/memory-runtime/tests/sidecar/evidence-perf.test.ts', '80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d'],

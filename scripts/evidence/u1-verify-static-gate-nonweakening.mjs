@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { ROOT, BASE_COMMIT, sha256File, writeReport } from './u1-verify-lib.mjs';
+import { ROOT, BASE_COMMIT, AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256, sha256File, writeReport } from './u1-verify-lib.mjs';
 
 const JEST_BIN = path.join(ROOT, 'node_modules/jest/bin/jest.js');
 const STATIC_TEST_REL = 'packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts';
@@ -97,13 +97,8 @@ scenarios.mutBOnBaseline = runStaticGate(baseMutB, 'mutB-baseline');
 scenarios.mutBOnU1 = runStaticGate(u1MutB, 'mutB-u1');
 
 const currentStaticGateSha = sha256File(path.join(ROOT, STATIC_TEST_REL));
-let n1StaticGateSha = null;
-try {
-  const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json'), 'utf8'));
-  const matches = (ledger.changedFiles || []).filter((entry) => entry && entry.relativePath === STATIC_TEST_REL);
-  if (matches.length === 1 && typeof matches[0].sha256AfterN1 === 'string') n1StaticGateSha = matches[0].sha256AfterN1;
-} catch { n1StaticGateSha = null; }
-const staticGateTestFileSha256MatchesN1 = n1StaticGateSha !== null && currentStaticGateSha === n1StaticGateSha;
+const authorizedStaticGateSha = AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256;
+const staticGateTestFileSha256MatchesAuthorizedPin = currentStaticGateSha === authorizedStaticGateSha;
 const expected = {
   cleanControlBaseline: scenarios.cleanControlBaseline.jestExitCode === 0 && scenarios.cleanControlBaseline.numPassedTests === 1,
   cleanControlU1: scenarios.cleanControlU1.jestExitCode === 0 && scenarios.cleanControlU1.numPassedTests === 1,
@@ -111,20 +106,21 @@ const expected = {
   mutAOnU1: scenarios.mutAOnU1.jestExitCode !== 0 && scenarios.mutAOnU1.numFailedTests === 1,
   mutBOnBaseline: scenarios.mutBOnBaseline.jestExitCode !== 0 && scenarios.mutBOnBaseline.numFailedTests === 1,
   mutBOnU1: scenarios.mutBOnU1.jestExitCode !== 0 && scenarios.mutBOnU1.numFailedTests === 1,
-  staticGateTestFileSha256MatchesN1,
+  staticGateTestFileSha256MatchesAuthorizedPin,
 };
 const report = {
   schemaVersion: 'u1-static-gate-nonweakening-report-v1',
   testFilePath: STATIC_TEST_REL,
   staticGateTestFileSha256: currentStaticGateSha,
-  staticGateTestFileN1PinnedSha256: n1StaticGateSha,
-  staticGateTestFileSha256MatchesN1,
-  lintFixNote: 'N1 naming refresh updated identifiers/pins in the migrated static gate; A/B scenarios re-run against baseline and N1 test files.',
+  staticGateTestFileAuthorizedMigratedPinSha256: authorizedStaticGateSha,
+  staticGateTestFileSha256MatchesAuthorizedPin,
+  staticGateAuthorizedPinSource: 'scripts/evidence/u1-verify-lib.mjs#AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256 (shared with u1-verify-protected-and-layout.mjs)',
+  lintFixNote: 'Authorized U3-migrated static-gate test pin (shared AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256) verified against the current test file; A/B scenarios re-run against baseline and migrated U1 test files.',
   scenarios,
   summary: expected,
   pass: Object.values(expected).every(Boolean),
 };
 const out = writeReport('docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json', report);
-console.log(JSON.stringify({ pass: report.pass, summary: expected, staticGateTestFileSha256MatchesN1: report.staticGateTestFileSha256MatchesN1, report: path.relative(ROOT, out) }, null, 2));
+console.log(JSON.stringify({ pass: report.pass, summary: expected, staticGateTestFileSha256MatchesAuthorizedPin: report.staticGateTestFileSha256MatchesAuthorizedPin, report: path.relative(ROOT, out) }, null, 2));
 try { fs.rmSync(work, { recursive: true, force: true }); } catch {}
 process.exit(report.pass ? 0 : 1);

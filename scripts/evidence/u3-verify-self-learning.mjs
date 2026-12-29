@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -467,6 +468,43 @@ function makeSection(schemaVersion, section) {
   check('trackA-p2-1-pure-js-gate-entry-enums-parity-with-ajv',
     enumResults.every((r) => r.ok),
     { enumResults });
+  const deltaP21Mutations = [
+    (p) => { p.delta.newEntry.surfaces = []; return 'SCHEMA_INVALID:newEntry.surfaces'; },
+    (p) => {
+      p.delta.newEntry.blockerSpec = { code: 'URL', scope: 'formatting', offsetMode: 'match-start', condition: { op: 'bogus-op', args: [], params: {} } };
+      return 'SCHEMA_INVALID:newEntry.blockerSpec.condition.op';
+    },
+    (p) => {
+      p.delta.newEntry.blockerSpec = { code: 'URL', scope: 'formatting', offsetMode: 'match-start', condition: {} };
+      return 'SCHEMA_INVALID:newEntry.blockerSpec.condition.op';
+    },
+    (p) => {
+      p.delta.newEntry.template = {
+        patternId: 'tpl.auto.test', profile: 'assertion', outcome: 'direct', ruleCode: 'S1_FIRST_PERSON_ASSERTION',
+        priority: 1, pattern: { op: 'bogus-op', args: [] }, slots: [], legacySummary: null,
+      };
+      return 'SCHEMA_INVALID:newEntry.template.pattern.op';
+    },
+    (p) => {
+      p.delta.newEntry.template = {
+        patternId: 'tpl.auto.test', profile: 'assertion', outcome: 'direct', ruleCode: 'S1_FIRST_PERSON_ASSERTION',
+        priority: 1,
+        pattern: { op: 'builtin-predicate', args: [], params: { builtinId: 'evidence.pos.s1-en', ints: [] }, extraBool: true },
+        slots: [], legacySummary: null,
+      };
+      return 'SCHEMA_INVALID:newEntry.template.pattern_additional_property:extraBool';
+    },
+  ];
+  const deltaP21Results = deltaP21Mutations.map((mutate) => {
+    const mutated = clone(builtForNested.proposal);
+    const expected = mutate(mutated);
+    const pure = pg.validateProposalGate(mutated, { nowEpochMs: 2000, ajv: false, grayObservationLanguages: ['fr'] });
+    const ajv = pg.validateProposalGate(mutated, { nowEpochMs: 2000, ajv: true, grayObservationLanguages: ['fr'] });
+    return { expected, ok: pure.ok === false && ajv.ok === false && pure.failures.join('\n').includes(expected) };
+  });
+  check('trackA-delta-p2-1-pure-js-gate-surfaces-blocker-ast-template-pattern-parity',
+    deltaP21Results.every((r) => r.ok),
+    { deltaP21Results });
   // Track B P1-5: canonical proposal without packs must fail closed at gate and store.
   const canonicalProposal = validProposal();
   const canonicalNoPacks = pg.validateProposalGate(canonicalProposal, { nowEpochMs: 2000 });
@@ -1331,6 +1369,92 @@ function makeSection(schemaVersion, section) {
     && taSkipStore.getRecords().every((r) => r.status !== 'admitted'),
     { rejectedReason: taRejected.record?.failureReason, skipStatus: taSkipRes.record?.status, skipOk: taSkipRes.ok });
 
+  // Track A delta P2-2: single-sided malformed verifiedComposition must fail-closed; seedPackRecords mismatch rejected.
+  const taSingleDir = tempDir('u3-evidence-ta-p22-single-');
+  const taSinglePath = path.join(taSingleDir, 'state.json');
+  fs.writeFileSync(taSinglePath, JSON.stringify({
+    schemaVersion: 'unified-lexicon-rollout-machine-state-v1', state: 'idle', seq: 1,
+    activeComposition: CAND, activeCompositionHash: CAND.compositionHash, lastVerifiedStableAnchor: CAND,
+    rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+    cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+  }));
+  const taSingleBefore = taSnapshot(taSinglePath);
+  const taSingleMachine = new rsm.RolloutStateMachine({
+    statePath: taSinglePath, seedComposition: SEED, now: () => 1000000,
+    verifyActivationCredential: () => ({ valid: true, verifiedComposition: { compositionHash: '0'.repeat(64), packRecords: 'not-an-array' } }),
+    verifyRollbackTargetIntegrity: (ctx) => verifiedHookResult(ctx),
+  });
+  const taSeedBadHash = sld.createP14RollbackTargetHook({
+    allowSeedExemption: true, seedCompositionHash: 'non-seed-hash', seedPackRecords: taSeedRecords,
+  })({ targetCompositionHash: 'non-seed-hash', target: { compositionHash: 'non-seed-hash', packRecords: taSeedRecords } });
+  const taSeedBadRecords = sld.createP14RollbackTargetHook({
+    allowSeedExemption: true, seedCompositionHash: taSeedHash,
+    seedPackRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }],
+  })({ targetCompositionHash: taSeedHash, target: { compositionHash: taSeedHash, packRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }] } });
+  check('trackA-delta-p2-2-single-sided-malformed-verifiedComposition-fail-closed-and-seed-records-hash-binding',
+    taSingleMachine.lastRestoreReport?.restored === false && taSingleMachine.lastRestoreReport?.failClosedToSeed === true
+    && taSingleMachine.lastRestoreReport?.integrityVerified === false && taSingleMachine.lastRestoreReport?.persistedFileOverwritten === false
+    && taSame(taSinglePath, taSingleBefore) && taSingleMachine.activeCompositionHash === SEED.compositionHash
+    && taSeedBadHash.valid === false && taSeedBadRecords.valid === false,
+    { singleReport: taSingleMachine.lastRestoreReport, seedBadHash: taSeedBadHash.failures, seedBadRecords: taSeedBadRecords.failures });
+  // Track A delta P2-3: non-null parentHash credential promotion persists parent and restarts via official hooks.
+  const taParentTuple = { ...taTuple, parentHash: taSeedHash };
+  const taParentCred = ic.createMachineIntegrityCredential({ keyPath: taKey.keyPath, issuedAtEpochMs: 1000, tuple: taParentTuple });
+  const taParentActivation = sld.createP14ActivationHook({ ...taBaseCfg, credential: taParentCred, getCandidatePacks: () => taAltered });
+  const taParentRollback = sld.createP14RollbackTargetHook({
+    ...taBaseCfg, credential: taParentCred, targetPacksByCompositionHash: { [taTargetHash]: taAltered },
+  });
+  let taParentNow = 1000000;
+  const taParentPath = path.join(tempDir('u3-evidence-ta-p23-parent-'), 'state.json');
+  const taParentMachine = new rsm.RolloutStateMachine({
+    statePath: taParentPath, seedComposition: taSeedComp, now: () => taParentNow, autoRestore: false,
+    verifyActivationCredential: (ctx) => taParentActivation(ctx),
+    verifyRollbackTargetIntegrity: (ctx) => taParentRollback(ctx),
+  });
+  const taParentStart = taParentMachine.startRollout({
+    composition: taTargetComp, fingerprint: 'parent-fp', declaredParentCompositionHash: taSeedHash,
+  }, taParentNow);
+  for (let i = 0; i < 2000; i += 1) {
+    const r = taParentMachine.recordPairedObservation({
+      inputHash: `parent-shadow-${i}`, baselineOutcome: 'undecided', candidateOutcome: 'undecided',
+      cohort: 'cohort-1', valuePresent: i < 500,
+    }, taParentNow);
+    if (!r.accepted) throw new Error('parent shadow rejected');
+  }
+  taParentMachine.advance(taParentNow);
+  let taParentStepAdvance = null;
+  for (const [eligible, dwell] of [[1000, 600000], [5000, 1800000], [10000, 3600000]]) {
+    for (let i = 0; i < eligible; i += 1) {
+      const r = taParentMachine.recordPairedObservation({
+        inputHash: `parent-c-${eligible}-${i}`, baselineOutcome: 'undecided', candidateOutcome: 'undecided', cohort: 'cohort-1',
+      }, taParentNow);
+      if (!r.accepted) throw new Error('parent canary rejected');
+    }
+    taParentNow += dwell;
+    taParentStepAdvance = taParentMachine.advance(taParentNow);
+  }
+  const taParentPromote = taParentStepAdvance;
+  const taParentPersisted = JSON.parse(fs.readFileSync(taParentPath, 'utf8'));
+  const taParentBefore = taSnapshot(taParentPath);
+  const taParentRestarted = new rsm.RolloutStateMachine({
+    statePath: taParentPath, seedComposition: taSeedComp, now: () => 1000000,
+    verifyActivationCredential: (ctx) => taParentActivation(ctx),
+    verifyRollbackTargetIntegrity: (ctx) => taParentRollback(ctx),
+  });
+  check('trackA-delta-p2-3-parent-hash-promotion-persist-restore-official-hooks',
+    taParentStart.accepted === true && taParentPromote.action === 'promoted_to_active'
+    && taParentMachine.activeCompositionHash === taTargetHash
+    && taParentPersisted.activeComposition?.declaredParentCompositionHash === taSeedHash
+    && taParentPersisted.lastVerifiedStableAnchor?.declaredParentCompositionHash === taSeedHash
+    && taParentRestarted.lastRestoreReport?.restored === true
+    && taParentRestarted.lastRestoreReport?.failClosedToSeed === false
+    && taParentRestarted.lastRestoreReport?.integrityVerified === true
+    && taParentRestarted.lastRestoreReport?.persistedFileOverwritten === false
+    && taParentRestarted.activeCompositionHash === taTargetHash
+    && taParentRestarted.activeComposition.declaredParentCompositionHash === taSeedHash
+    && taSame(taParentPath, taParentBefore),
+    { start: taParentStart.accepted, promote: taParentPromote.action, persistedParent: taParentPersisted.activeComposition?.declaredParentCompositionHash, restore: taParentRestarted.lastRestoreReport, diskUnchanged: taSame(taParentPath, taParentBefore) });
+
   writeJson('g-u3-4-rollout-state-machine-fault-injection-storage.json', s.finish({
     eightFaultInjectionGroups: faultResults,
     cohortOverflow: { requiredTrackedMax: 128, overflowAt129: true, globalTotalsNeverUndercount: true },
@@ -1609,6 +1733,30 @@ function makeSection(schemaVersion, section) {
     protectedLedgerValidation.ok && protectedLedgerValidation.sha256 === ZERO_CHANGE_PROTECTED_LEDGER_SHA256
     && protectedFiles.every((p) => p.pass) && fixtures.every((p) => p.pass) && frozenDocs.every((p) => p.pass) && pins.every((p) => p.pass),
     { ledgerOk: protectedLedgerValidation.ok, ledgerSha256: protectedLedgerValidation.sha256, protectedFiles, fixtures, frozenDocs, pins });
+  // Honest N1 historical oracle: 71 changedFiles sha256AfterN1 must equal real N1 tip ca48adbe blobs; historical summary provenance intact.
+  const n1LedgerRel = 'docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json';
+  const n1SummaryRel = 'docs/design/0.4.0-unified-lexicon/n1/n1-verification-summary.json';
+  const n1Ledger = JSON.parse(fs.readFileSync(path.join(ROOT, n1LedgerRel), 'utf8'));
+  const n1Summary = JSON.parse(fs.readFileSync(path.join(ROOT, n1SummaryRel), 'utf8'));
+  let n1BlobMatches = 0;
+  const n1MissingPaths = [];
+  for (const entry of n1Ledger.changedFiles ?? []) {
+    try {
+      const buf = execFileSync('git', ['show', `ca48adbe4a2a6682ba98ed07ca053c680389cdb7:${entry.relativePath}`], { cwd: ROOT, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+      if (shaBuf(buf) === entry.sha256AfterN1) n1BlobMatches += 1;
+      else n1MissingPaths.push(entry.relativePath);
+    } catch { n1MissingPaths.push(entry.relativePath); }
+  }
+  const n1LedgerSha = shaFile(n1LedgerRel);
+  const n1SummarySha = shaFile(n1SummaryRel);
+  check('honest-n1-ledger-71-of-71-matches-ca48adbe-and-historical-summary-preserved',
+    (n1Ledger.changedFiles ?? []).length === 71 && n1BlobMatches === 71 && n1MissingPaths.length === 0
+    && n1Ledger.u2Refresh !== undefined && n1Ledger.u3Refresh !== undefined
+    && n1Summary.nonGoalBoundaries !== undefined && n1Summary.u2Refresh !== undefined && n1Summary.u3Refresh !== undefined
+    && n1Summary.evidenceCommitSemantics?.codeCommitTestedByCleanArchive === 'f5ef8af6e6c00016d8758fb6391feecbd040c1ee'
+    && n1Summary.evidenceCommitSemantics?.verifyManifestCommit === '24d1f12e9696276070af88ed668aa9cbbcd3ce52'
+    && n1Summary.evidence?.cleanArchive?.commitSha === 'f5ef8af6e6c00016d8758fb6391feecbd040c1ee',
+    { n1LedgerSha, n1SummarySha, changedFiles: (n1Ledger.changedFiles ?? []).length, n1BlobMatches, n1MissingPaths: n1MissingPaths.slice(0, 5), summaryCommit: n1Summary.evidenceCommitSemantics?.codeCommitTestedByCleanArchive });
   writeJson('layout-verification.json', s.finish({
     temporaryK: lexiconModules.length,
     lexiconModules,

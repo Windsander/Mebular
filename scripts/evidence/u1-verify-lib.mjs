@@ -12,6 +12,7 @@ export const BASE_COMMIT = '5f55d1d39636114cbca6a3cadbd0eb158008237b';
 export const EVIDENCE_DIR = path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/u1');
 export const N1_RULE_PREFIX = 'evidence-auth-v1:';
 export const N1_GRAMMAR_VERSION = 'evidence-grammar-v4';
+export const AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256 = '5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472';
 const BASELINE_RULE_PREFIX = 'b1-auth-v1:';
 const BASELINE_GRAMMAR_VERSION = 'b1-evidence-grammar-v4';
 export function n1RuleIdToBaseline(ruleId) {

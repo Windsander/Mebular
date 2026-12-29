@@ -395,6 +395,75 @@ const ENTRY_BLOCKER_PHASE_VALUES = new Set(['valuePre', 'formatting', 'extraUnan
 const ENTRY_STEM_TRANSFORM_VALUES = new Set(['strip-form', 'append-e', 'undouble-final']);
 const ENTRY_UNICODE_PROPERTY_VALUES = new Set(['White_Space', 'M', 'Cf', 'Lu', 'Ll', 'L', 'N', 'Nd', 'S', 'Script=Han', 'Script=Latin', 'Script=Hiragana', 'Script=Katakana', 'Extended_Pictographic', 'Emoji_Modifier', 'Regional_Indicator']);
 
+const AST_OP_VALUES = new Set(['seq', 'alt', 'not', 'ref-set', 'ref-category', 'ref-char-class', 'ref-category-list', 'ref-template', 'builtin-predicate', 'cond-sentence-cue-absent', 'cond-text-cue-absent', 'cond-token-in-category', 'cond-value-blocked', 'cond-value-not-blocked', 'cond-slot-matches-value', 'cond-surface-in-set', 'cond-clause-value-present', 'cond-sentence-value-present', 'cond-profile-is']);
+const AST_REF_OPS = new Set(['ref-set', 'ref-category', 'ref-char-class', 'ref-category-list', 'ref-template']);
+const BOOLEAN_AST_OP_VALUES = new Set(['seq', 'alt', 'not', 'cond-sentence-cue-absent', 'cond-text-cue-absent', 'cond-token-in-category', 'cond-value-blocked', 'cond-value-not-blocked', 'cond-slot-matches-value', 'cond-surface-in-set', 'cond-clause-value-present', 'cond-sentence-value-present', 'cond-profile-is', 'builtin-predicate']);
+const BOOLEAN_BUILTIN_VALUES = new Set(['evidence.pos.s1-en', 'evidence.pos.s1-zh', 'evidence.pos.s2-en', 'evidence.pos.s2-zh', 'evidence.pos.s3-en', 'evidence.pos.s3-zh', 'evidence.pos.s4-combined', 'evidence.pos.s4-en', 'evidence.pos.s4-zh', 'evidence.pos.s6-en', 'evidence.pos.s6-zh']);
+const BLOCKER_BUILTIN_VALUES = new Set(['evidence.blk.anaphor', 'evidence.blk.bracket', 'evidence.blk.conditional', 'evidence.blk.first-person-marker', 'evidence.blk.generic-you', 'evidence.blk.glued-or-trailing-gerund', 'evidence.blk.han-third-party', 'evidence.blk.history', 'evidence.blk.modal', 'evidence.blk.negation', 'evidence.blk.passive-by', 'evidence.blk.perception', 'evidence.blk.plain-nonempty-or-value', 'evidence.blk.possessive-owner', 'evidence.blk.prep-attribution', 'evidence.blk.question', 'evidence.blk.reason', 'evidence.blk.report-verb', 'evidence.blk.schema-head-ref', 'evidence.blk.third-party-after-conj', 'evidence.blk.third-party-signal', 'evidence.blk.unsupported', 'evidence.blk.value-blocked-param', 'evidence.blk.vendor-origin', 'evidence.blk.zh-attr-prep', 'evidence.blk.zh-first-person-third-party', 'evidence.blk.zh-third-party-attr', 'evidence.fmt.blockquote', 'evidence.fmt.colon', 'evidence.fmt.external-source', 'evidence.fmt.fence', 'evidence.fmt.quoted-any', 'evidence.fmt.quoted-full', 'evidence.fmt.structured-start', 'evidence.fmt.tool-payload', 'evidence.fmt.url']);
+const AST_PARAM_KEYS = ['intParam0', 'intParam1', 'boolParam0', 'boolParam1', 'mode', 'builtinId', 'ints', 'flags'];
+const AST_PARAM_MODE_VALUES = new Set(['default', 'allow-schema-suffix', 'disallow-schema-suffix', 'strict-compact-eq', 'sentence-start', 'clause-start', 'token-start', 'after-token-end', 'between-tokens', 'exclude-value-tokens', 'include-value-tokens', 'non-value-non-punct', 'token-norm', 'plain-token-index', 'value-param', 'text', 'trimmed', 'slot-text', 'predicate-boolean', 'assertion', 'skill']);
+const ALL_BUILTIN_UTF8 = new Set([...BOOLEAN_BUILTIN_VALUES, ...BLOCKER_BUILTIN_VALUES, 'evidence.soft.ambiguous-coord', 'evidence.soft.bare-evaluation', 'evidence.soft.loose-possessive']);
+
+function validateAstNodePure(node: unknown, label: string, mode: 'blocker' | 'boolean' | 'pattern', errors: string[], depth = 0): void {
+  if (depth > 8) { errors.push(`SCHEMA_INVALID:${label}.depth`); return; }
+  if (!isObj(node)) { errors.push(`SCHEMA_INVALID:${label}`); return; }
+  const allowedKeys = ['op', 'ref', 'args', 'min', 'max', 'slot', 'params'];
+  for (const k of Object.keys(node)) if (!allowedKeys.includes(k)) errors.push(`SCHEMA_INVALID:${label}_additional_property:${k}`);
+  if (typeof node.op !== 'string' || !AST_OP_VALUES.has(node.op)) {
+    errors.push(`SCHEMA_INVALID:${label}.op`);
+    return;
+  }
+  const op = node.op;
+  if (mode === 'boolean' && !BOOLEAN_AST_OP_VALUES.has(op)) errors.push(`SCHEMA_INVALID:${label}.op`);
+  if (mode === 'blocker' && op !== 'builtin-predicate') errors.push(`SCHEMA_INVALID:${label}.op`);
+  if (AST_REF_OPS.has(op)) {
+    if (typeof node.ref !== 'string' || node.ref.length === 0 || node.ref.length > 192) errors.push(`SCHEMA_INVALID:${label}.ref`);
+    else if (op === 'ref-category' || op === 'ref-category-list') {
+      if (!/^[a-z][a-zA-Z0-9._:-]{1,127}$/.test(node.ref)) errors.push(`SCHEMA_INVALID:${label}.ref`);
+    } else if (!/^([a-z][a-z0-9.-]{1,63}#)?[a-z][a-zA-Z0-9._:-]{1,127}$/.test(node.ref)) errors.push(`SCHEMA_INVALID:${label}.ref`);
+    if (node.args !== undefined && (!Array.isArray(node.args) || node.args.length !== 0)) errors.push(`SCHEMA_INVALID:${label}.args`);
+  }
+  if (node.ref !== undefined && (typeof node.ref !== 'string' || node.ref.length > 192)) errors.push(`SCHEMA_INVALID:${label}.ref`);
+  if (node.args !== undefined) {
+    if (!Array.isArray(node.args) || node.args.length > 32) errors.push(`SCHEMA_INVALID:${label}.args`);
+    else {
+      if ((op === 'seq' || op === 'alt') && node.args.length < 1) errors.push(`SCHEMA_INVALID:${label}.args`);
+      if (op === 'not' && node.args.length !== 1) errors.push(`SCHEMA_INVALID:${label}.args`);
+      const childMode: 'boolean' | 'pattern' = mode === 'boolean' && (op === 'seq' || op === 'alt' || op === 'not') ? 'boolean' : 'pattern';
+      for (let i = 0; i < node.args.length; i += 1) validateAstNodePure(node.args[i], `${label}.args[${i}]`, childMode, errors, depth + 1);
+    }
+  } else if (op === 'seq' || op === 'alt' || op === 'not' || op === 'builtin-predicate' || op.startsWith('cond-')) {
+    errors.push(`SCHEMA_INVALID:${label}_missing:args`);
+  }
+  if (node.min !== undefined && (!isSafeInt(node.min) || node.min < 0 || node.min > 64)) errors.push(`SCHEMA_INVALID:${label}.min`);
+  if (node.max !== undefined && (!isSafeInt(node.max) || node.max < 0 || node.max > 64)) errors.push(`SCHEMA_INVALID:${label}.max`);
+  if (node.slot !== undefined && (typeof node.slot !== 'string' || !/^[A-Z][A-Z0-9_]{0,31}$/.test(node.slot))) errors.push(`SCHEMA_INVALID:${label}.slot`);
+  if (node.params !== undefined) {
+    if (!isObj(node.params)) errors.push(`SCHEMA_INVALID:${label}.params`);
+    else {
+      for (const k of Object.keys(node.params)) if (!AST_PARAM_KEYS.includes(k)) errors.push(`SCHEMA_INVALID:${label}.params_additional_property:${k}`);
+      const p = node.params;
+      if (hasOwn(p, 'intParam0') && (!isSafeInt(p.intParam0) || p.intParam0 < 0 || p.intParam0 > 8192)) errors.push(`SCHEMA_INVALID:${label}.params.intParam0`);
+      if (hasOwn(p, 'intParam1') && (!isSafeInt(p.intParam1) || p.intParam1 < 0 || p.intParam1 > 8192)) errors.push(`SCHEMA_INVALID:${label}.params.intParam1`);
+      if (hasOwn(p, 'boolParam0') && typeof p.boolParam0 !== 'boolean') errors.push(`SCHEMA_INVALID:${label}.params.boolParam0`);
+      if (hasOwn(p, 'boolParam1') && typeof p.boolParam1 !== 'boolean') errors.push(`SCHEMA_INVALID:${label}.params.boolParam1`);
+      if (hasOwn(p, 'mode') && (typeof p.mode !== 'string' || !AST_PARAM_MODE_VALUES.has(p.mode))) errors.push(`SCHEMA_INVALID:${label}.params.mode`);
+      if (hasOwn(p, 'builtinId') && (typeof p.builtinId !== 'string' || !ALL_BUILTIN_UTF8.has(p.builtinId))) errors.push(`SCHEMA_INVALID:${label}.params.builtinId`);
+      if (hasOwn(p, 'ints') && (!Array.isArray(p.ints) || p.ints.length > 16 || !p.ints.every((x) => isSafeInt(x) && x >= 0 && x <= 8192))) errors.push(`SCHEMA_INVALID:${label}.params.ints`);
+      if (hasOwn(p, 'flags') && (!Array.isArray(p.flags) || p.flags.length > 8 || !p.flags.every((x) => typeof x === 'boolean'))) errors.push(`SCHEMA_INVALID:${label}.params.flags`);
+    }
+  }
+  if (op === 'builtin-predicate') {
+    if (!isObj(node.params)) errors.push(`SCHEMA_INVALID:${label}_missing:params`);
+    else {
+      if (typeof node.params.builtinId !== 'string') errors.push(`SCHEMA_INVALID:${label}_missing:params.builtinId`);
+      if (!Array.isArray(node.params.ints)) errors.push(`SCHEMA_INVALID:${label}_missing:params.ints`);
+      if (mode === 'boolean' && typeof node.params.builtinId === 'string' && !BOOLEAN_BUILTIN_VALUES.has(node.params.builtinId)) errors.push(`SCHEMA_INVALID:${label}.params.builtinId`);
+      if (mode === 'blocker' && typeof node.params.builtinId === 'string' && !BLOCKER_BUILTIN_VALUES.has(node.params.builtinId)) errors.push(`SCHEMA_INVALID:${label}.params.builtinId`);
+    }
+  }
+}
+
 function validateEntryPure(entry: Record<string, unknown>): string[] {
   const errors: string[] = [];
   const required = ['id', 'version', 'order', 'lang', 'kind', 'category', 'surfaces', 'match', 'tokenization', 'polarity', 'role', 'priority', 'budget', 'provenance'];
@@ -406,7 +475,7 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
   if (typeof entry.lang !== 'string' || !PROPOSAL_LANG_RE.test(entry.lang)) errors.push('SCHEMA_INVALID:newEntry.lang');
   if (typeof entry.kind !== 'string' || !ENTRY_KINDS.has(entry.kind)) errors.push('SCHEMA_INVALID:newEntry.kind');
   if (typeof entry.category !== 'string' || !/^[a-z][a-zA-Z0-9._-]{0,63}$/.test(entry.category)) errors.push('SCHEMA_INVALID:newEntry.category');
-  if (!Array.isArray(entry.surfaces) || entry.surfaces.length > 256 || !entry.surfaces.every((s) => typeof s === 'string' && s.length <= 256)) errors.push('SCHEMA_INVALID:newEntry.surfaces');
+  if (!Array.isArray(entry.surfaces) || entry.surfaces.length < 1 || entry.surfaces.length > 256 || !entry.surfaces.every((s) => typeof s === 'string' && s.length >= 1 && s.length <= 256)) errors.push('SCHEMA_INVALID:newEntry.surfaces');
   if (typeof entry.polarity !== 'string' || !ENTRY_POLARITY_VALUES.has(entry.polarity)) errors.push('SCHEMA_INVALID:newEntry.polarity');
   if (typeof entry.role !== 'string' || !ENTRY_ROLE_VALUES.has(entry.role)) errors.push('SCHEMA_INVALID:newEntry.role');
   if (!isSafeInt(entry.priority) || entry.priority < 0 || entry.priority > 10000) errors.push('SCHEMA_INVALID:newEntry.priority');
@@ -504,6 +573,7 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
       if (typeof tpl.ruleCode !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(tpl.ruleCode)) errors.push('SCHEMA_INVALID:newEntry.template.ruleCode');
       if (!isSafeInt(tpl.priority) || tpl.priority < 1 || tpl.priority > 10000) errors.push('SCHEMA_INVALID:newEntry.template.priority');
       if (!isObj(tpl.pattern)) errors.push('SCHEMA_INVALID:newEntry.template.pattern');
+      else validateAstNodePure(tpl.pattern, 'newEntry.template.pattern', 'boolean', errors);
       if (!Array.isArray(tpl.slots) || tpl.slots.length > 16) errors.push('SCHEMA_INVALID:newEntry.template.slots');
       else for (let i = 0; i < tpl.slots.length; i += 1) {
         const slot = tpl.slots[i];
@@ -529,6 +599,7 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
       if (typeof bs.scope !== 'string' || !ENTRY_BLOCKER_SCOPE_VALUES.has(bs.scope)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.scope');
       if (typeof bs.offsetMode !== 'string' || !ENTRY_BLOCKER_OFFSET_VALUES.has(bs.offsetMode)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.offsetMode');
       if (!isObj(bs.condition)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.condition');
+      else validateAstNodePure(bs.condition, 'newEntry.blockerSpec.condition', 'blocker', errors);
       if (hasOwn(bs, 'requiresProfile') && (typeof bs.requiresProfile !== 'string' || !ENTRY_BLOCKER_PROFILE_VALUES.has(bs.requiresProfile))) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.requiresProfile');
       if (hasOwn(bs, 'phase') && (typeof bs.phase !== 'string' || !ENTRY_BLOCKER_PHASE_VALUES.has(bs.phase))) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.phase');
       if (hasOwn(bs, 'altCodes') && (!Array.isArray(bs.altCodes) || bs.altCodes.length > 4 || new Set(bs.altCodes).size !== bs.altCodes.length || !bs.altCodes.every((x) => typeof x === 'string' && CANONICAL_BLOCKER_CODES.includes(x)))) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.altCodes');
@@ -859,6 +930,10 @@ function classifyNonSurfaceString(
       }
       if (section === 'provenance' && key === 'sourceRef') {
         if (!PROPOSAL_SURFACE_CHARSET_RE.test(value)) errors.push(`PROPOSAL_STRUCTURED_IDENTIFIER_INVALID:${path}`);
+        return;
+      }
+      if (key === 'op') {
+        if (!AST_OP_VALUES.has(value)) errors.push(`PROPOSAL_SCHEMA_ENUM_INVALID:${path}`);
         return;
       }
       if (ENTRY_ENUM_STRINGS.has(value)) return;

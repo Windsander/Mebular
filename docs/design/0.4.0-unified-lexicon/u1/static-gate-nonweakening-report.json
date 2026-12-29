@@ -2,9 +2,10 @@
   "schemaVersion": "u1-static-gate-nonweakening-report-v1",
   "testFilePath": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
   "staticGateTestFileSha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
-  "staticGateTestFileN1PinnedSha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
-  "staticGateTestFileSha256MatchesN1": true,
-  "lintFixNote": "N1 naming refresh updated identifiers/pins in the migrated static gate; A/B scenarios re-run against baseline and N1 test files.",
+  "staticGateTestFileAuthorizedMigratedPinSha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+  "staticGateTestFileSha256MatchesAuthorizedPin": true,
+  "staticGateAuthorizedPinSource": "scripts/evidence/u1-verify-lib.mjs#AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256 (shared with u1-verify-protected-and-layout.mjs)",
+  "lintFixNote": "Authorized U3-migrated static-gate test pin (shared AUTHORIZED_MIGRATED_STATIC_GATE_TEST_SHA256) verified against the current test file; A/B scenarios re-run against baseline and migrated U1 test files.",
   "scenarios": {
     "cleanControlBaseline": {
       "label": "clean-baseline",
@@ -12,7 +13,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 6115,
+      "durationMs": 5754,
       "failedMessageSample": ""
     },
     "cleanControlU1": {
@@ -21,7 +22,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 5222,
+      "durationMs": 4170,
       "failedMessageSample": ""
     },
     "mutAOnBaseline": {
@@ -30,7 +31,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 3873,
+      "durationMs": 3759,
       "failedMessageSample": "Error: expect(received).toMatchObject(expected)\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   \"unexpected\": Array [],\n+   \"unexpected\": Array [\n+     \"./model-tuple.js\",\n+   ],\n  }"
     },
     "mutAOnU1": {
@@ -39,7 +40,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 6303,
+      "durationMs": 4710,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 8\n\n- Array []\n+ Array [\n+   Object {\n+     \"file\": \"evidence.ts\",\n+     \"unexpected\": Array [\n+       \"./model-tuple.js\",\n+     ],\n+   },\n+ ]"
     },
     "mutBOnBaseline": {
@@ -48,7 +49,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4732,
+      "durationMs": 3404,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     },
     "mutBOnU1": {
@@ -57,7 +58,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 5653,
+      "durationMs": 4867,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     }
   },
@@ -68,7 +69,7 @@
     "mutAOnU1": true,
     "mutBOnBaseline": true,
     "mutBOnU1": true,
-    "staticGateTestFileSha256MatchesN1": true
+    "staticGateTestFileSha256MatchesAuthorizedPin": true
   },
   "pass": true
 }

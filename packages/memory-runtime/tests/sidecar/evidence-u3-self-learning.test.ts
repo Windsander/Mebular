@@ -765,6 +765,31 @@ describe('G-U3-2 P1-6 proposal privacy six gates and impactHint closed string wh
       (p: Record<string, any>) => { p.delta.newEntry.role = 'BOGUS'; return 'SCHEMA_INVALID:newEntry.role'; },
       (p: Record<string, any>) => { p.delta.newEntry.tokenization.strategy = 'bogus'; return 'SCHEMA_INVALID:newEntry.tokenization.strategy'; },
       (p: Record<string, any>) => { p.delta.newEntry.provenance.origin = 'cue'; return 'SCHEMA_INVALID:newEntry.provenance.origin'; },
+      (p: Record<string, any>) => { p.delta.newEntry.surfaces = []; return 'SCHEMA_INVALID:newEntry.surfaces'; },
+      (p: Record<string, any>) => {
+        p.delta.newEntry.blockerSpec = { code: 'URL', scope: 'formatting', offsetMode: 'match-start', condition: { op: 'bogus-op', args: [], params: {} } };
+        return 'SCHEMA_INVALID:newEntry.blockerSpec.condition.op';
+      },
+      (p: Record<string, any>) => {
+        p.delta.newEntry.blockerSpec = { code: 'URL', scope: 'formatting', offsetMode: 'match-start', condition: {} };
+        return 'SCHEMA_INVALID:newEntry.blockerSpec.condition.op';
+      },
+      (p: Record<string, any>) => {
+        p.delta.newEntry.template = {
+          patternId: 'tpl.auto.test', profile: 'assertion', outcome: 'direct', ruleCode: 'S1_FIRST_PERSON_ASSERTION',
+          priority: 1, pattern: { op: 'bogus-op', args: [] }, slots: [], legacySummary: null,
+        };
+        return 'SCHEMA_INVALID:newEntry.template.pattern.op';
+      },
+      (p: Record<string, any>) => {
+        p.delta.newEntry.template = {
+          patternId: 'tpl.auto.test', profile: 'assertion', outcome: 'direct', ruleCode: 'S1_FIRST_PERSON_ASSERTION',
+          priority: 1,
+          pattern: { op: 'builtin-predicate', args: [], params: { builtinId: 'evidence.pos.s1-en', ints: [] }, extraBool: true },
+          slots: [], legacySummary: null,
+        };
+        return 'SCHEMA_INVALID:newEntry.template.pattern_additional_property:extraBool';
+      },
     ]) {
       const mutated = clone(built.proposal) as Record<string, any>;
       const expected = mutate(mutated);

@@ -975,15 +975,29 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
       chmodSync(keyMaterial.keyPath, 0o600);
     }
     // Rollback target verifier with seed exemption and credential-bound target verification.
+    const p14SeedComp = {
+      compositionHash,
+      grammarVersion: SEED_PACKS[0]!.compatibility.grammarVersion,
+      grammarHash: SEED_PACKS[0]!.compatibility.grammarHash,
+      packRecords: seedRecords,
+    };
     const rollbackHookSeed = createP14RollbackTargetHook({
-      allowSeedExemption: true, seedCompositionHash: SEED_COMPOSITION.compositionHash,
-      seedPackRecords: SEED_COMPOSITION.packRecords,
+      allowSeedExemption: true, seedCompositionHash: compositionHash,
+      seedPackRecords: seedRecords,
     });
-    expect(rollbackHookSeed({ targetKind: 'builtin_seed_direct', targetCompositionHash: SEED_COMPOSITION.compositionHash, target: clone(SEED_COMPOSITION) })).toMatchObject({ valid: true, seedExempt: true });
+    expect(rollbackHookSeed({ targetKind: 'builtin_seed_direct', targetCompositionHash: compositionHash, target: clone(p14SeedComp) })).toMatchObject({ valid: true, seedExempt: true });
     expect(rollbackHookSeed({
-      targetKind: 'builtin_seed_direct', targetCompositionHash: SEED_COMPOSITION.compositionHash,
-      target: { compositionHash: SEED_COMPOSITION.compositionHash, packRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }] },
+      targetKind: 'builtin_seed_direct', targetCompositionHash: compositionHash,
+      target: { compositionHash, packRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }] },
     }).valid).toBe(false);
+    // Track A P2-2: seedPackRecords must match built-in seed records AND hash pairing.
+    expect(createP14RollbackTargetHook({
+      allowSeedExemption: true, seedCompositionHash: 'non-seed-hash', seedPackRecords: seedRecords,
+    })({ targetCompositionHash: 'non-seed-hash', target: { compositionHash: 'non-seed-hash', packRecords: seedRecords } }).valid).toBe(false);
+    expect(createP14RollbackTargetHook({
+      allowSeedExemption: true, seedCompositionHash: compositionHash,
+      seedPackRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }],
+    })({ targetCompositionHash: compositionHash, target: { compositionHash, packRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }] } }).valid).toBe(false);
     const rollbackHookBound = createP14RollbackTargetHook({
       credential, keyPath: keyMaterial.keyPath, parentHash: null,
       parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
@@ -1495,6 +1509,114 @@ describe('Track A review fixes P1-3 and P2-2/P2-4', () => {
     expect(validSkipStore.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
     const explicitTerminal = validSkipStore.recordCooldown(makeGrayProposalInput('salut', 'gray.obs.fr.one'), 'fp-cooldown', 2000);
     expect(explicitTerminal.record?.status).toBe('cooldown');
+  }, 60_000);
+});
+
+describe('Track A delta P2-2/P2-3 hardening', () => {
+  it('P2-2 fails closed when either hook verifiedComposition extraction fails despite other side valid', () => {
+    const dir = tempDir('u3-ta-p22-single-');
+    const statePath = join(dir, 'state.json');
+    writeFileSync(statePath, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1', state: 'idle', seq: 1,
+      activeComposition: clone(CAND_COMPOSITION), activeCompositionHash: CAND_COMPOSITION.compositionHash,
+      lastVerifiedStableAnchor: clone(CAND_COMPOSITION),
+      rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+      cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    const before = readFileSync(statePath);
+    const beforeStat = statSync(statePath);
+    const machine = createRolloutStateMachine({
+      statePath, seedComposition: SEED_COMPOSITION, now: () => 1_000_000,
+      verifyActivationCredential: (_ctx: Record<string, unknown>) => ({
+        valid: true,
+        verifiedComposition: { compositionHash: '0'.repeat(64), packRecords: 'not-an-array' },
+      }),
+      verifyRollbackTargetIntegrity: (ctx: Record<string, unknown>) => verifiedHookResult(ctx),
+    });
+    expect(machine.lastRestoreReport).toMatchObject({
+      restored: false, failClosedToSeed: true, integrityVerified: false, persistedFileOverwritten: false,
+    });
+    expect(machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    expect(readFileSync(statePath).equals(before)).toBe(true);
+    expect(statSync(statePath).mtimeMs).toBe(beforeStat.mtimeMs);
+    expect(statSync(statePath).size).toBe(beforeStat.size);
+  });
+
+  it('P2-3 non-null parentHash credential promotion persists declaredParentCompositionHash and restores with official hooks', () => {
+    const work = tempDir('u3-ta-p23-parent-');
+    const keyMaterial = generateLocalIntegrityKey({ dir: join(work, 'keys') });
+    const seedRecords = activePackRecordsOf(SEED_PACKS);
+    const seedHash = computeActiveCompositionHashFromRecords(seedRecords, SEED_REGISTRY.parserSemanticsHash, SEED_REGISTRY.mergeSemanticsVersion);
+    const seedComp: RolloutComposition = {
+      compositionHash: seedHash,
+      grammarVersion: SEED_PACKS[0]!.compatibility.grammarVersion,
+      grammarHash: SEED_PACKS[0]!.compatibility.grammarHash,
+      packRecords: seedRecords,
+    };
+    const alteredPacks = clone(SEED_PACKS) as unknown as Record<string, any>[];
+    alteredPacks[0]!.provenance.builtAtEpochMs = 12345;
+    alteredPacks[0]!.contentHash = computePackContentHash(alteredPacks[0] as unknown as LexiconPack);
+    const targetRecords = activePackRecordsOf(alteredPacks as unknown as LexiconPack[]);
+    const targetHash = computeActiveCompositionHashFromRecords(targetRecords, SEED_REGISTRY.parserSemanticsHash, SEED_REGISTRY.mergeSemanticsVersion);
+    const targetComp: RolloutComposition = {
+      compositionHash: targetHash,
+      grammarVersion: NON_SEED_GRAMMAR_VERSION,
+      grammarHash: targetHash,
+      packRecords: targetRecords,
+    };
+    const tuple = {
+      packHash: targetHash, parentHash: seedHash, parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      validatorCodeVersion: VALIDATOR_CODE_VERSION,
+      proofResultHash: computeDeterministicStructuralProofHash(alteredPacks, null),
+    };
+    const credential = createMachineIntegrityCredential({ keyPath: keyMaterial.keyPath, issuedAtEpochMs: 1000, tuple });
+    const baseCfg = {
+      credential, keyPath: keyMaterial.keyPath, parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: tuple.budgetPolicyHash, rolloutPolicyHash: tuple.rolloutPolicyHash, proofContext: null,
+    };
+    const activationHook = createP14ActivationHook({ ...baseCfg, getCandidatePacks: () => alteredPacks });
+    const rollbackHook = createP14RollbackTargetHook({
+      ...baseCfg, targetPacksByCompositionHash: { [targetHash]: alteredPacks },
+    });
+    const statePath = join(tempDir('u3-ta-p23-state-'), 'state.json');
+    const h = makeMachine({
+      statePath, seed: seedComp, autoRestore: false,
+      activation: (_call, ctx) => activationHook(ctx),
+      rollback: (_call, ctx) => rollbackHook(ctx),
+    });
+    const start = h.machine.startRollout({
+      composition: targetComp, fingerprint: 'parent-fp', declaredParentCompositionHash: seedHash,
+    }, h.now());
+    expect(start.accepted).toBe(true);
+    feedShadow(h.machine, 2000, 500, 'parent', h.now());
+    expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step0');
+    feedCanaryStep(h, 1000, 600_000, 'parent-c0');
+    expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step1');
+    feedCanaryStep(h, 5000, 1_800_000, 'parent-c1');
+    expect(h.machine.advance(h.now()).action).toBe('rollout_promoted_to_canary_step2');
+    feedCanaryStep(h, 10_000, 3_600_000, 'parent-c2');
+    expect(h.machine.advance(h.now()).action).toBe('promoted_to_active');
+    expect(h.machine.activeCompositionHash).toBe(targetHash);
+    const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, any>;
+    expect(persisted.activeComposition.declaredParentCompositionHash).toBe(seedHash);
+    expect(persisted.lastVerifiedStableAnchor.declaredParentCompositionHash).toBe(seedHash);
+    const beforeSha = sha256File(statePath);
+    const beforeStat = statSync(statePath);
+    const restarted = makeMachine({
+      statePath, seed: seedComp,
+      activation: (_call, ctx) => activationHook(ctx),
+      rollback: (_call, ctx) => rollbackHook(ctx),
+    });
+    expect(restarted.machine.lastRestoreReport).toMatchObject({
+      restored: true, failClosedToSeed: false, integrityVerified: true, persistedFileOverwritten: false,
+    });
+    expect(restarted.machine.activeCompositionHash).toBe(targetHash);
+    expect(restarted.machine.activeComposition.declaredParentCompositionHash).toBe(seedHash);
+    expect(sha256File(statePath)).toBe(beforeSha);
+    expect(statSync(statePath).mtimeMs).toBe(beforeStat.mtimeMs);
+    expect(statSync(statePath).size).toBe(beforeStat.size);
   }, 60_000);
 });
 

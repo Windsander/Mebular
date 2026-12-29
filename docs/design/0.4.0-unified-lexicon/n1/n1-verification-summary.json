@@ -116,7 +116,7 @@
       "failedChecks": 0,
       "scannedSourceFileCount": 33,
       "scannedTestFileCount": 64,
-      "scannedFilesManifestHash": "8b2fab749b060baf6eea6d465d9fc8aa6b68eceed0fd2fdfdec62feb5e6f90bd"
+      "scannedFilesManifestHash": "ebd22d4cbaed15a408fdd77c41443dd6d6371a4eb9be21c9a221ac9758bc9fa6"
     },
     "protectedGolden": {
       "pass": true,
@@ -150,7 +150,8 @@
         "mutAOnBaseline": true,
         "mutAOnU1": true,
         "mutBOnBaseline": true,
-        "mutBOnU1": true
+        "mutBOnU1": true,
+        "staticGateTestFileSha256MatchesN1": true
       },
       "staticGateTestFileSha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472"
     },
@@ -318,7 +319,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "3550ade70be98591bdba0ce764ab941b1fc98470",
+      "commitSha": "a2be811b01e41b2b3d1765fc0d1abc1d43c5bb84",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -344,7 +345,7 @@
     "verifyManifest": {
       "dirty": false,
       "exitCode": 0,
-      "buildHash": "58f57a936223d072aa820e8b5420751f202b80ab5ef949d9a32c248c6f7ea15f",
+      "buildHash": "3a4de9b111fe0ea029fd45d680db42310e2cc5164d6ccce30cffde1cccad155f",
       "expectedFiles": 111,
       "expectedAllFiles": 444,
       "fixtureCount": 4,
@@ -400,8 +401,8 @@
   },
   "evidenceCommitSemantics": {
     "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.",
-    "codeCommitTestedByCleanArchive": "3550ade70be98591bdba0ce764ab941b1fc98470",
-    "verifyManifestCommit": "3550ade70be98591bdba0ce764ab941b1fc98470",
+    "codeCommitTestedByCleanArchive": "a2be811b01e41b2b3d1765fc0d1abc1d43c5bb84",
+    "verifyManifestCommit": "a2be811b01e41b2b3d1765fc0d1abc1d43c5bb84",
     "finalEvidenceCommit": "reported separately (cannot embed own commit sha without self-reference)"
   },
   "openItems": [],

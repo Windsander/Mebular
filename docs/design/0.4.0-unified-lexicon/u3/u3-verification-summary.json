@@ -2,7 +2,7 @@
   "schemaVersion": "u3-verification-summary-v1",
   "branch": "feat/0.4-u3-self-learning-loop",
   "baseCommit": "a6db6bc3171b376a6bdf84ea7b5d7877aa17809d",
-  "generatedAt": "2026-12-29T07:28:12.345Z",
+  "generatedAt": "2026-12-29T09:22:20.796Z",
   "temporaryLayout": {
     "status": "U3 TEMPORARY K=25 (not FREEZE-LAYOUT; final layout/counts frozen later)",
     "lexiconModuleCountK": 25,
@@ -254,16 +254,16 @@
   },
   "evidenceCommitSemantics": {
     "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/evidence commit archived and tested; this summary is committed afterwards, so final branch evidence commit HEAD is reported separately by session.send and cannot embed its own commit sha without self-reference.",
-    "codeCommitTestedByCleanArchive": "986a9361273dfe650a027a0dc6378e52a8b17ec4",
-    "verifyManifestCommit": "986a9361273dfe650a027a0dc6378e52a8b17ec4",
-    "headAtSummaryGeneration": "986a9361273dfe650a027a0dc6378e52a8b17ec4",
+    "codeCommitTestedByCleanArchive": "b427330f814b7074580b97bca8257fd2e6a6275d",
+    "verifyManifestCommit": "b427330f814b7074580b97bca8257fd2e6a6275d",
+    "headAtSummaryGeneration": "b427330f814b7074580b97bca8257fd2e6a6275d",
     "finalEvidenceCommit": "reported separately in Chief session.send (cannot embed own commit sha without self-reference)",
     "codeHashConsistency": true
   },
   "reports": {
     "g-u3-1-t2-gray-noninterference-o4.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/g-u3-1-t2-gray-noninterference-o4.json",
-      "sha256": "a196373c4b159035bfd4b3ac224d899eba2baa90c6ee726623dfa946f940a62b",
+      "sha256": "dea8f3b8c2b79e0a3bdcd62d10d1dae1511d05532e9a3987c87585b8e8abfd9b",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u3-1-t2-gray-noninterference-o4-v1",
@@ -278,7 +278,7 @@
     },
     "g-u3-2-privacy-six-gates-impact-hint.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/g-u3-2-privacy-six-gates-impact-hint.json",
-      "sha256": "324db94dbd54942d9a1ede4dbb2460a60a0b8384fbd22c5fe0b86ace61af5350",
+      "sha256": "e3b1d92a9405055a54cf5c2da70ce775eaad1fffdd7643b61f0382e110ad4c49",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u3-2-privacy-six-gates-impact-hint-v1",
@@ -293,7 +293,7 @@
     },
     "g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden.json",
-      "sha256": "090f8b0a59f114db2a12d570073c19e3ed9b599f67873b6546210f29342bb1dc",
+      "sha256": "a21984865ac19a65efa4630cefd46661f134435a099d2176f91c1afbc98cbbb9",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden-v1",
@@ -308,7 +308,7 @@
     },
     "g-u3-4-rollout-state-machine-fault-injection-storage.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/g-u3-4-rollout-state-machine-fault-injection-storage.json",
-      "sha256": "01b6661563a4c3b21334eb543518fad30bbce7e643e5d01c5fdd9a0aeacce5c0",
+      "sha256": "b426229e5093089268c2f8074fe4abd77fc960d58acf6a5d18d47274c9d4bd9f",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u3-4-rollout-state-machine-fault-injection-storage-v1",
@@ -323,7 +323,7 @@
     },
     "g-u3-5-p1-4-credential-0600-hmac-ajv-proof-rerun.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/g-u3-5-p1-4-credential-0600-hmac-ajv-proof-rerun.json",
-      "sha256": "829d88455a78c626533fe8bed0b15b9e1b14a0ae6406be5f762e80aafb87b841",
+      "sha256": "6040e71f5433a8928fdf7c6389566d67500535f1b70e3f9a6a6928a4f3beb8d4",
       "pass": true,
       "summary": {
         "schemaVersion": "g-u3-5-p1-4-credential-0600-hmac-ajv-proof-rerun-v1",
@@ -338,7 +338,7 @@
     },
     "layout-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/layout-verification.json",
-      "sha256": "0d1091ebdd4d6fdaea207a1a55561c95d21c5aac204c0a4ed79500fecc59059b",
+      "sha256": "244d5e237d5c7ea65f489fc282100f98c253bbf0bebc9383709b8f7a0d06c6e6",
       "pass": true,
       "summary": {
         "schemaVersion": "u3-layout-verification-v1",
@@ -368,7 +368,7 @@
     },
     "differential-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/differential-verification.json",
-      "sha256": "faa4f1efaa55be07c9a2c4acea6c200dfebc0300b48d322e49b0990f94970d00",
+      "sha256": "25b4feb4e20d5e3d743f4e74e7262c9f0a8918cfe983ef6c7a5edb7e43e738a4",
       "pass": true,
       "summary": {
         "schemaVersion": "u3-differential-verification-v1",
@@ -383,7 +383,7 @@
     },
     "verify-memory-extraction-manifest.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/verify-memory-extraction-manifest.json",
-      "sha256": "a2ca5eecb985b7376ea69d85eff0bfe5c7521875dfc5fa04010b9a5eb8999799",
+      "sha256": "d5f76e1f23c035de50294bb82575ec188b0feee3e9652f25e2a067a9b37a0123",
       "pass": true,
       "summary": {
         "schemaVersion": null,
@@ -398,7 +398,7 @@
     },
     "clean-archive-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u3/clean-archive-verification.json",
-      "sha256": "ebb5b61bba03a265c61df2efc52781ff6d5281699e8a8dccfb7588a9da75e13b",
+      "sha256": "b0ee832936509403aa92d8f23eed1874954cd0ca401dd4c118727ffcb771d9a9",
       "pass": true,
       "summary": {
         "schemaVersion": "u3-clean-archive-verification-v1",

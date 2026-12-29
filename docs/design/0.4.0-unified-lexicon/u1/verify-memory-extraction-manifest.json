@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-29T07:15:51.343Z",
+  "generatedAt": "2026-12-29T08:48:32.874Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "986a9361273dfe650a027a0dc6378e52a8b17ec4",
+  "commit": "b427330f814b7074580b97bca8257fd2e6a6275d",
   "branch": "feat/0.4-freeze-layout",
   "dirty": false,
   "dirtyPaths": [],
@@ -2106,7 +2106,7 @@
   },
   "script": {
     "path": "scripts/release/verify-memory-extraction-b1.mjs",
-    "sha256": "af028221976c7d9ef0ac6ee92a2f7d4fe29ad7268ad0535b94b3c7208df3cf67"
+    "sha256": "c4adc381f9486e5d7721977a29e90367ee1631f84ceaf3466346cdce235c5a84"
   },
   "runtimeUnicode": {
     "runtimeUnicodeVersion": "17.0",
@@ -2256,6 +2256,9 @@
       "frozenLayoutManifestSelfSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
       "frozenLayoutStatus": "final-frozen-layout-v1",
       "frozenLayoutDistAllFiles": 444,
+      "frozenLayoutW2FileSha256": "8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba",
+      "frozenLayoutVerificationFileSha256": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+      "frozenLayoutVerificationContentSha256": "81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989",
       "frozenLayoutOk": true,
       "blockerPriorityCount": 45,
       "noTsNocheck": true

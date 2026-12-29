@@ -117,6 +117,9 @@ function withFileMutation(repo, rel, mutate) {
     fs.writeFileSync(abs, original);
   }
 }
+function sanitizeEvidenceText(value, tempRoot) {
+  return String(value ?? '').split(tempRoot).join('<temp>').split(ROOT).join('<repo>');
+}
 function runBoth(repo, tempRoot) {
   const beforeVerSha = sha256File(path.join(repo, VER_REL));
   const verifier = runVerifier(repo);
@@ -127,8 +130,7 @@ function runBoth(repo, tempRoot) {
   return {
     verifier: {
       exitCode: verifier.status,
-      stderrTail: String(verifier.stderr || '').slice(-12000),
-      stdoutTail: String(verifier.stdout || '').slice(-800),
+      stderrHead: sanitizeEvidenceText(verifier.stderr, tempRoot).slice(0, 12000),
       verificationFileUnchanged: beforeVerSha === afterVerSha,
       verificationFileShaBefore: beforeVerSha,
       verificationFileShaAfter: afterVerSha,
@@ -136,8 +138,7 @@ function runBoth(repo, tempRoot) {
     runner: {
       exitCode: runner.status,
       manifestWritten: runner.manifestWritten,
-      stderrTail: String(runner.stderr || '').slice(-3000),
-      stdoutTail: String(runner.stdout || '').slice(-800),
+      stderrHead: sanitizeEvidenceText(runner.stderr, tempRoot).slice(0, 3000),
     },
   };
 }
@@ -153,11 +154,11 @@ try {
   const recordTamperCase = (id, target, mutation, run, expect = {}) => {
     const verifierOk = run.verifier.exitCode !== 0
       && run.verifier.verificationFileUnchanged === true
-      && (expect.verifierStderrIncludes ? run.verifier.stderrTail.includes(expect.verifierStderrIncludes) : true);
+      && (expect.verifierStderrIncludes ? run.verifier.stderrHead.includes(expect.verifierStderrIncludes) : true);
     const runnerOk = expect.runner === false
       ? true
       : (run.runner.exitCode !== 0 && run.runner.manifestWritten === false
-        && (expect.runnerStderrIncludes ? run.runner.stderrTail.includes(expect.runnerStderrIncludes) : true));
+        && (expect.runnerStderrIncludes ? run.runner.stderrHead.includes(expect.runnerStderrIncludes) : true));
     cases.push({
       id,
       target,
@@ -184,12 +185,11 @@ try {
       verifier: {
         exitCode: verifier.status,
         verificationFileUnchanged: beforeSha === afterSha,
-        stdoutTail: String(verifier.stdout || '').slice(-500),
       },
       runner: {
         exitCode: runner.status,
         manifestWritten: runner.manifestWritten,
-        stdoutTail: String(runner.stdout || '').slice(-500),
+        pinManifestPathPresent: String(runner.stdout || '').includes('verified: manifest='),
       },
       pass: verifier.status === 0 && beforeSha === afterSha && runner.status === 0 && runner.manifestWritten === true,
     });
@@ -290,7 +290,7 @@ try {
       expected: { verifierNonZero: true, verifierStderrIncludes: 'REQUIRED_GIT_HISTORY_OBJECTS_MISSING', verificationFileUnchanged: true },
       verifier: {
         exitCode: verifier.status,
-        stderrTail: String(verifier.stderr || '').slice(-1200),
+        stderrHead: sanitizeEvidenceText(verifier.stderr, tempRoot).slice(0, 12000),
         verificationFileUnchanged: beforeSha === afterSha,
       },
       pass: ok,

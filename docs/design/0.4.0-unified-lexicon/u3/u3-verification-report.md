@@ -66,6 +66,8 @@ U3 新增 7 个模块（在 U2 K=18 基础上）：
 - P2-3（连续性）：已验证组合将 HMAC 绑定的 `parentHash` 持久化于 `activeComposition`/`lastVerifiedStableAnchor` 的 `declaredParentCompositionHash`，`restoreFromDisk` 将其传入官方 activation/rollback hooks（`targetDeclaredParentCompositionHash` 优先），非空 `parentHash` 凭据晋升后重启恢复成功；旧无 parent 字段状态保持兼容；补真实 HMAC 晋升→重启恢复测试。
 - Track B P2-4：`requireExplicitWitnesses:false` 兼容 opt-out 保留（默认严格 true，仅显式关闭时启用旧自动见证路径），记录为 accepted non-blocking。
 
+- Windows CI：U3 测试/证据中的 POSIX 0600/0700 mode 等值断言按 Chief 裁决 CD-U2-WIN32-POSIX-MODE-20261228 平台化（仅 `process.platform !== 'win32'` 断言 mode bits；win32 保留文件存在、无 tmp 残留、原子写内容、隐私净化、state 字段、keyId/32B/HMAC/loader、T5 witness 零改写等全部其它断言）；生产运行时 POSIX mode 校验逻辑未改动。
+
 ### 关键诚实边界
 
 - T1 只保护授权不增殖（`direct` 不新增），不保护 recall 可用性；recall 误伤由 cohort/配对 direct 率/回滚预算独立保护；ProtectedGolden 是独立测试样本回归门，不是 T1 全称证明。

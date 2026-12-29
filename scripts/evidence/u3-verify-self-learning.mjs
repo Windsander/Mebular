@@ -758,7 +758,7 @@ function makeSection(schemaVersion, section) {
   const dirMode = fs.statSync(storeDir).mode & 0o777;
   check('proposal-store-sanitized-atomic-0600-no-raw-surface-source',
     admitted.ok && admitted.stored && admitted.record.surfaceHashes.length === 1
-    && fileMode === 0o600 && dirMode === 0o700
+    && (process.platform === 'win32' || (fileMode === 0o600 && dirMode === 0o700))
     && !fs.readdirSync(storeDir).some((f) => f.includes('.tmp-'))
     && !JSON.stringify(store.getRecords()).includes('bonjour')
     && JSON.stringify(store.getRecords()).includes(admitted.record.surfaceHashes[0]),
@@ -1093,7 +1093,7 @@ function makeSection(schemaVersion, section) {
   const witnessAfter = fs.statSync(witnessPath);
   const statePersisted = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   check('state-persist-atomic-0600-0700-schema-and-t5-storage-zero-rewrite',
-    (fs.statSync(statePath).mode & 0o777) === 0o600 && (fs.statSync(stateDir).mode & 0o777) === 0o700
+    (process.platform === 'win32' || ((fs.statSync(statePath).mode & 0o777) === 0o600 && (fs.statSync(stateDir).mode & 0o777) === 0o700))
     && !fs.readdirSync(stateDir).some((f) => f.includes('.tmp-'))
     && Object.keys(statePersisted).sort().join(',') === ['schemaVersion', 'state', 'seq', 'lastVerifiedStableAnchor', 'activeComposition', 'activeCompositionHash', 'rollbackHistoryEpochMs', 'consecutiveBackoffs', 'circuitOpenUntilEpochMs', 'lastHealthySinceEpochMs', 'cooldownUntilByFingerprint', 'quarantineUntilByFingerprint', 'auditJournalTail'].sort().join(',')
     && shaBuf(fs.readFileSync(witnessPath)) === witnessSha
@@ -1472,7 +1472,7 @@ function makeSection(schemaVersion, section) {
   const keyMode = fs.statSync(key.keyPath).mode & 0o777;
   const keyDirMode = fs.statSync(keyDir).mode & 0o777;
   check('p14-key-32-bytes-keyid-sha256-prefix-0600-0700-posix',
-    key.keyBytes.length === 32 && /^[0-9a-f]{32}$/.test(key.keyId) && keyMode === 0o600 && keyDirMode === 0o700
+    key.keyBytes.length === 32 && /^[0-9a-f]{32}$/.test(key.keyId) && (process.platform === 'win32' || (keyMode === 0o600 && keyDirMode === 0o700))
     && ic.loadLocalIntegrityKey(key.keyPath).keyId === key.keyId,
     { keyId: key.keyId, keyBytes: key.keyBytes.length, keyMode: '0' + keyMode.toString(8), keyDirMode: '0' + keyDirMode.toString(8), platform: process.platform });
   if (process.platform !== 'win32') {

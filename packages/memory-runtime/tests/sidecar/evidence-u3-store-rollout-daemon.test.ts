@@ -267,8 +267,12 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     const files = readdirSync(storeDir).filter((f) => f.endsWith('.json.gz'));
     expect(files).toHaveLength(1);
     const filePath = join(storeDir, files[0]!);
-    expect(statSync(filePath).mode & 0o777).toBe(0o600);
-    expect(statSync(storeDir).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      // CD-U2-WIN32-POSIX-MODE-20261228: NTFS has no POSIX 0600/0700 bit semantics; keep strict checks on POSIX.
+      expect(statSync(filePath).mode & 0o777).toBe(0o600);
+      expect(statSync(storeDir).mode & 0o777).toBe(0o700);
+    }
+    expect(existsSync(filePath)).toBe(true);
     expect(readdirSync(storeDir).some((f) => f.includes('.tmp-'))).toBe(false);
     // Sanitized persisted record contains no raw surface atom/source body.
     const reopened = await openProposalStore({ dir: storeDir, now: () => 3000 });
@@ -845,8 +849,11 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     const h = makeMachine({ statePath });
     promoteToCanaryStep0(h, 'persist');
     expect(existsSync(statePath)).toBe(true);
-    expect(statSync(statePath).mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      // CD-U2-WIN32-POSIX-MODE-20261228: POSIX mode bits are asserted only on POSIX platforms.
+      expect(statSync(statePath).mode & 0o777).toBe(0o600);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
     expect(readdirSync(dir).some((f) => f.includes('.tmp-'))).toBe(false);
     const persisted = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>;
     for (const key of ['schemaVersion', 'state', 'seq', 'lastVerifiedStableAnchor', 'activeComposition', 'activeCompositionHash',
@@ -872,8 +879,13 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     const work = tempDir('u3-p14-');
     const keyDir = join(work, 'keys');
     const keyMaterial = generateLocalIntegrityKey({ dir: keyDir });
-    expect(statSync(keyDir).mode & 0o777).toBe(0o700);
-    expect(statSync(keyMaterial.keyPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      // CD-U2-WIN32-POSIX-MODE-20261228: key dir/file POSIX bits are strict on POSIX; win32 keeps keyId/bytes/HMAC checks.
+      expect(statSync(keyDir).mode & 0o777).toBe(0o700);
+      expect(statSync(keyMaterial.keyPath).mode & 0o777).toBe(0o600);
+    }
+    expect(keyMaterial.keyBytes.length).toBe(32);
+    expect(existsSync(keyMaterial.keyPath)).toBe(true);
     expect(keyMaterial.keyId).toMatch(/^[0-9a-f]{32}$/);
     const loadedKey = loadLocalIntegrityKey(keyMaterial.keyPath);
     expect(loadedKey.keyId).toBe(keyMaterial.keyId);

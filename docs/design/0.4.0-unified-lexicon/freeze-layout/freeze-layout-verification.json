@@ -1,6 +1,6 @@
 {
   "schemaVersion": "freeze-layout-verification-v1",
-  "generatedAt": "2026-12-29T06:57:57.352Z",
+  "generatedAt": "2026-12-29T07:28:30.998Z",
   "status": "final-frozen-layout-v1",
   "pass": true,
   "totalChecks": 11,
@@ -11,7 +11,7 @@
   "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
   "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
   "w2Rev8ResignInputsPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json",
-  "w2Rev8ResignInputsFileSha256": "a3d268483d7baabc6f8ff10aa7e0ed4c038531e2f73d1ef8e5055a4998b33c74",
+  "w2Rev8ResignInputsFileSha256": "8d7d60ee835e583f33425ec3e118bec7c54c55a5b47356e6e6a3e10e68a1c068",
   "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
   "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",

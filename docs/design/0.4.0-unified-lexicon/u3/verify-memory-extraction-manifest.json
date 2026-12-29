@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-29T05:06:19.902Z",
+  "generatedAt": "2026-12-29T07:15:51.343Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,8 +31,8 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "e5961443103eff64d6b92bf721fd7bb592f7ed02",
-  "branch": "feat/0.4-u3-self-learning-loop",
+  "commit": "986a9361273dfe650a027a0dc6378e52a8b17ec4",
+  "branch": "feat/0.4-freeze-layout",
   "dirty": false,
   "dirtyPaths": [],
   "dirtySourceHash": "8468fa3fb18d4cbe3ce68c413b9266d8cc7ff0c698b18c39b771c1a6ee6433cd",
@@ -2106,7 +2106,7 @@
   },
   "script": {
     "path": "scripts/release/verify-memory-extraction-b1.mjs",
-    "sha256": "b3b736edf687a70f9201b9e36cb91099cf5273d24341a84c8f6ac8881038e6f6"
+    "sha256": "af028221976c7d9ef0ac6ee92a2f7d4fe29ad7268ad0535b94b3c7208df3cf67"
   },
   "runtimeUnicode": {
     "runtimeUnicodeVersion": "17.0",
@@ -2251,6 +2251,12 @@
       "protectedLedgerPinOk": true,
       "protectedLedgerCount": 10,
       "protectedFilesPinOk": true,
+      "frozenLayoutManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+      "frozenLayoutManifestSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+      "frozenLayoutManifestSelfSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+      "frozenLayoutStatus": "final-frozen-layout-v1",
+      "frozenLayoutDistAllFiles": 444,
+      "frozenLayoutOk": true,
       "blockerPriorityCount": 45,
       "noTsNocheck": true
     },

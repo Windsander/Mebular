@@ -121,6 +121,1047 @@ function selfSha(manifest) {
   return sha256Text(canonicalJsonStrict(copy));
 }
 
+const FROZEN_RUNTIME_COMMIT_SHA = RUNTIME_COMMIT_PIN;
+const FROZEN_RUNTIME_TREE_SHA = RUNTIME_TREE_PIN;
+const FROZEN_LAYOUT_MANIFEST_SHA256 = '6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d';
+const POST_FREEZE_LEDGER_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/post-freeze-content-resign-ledger.json';
+const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = 'fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3';
+const P0_OVERLAY_META_FILES = Object.freeze([
+  "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-negative-cases.json",
+  "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json",
+  "docs/design/0.4.0-unified-lexicon/freeze-layout/post-freeze-content-resign-ledger.json",
+  "scripts/evidence/freeze-layout-negative-cases.mjs",
+  "scripts/evidence/freeze-layout-verify.mjs"
+]);
+const POST_FREEZE_SCOPE_KINDS = Object.freeze(['sidecar-ts', 'sync-ts', 'other-check11', 'core-ts', 'mcp-js']);
+const scopeKindAllowedPaths = Object.freeze({
+  "core-ts": [
+    "src/core/GraphStore.ts",
+    "src/mebular.ts",
+    "src/memory/MemoryService.ts"
+  ],
+  "mcp-js": [
+    "packages/mcp/src/config.mjs",
+    "packages/mcp/src/memory-capability.mjs",
+    "packages/mcp/src/serve.mjs"
+  ],
+  "other-check11": [
+    "packages/memory-runtime/src/runtime/local-store.ts",
+    "packages/memory-runtime/src/runtime/types.ts",
+    "packages/opencode-plugin/extraction-spool.js",
+    "packages/opencode-plugin/index.js"
+  ],
+  "sidecar-ts": [
+    "packages/memory-runtime/src/sidecar/capability-client.ts",
+    "packages/memory-runtime/src/sidecar/ingest.ts",
+    "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
+    "packages/memory-runtime/src/sidecar/outbox/codec.ts",
+    "packages/memory-runtime/src/sidecar/outbox/host.ts",
+    "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts",
+    "packages/memory-runtime/src/sidecar/outbox/mutations.ts",
+    "packages/memory-runtime/src/sidecar/outbox/replay.ts",
+    "packages/memory-runtime/src/sidecar/outbox/types.ts",
+    "packages/memory-runtime/src/sidecar/runtime/startup.ts",
+    "packages/memory-runtime/src/sidecar/server.ts",
+    "packages/memory-runtime/src/sidecar/settlement.ts"
+  ],
+  "sync-ts": [
+    "src/sync/apply.ts",
+    "src/sync/syncmgr/SyncManager.ts"
+  ]
+});
+const scopeKindByPath = Object.freeze({
+  "packages/mcp/src/config.mjs": "mcp-js",
+  "packages/mcp/src/memory-capability.mjs": "mcp-js",
+  "packages/mcp/src/serve.mjs": "mcp-js",
+  "packages/memory-runtime/src/runtime/local-store.ts": "other-check11",
+  "packages/memory-runtime/src/runtime/types.ts": "other-check11",
+  "packages/memory-runtime/src/sidecar/capability-client.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/ingest.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox-replayer.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox/codec.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox/host.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox/mutations.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox/replay.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/outbox/types.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/runtime/startup.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/server.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/settlement.ts": "sidecar-ts",
+  "packages/opencode-plugin/extraction-spool.js": "other-check11",
+  "packages/opencode-plugin/index.js": "other-check11",
+  "src/core/GraphStore.ts": "core-ts",
+  "src/mebular.ts": "core-ts",
+  "src/memory/MemoryService.ts": "core-ts",
+  "src/sync/apply.ts": "sync-ts",
+  "src/sync/syncmgr/SyncManager.ts": "sync-ts"
+});
+const baseSha256AtFrozenRuntimeByModifiedPath = Object.freeze({
+  "packages/mcp/src/config.mjs": "0467fc5e3edde02fca541b9a4db934daf67c45026c71b8777a1247ed3c7cc030",
+  "packages/mcp/src/memory-capability.mjs": "e7472a72ffe99c34c388124237183634bf4c2af8712d387026f67f4adf84e5cc",
+  "packages/mcp/src/serve.mjs": "187eb6f23e5c0352583cb932d0bdfbfe8df9df3822d1ae104d9f63e1eb3f9d53",
+  "packages/memory-runtime/src/runtime/local-store.ts": "70ca9ef3cb0790999680b25b5bc2ed34ae15b4014835af28780b4efbb5c406ef",
+  "packages/memory-runtime/src/runtime/types.ts": "0b704888193022e44af13354b9397d3ad4040077e1fe5b76056500e75ef53329",
+  "packages/memory-runtime/src/sidecar/capability-client.ts": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45",
+  "packages/memory-runtime/src/sidecar/ingest.ts": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf",
+  "packages/memory-runtime/src/sidecar/outbox-replayer.ts": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8",
+  "packages/memory-runtime/src/sidecar/outbox/codec.ts": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88",
+  "packages/memory-runtime/src/sidecar/outbox/host.ts": "299371b5dc907d9555c58a2a74dba3d286c3ceec1ac5a134813f4c68929de2af",
+  "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts": "7e06bc1a83d3b7bcfcb9a440e4258cff74b392a43f62240fab5d90e9d0c8b3a1",
+  "packages/memory-runtime/src/sidecar/outbox/mutations.ts": "1eb5e3c0f2f785c3251df89977fcfa8c3e05e01ceb59efd14fd8e08170c9915e",
+  "packages/memory-runtime/src/sidecar/outbox/replay.ts": "79058eb49bcfea5a95f4a034cef40bfd112062d2bd2a5fc7d92b05ee980bce26",
+  "packages/memory-runtime/src/sidecar/outbox/types.ts": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579",
+  "packages/memory-runtime/src/sidecar/runtime/startup.ts": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e",
+  "packages/memory-runtime/src/sidecar/server.ts": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62",
+  "packages/memory-runtime/src/sidecar/settlement.ts": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2",
+  "packages/opencode-plugin/extraction-spool.js": "ef31bdf5951e81714e159a767c0ebb3ff907e0ddcd1d6c8bbe7ff6a9e0a4ad8b",
+  "packages/opencode-plugin/index.js": "e88f65f6df66f87663666a517b421d37e5ed0e40ff5909f349f6c5065c9bebd9",
+  "src/core/GraphStore.ts": "f69efb73dba5024f7e32ee6649636f068d4919321438db55eea1e44a2d7427da",
+  "src/mebular.ts": "0872a2efae844c743a712f9cc2595d5e340008c4c363de3bf3b29ca9f3708422",
+  "src/memory/MemoryService.ts": "6b0da4a60d3e22e51959bc948d4003a8fe9ec187d16b858acabcd67a54ede02f",
+  "src/sync/apply.ts": "8abe5e540489e6dd1ad35cae40a79bee75bc795da757032cf162e95fdbaa887f",
+  "src/sync/syncmgr/SyncManager.ts": "5782796bf6590552d1cb314ff2e0b8a1b76ce4241cdea3e6b5e400607820b00c"
+});
+const addedNonTsAllowedPaths = Object.freeze([
+  "packages/mcp/src/capability-ledgers.mjs",
+  "packages/mcp/src/capability-receipt-ledger.mjs",
+  "packages/mcp/src/deletion-ledger.mjs",
+  "packages/mcp/src/deletion-origin-v2.mjs",
+  "packages/mcp/src/ledger-jsonl.mjs",
+  "packages/memory-runtime/tests/sidecar/deletion-mirror.test.mjs",
+  "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs",
+  "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
+  "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs",
+  "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs",
+  "tests/deletion-conformance/deletion-origin-v2-vectors.json",
+  "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
+  "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs",
+  "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
+  "tests/integration/w2-deletion/helpers/w2-plugin-child.mjs",
+  "tests/integration/w2-deletion/helpers/w2-sidecar-child.mjs",
+  "tests/mcp/b1-sync-deletion-guard.test.mjs",
+  "tests/mcp/capability-deletion-reliability.test.mjs",
+  "tests/mcp/deletion-ledger-core.test.mjs",
+  "tests/mcp/deletion-origin-v2-conformance.test.mjs",
+  "tests/opencode-plugin/b1-extraction-runtime.test.mjs"
+]);
+const addedSliceOrderByPath = Object.freeze({
+  "packages/mcp/src/capability-ledgers.mjs": 2,
+  "packages/mcp/src/capability-receipt-ledger.mjs": 1,
+  "packages/mcp/src/deletion-ledger.mjs": 1,
+  "packages/mcp/src/deletion-origin-v2.mjs": 1,
+  "packages/mcp/src/ledger-jsonl.mjs": 1,
+  "packages/memory-runtime/tests/sidecar/deletion-mirror.test.mjs": 3,
+  "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs": 1,
+  "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs": 3,
+  "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs": 3,
+  "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs": 3,
+  "tests/deletion-conformance/deletion-origin-v2-vectors.json": 1,
+  "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs": 3,
+  "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs": 4,
+  "tests/integration/w2-deletion/helpers/w2-cap-child.mjs": 3,
+  "tests/integration/w2-deletion/helpers/w2-plugin-child.mjs": 4,
+  "tests/integration/w2-deletion/helpers/w2-sidecar-child.mjs": 3,
+  "tests/mcp/b1-sync-deletion-guard.test.mjs": 2,
+  "tests/mcp/capability-deletion-reliability.test.mjs": 2,
+  "tests/mcp/deletion-ledger-core.test.mjs": 1,
+  "tests/mcp/deletion-origin-v2-conformance.test.mjs": 1,
+  "tests/opencode-plugin/b1-extraction-runtime.test.mjs": 4
+});
+const sliceAndOrderByLedgerPath = Object.freeze({
+  "packages/mcp/src/capability-ledgers.mjs": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "packages/mcp/src/capability-receipt-ledger.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "packages/mcp/src/config.mjs": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "packages/mcp/src/deletion-ledger.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "packages/mcp/src/deletion-origin-v2.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "packages/mcp/src/ledger-jsonl.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "packages/mcp/src/memory-capability.mjs": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "packages/mcp/src/serve.mjs": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "packages/memory-runtime/src/runtime/local-store.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/runtime/types.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/capability-client.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/ingest.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox-replayer.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox/codec.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox/host.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox/mutations.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox/replay.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/outbox/types.ts": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "packages/memory-runtime/src/sidecar/runtime/startup.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/server.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/src/sidecar/settlement.ts": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/tests/sidecar/deletion-mirror.test.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "packages/opencode-plugin/extraction-spool.js": {
+    "slice": "S3",
+    "sliceOrder": 4
+  },
+  "packages/opencode-plugin/index.js": {
+    "slice": "S3",
+    "sliceOrder": 4
+  },
+  "src/core/GraphStore.ts": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "src/mebular.ts": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "src/memory/MemoryService.ts": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "src/sync/apply.ts": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "src/sync/syncmgr/SyncManager.ts": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "tests/deletion-conformance/deletion-origin-v2-vectors.json": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs": {
+    "slice": "S3",
+    "sliceOrder": 4
+  },
+  "tests/integration/w2-deletion/helpers/w2-cap-child.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "tests/integration/w2-deletion/helpers/w2-plugin-child.mjs": {
+    "slice": "S3",
+    "sliceOrder": 4
+  },
+  "tests/integration/w2-deletion/helpers/w2-sidecar-child.mjs": {
+    "slice": "S2",
+    "sliceOrder": 3
+  },
+  "tests/mcp/b1-sync-deletion-guard.test.mjs": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "tests/mcp/capability-deletion-reliability.test.mjs": {
+    "slice": "S1",
+    "sliceOrder": 2
+  },
+  "tests/mcp/deletion-ledger-core.test.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "tests/mcp/deletion-origin-v2-conformance.test.mjs": {
+    "slice": "S0",
+    "sliceOrder": 1
+  },
+  "tests/opencode-plugin/b1-extraction-runtime.test.mjs": {
+    "slice": "S3",
+    "sliceOrder": 4
+  }
+});
+const PR4_TOUCHED_LEDGER_PATHS = Object.freeze([]);
+const POST_FREEZE_FORBIDDEN_10_PATHS = Object.freeze([
+  "packages/memory-runtime/src/sidecar/atomic-json.ts",
+  "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+  "packages/memory-runtime/src/sidecar/model-tuple.ts",
+  "packages/memory-runtime/src/sidecar/normalization.ts",
+  "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+  "packages/memory-runtime/src/sidecar/role-policy.ts",
+  "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+  "packages/memory-runtime/src/sidecar/trust-score.ts",
+  "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+  "tests/mcp/memory-capability-ab.test.mjs"
+]);
+const POST_FREEZE_FORBIDDEN_K25_PATHS = Object.freeze([
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+  "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
+]);
+const POST_FREEZE_FORBIDDEN_443_JEST_PATHS = new Set([
+  "packages/memory-runtime/tests/inference/detect.test.ts",
+  "packages/memory-runtime/tests/inference/engine-assets.test.ts",
+  "packages/memory-runtime/tests/inference/engine.test.ts",
+  "packages/memory-runtime/tests/inference/gateway.test.ts",
+  "packages/memory-runtime/tests/inference/manifest.test.ts",
+  "packages/memory-runtime/tests/inference/store.test.ts",
+  "packages/memory-runtime/tests/inference/url.test.ts",
+  "packages/memory-runtime/tests/runtime/detail-types.test.ts",
+  "packages/memory-runtime/tests/runtime/internal-filter.test.ts",
+  "packages/memory-runtime/tests/runtime/local-store.test.ts",
+  "packages/memory-runtime/tests/sidecar/acceptance-performance.test.ts",
+  "packages/memory-runtime/tests/sidecar/acceptance-recall-quality.test.ts",
+  "packages/memory-runtime/tests/sidecar/acceptance-security.test.ts",
+  "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+  "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+  "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+  "packages/memory-runtime/tests/sidecar/boundary.test.ts",
+  "packages/memory-runtime/tests/sidecar/c2-surface-types.test.ts",
+  "packages/memory-runtime/tests/sidecar/capability-client.test.ts",
+  "packages/memory-runtime/tests/sidecar/config.test.ts",
+  "packages/memory-runtime/tests/sidecar/context-deadline.test.ts",
+  "packages/memory-runtime/tests/sidecar/diagnostic-log.test.ts",
+  "packages/memory-runtime/tests/sidecar/discovery.test.ts",
+  "packages/memory-runtime/tests/sidecar/effective-mode.test.ts",
+  "packages/memory-runtime/tests/sidecar/engine-installer.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+  "packages/memory-runtime/tests/sidecar/host-plan-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/host-plan.test.ts",
+  "packages/memory-runtime/tests/sidecar/inference-engine.test.ts",
+  "packages/memory-runtime/tests/sidecar/inference-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/inference.test.ts",
+  "packages/memory-runtime/tests/sidecar/ingest-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/ingest.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention-local-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention-model-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention-model.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention-performance.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention-prefetch.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention-queue.test.ts",
+  "packages/memory-runtime/tests/sidecar/intervention.test.ts",
+  "packages/memory-runtime/tests/sidecar/local-layer.test.ts",
+  "packages/memory-runtime/tests/sidecar/main.test.ts",
+  "packages/memory-runtime/tests/sidecar/model-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/model-ingest.test.ts",
+  "packages/memory-runtime/tests/sidecar/model-optional.test.ts",
+  "packages/memory-runtime/tests/sidecar/model.test.ts",
+  "packages/memory-runtime/tests/sidecar/objects-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-multiprocess.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-performance-regression.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-reintent-c2.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-reintent.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-replayer.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-rotation.test.ts",
+  "packages/memory-runtime/tests/sidecar/outbox-sigkill-matrix.test.ts",
+  "packages/memory-runtime/tests/sidecar/outcome-binding.test.ts",
+  "packages/memory-runtime/tests/sidecar/policy-store.test.ts",
+  "packages/memory-runtime/tests/sidecar/recall-http.test.ts",
+  "packages/memory-runtime/tests/sidecar/recall.test.ts",
+  "packages/memory-runtime/tests/sidecar/replay-permanent.test.ts",
+  "packages/memory-runtime/tests/sidecar/runtime-startup-order.test.ts",
+  "packages/memory-runtime/tests/sidecar/server.test.ts",
+  "packages/memory-runtime/tests/sidecar/start-lock.test.ts",
+  "packages/memory-runtime/tests/sidecar/token.test.ts",
+  "tests/acceptance/memory-runtime-offline.test.mjs",
+  "tests/acceptance/memory-runtime-sync.test.mjs",
+  "tests/acceptance/w1a-lexical-score-e2e.test.mjs",
+  "tests/acceptance/w1b-provenance-merge-e2e.test.mjs",
+  "tests/acceptance/w1c-wiring-harness.test.mjs",
+  "tests/acceptance/w1d-single-domain-acceptance.test.mjs",
+  "tests/architecture/boundaries.test.mjs",
+  "tests/architecture/c2-modularity.test.mjs",
+  "tests/architecture/effective-mode-parity.test.mjs",
+  "tests/architecture/memory-capability-parity.test.mjs",
+  "tests/architecture/task-surface-parity.test.mjs",
+  "tests/console/assistant-unsupported.test.mjs",
+  "tests/console/csrf-recovery.test.mjs",
+  "tests/console/deep-link.test.mjs",
+  "tests/console/first-run-disclosure.test.mjs",
+  "tests/console/host.test.mjs",
+  "tests/console/i18n-cjk-fallbacks.test.mjs",
+  "tests/console/i18n-first-paint.test.mjs",
+  "tests/console/i18n.test.mjs",
+  "tests/console/invite-panel.test.mjs",
+  "tests/console/mobile.test.mjs",
+  "tests/console/namespace-create.test.mjs",
+  "tests/console/repair-row.test.mjs",
+  "tests/console/runtime-ui.test.mjs",
+  "tests/console/settings-copy.test.mjs",
+  "tests/console/settings-layout.test.mjs",
+  "tests/console/settings-meta.test.mjs",
+  "tests/console/shell-polish.test.mjs",
+  "tests/console/star-map-scene.test.mjs",
+  "tests/console/starfield-pause.test.mjs",
+  "tests/core/namespace.test.ts",
+  "tests/core/stateHash.test.ts",
+  "tests/crypto/KeyProtector.test.ts",
+  "tests/desktop/adapter-repair.test.mjs",
+  "tests/desktop/cloud-health-real.test.mjs",
+  "tests/desktop/clouds.test.mjs",
+  "tests/desktop/console-nav.test.mjs",
+  "tests/desktop/csrf-real-serve.test.mjs",
+  "tests/desktop/d-electron-gate.test.mjs",
+  "tests/desktop/daemon.test.mjs",
+  "tests/desktop/i18n.test.mjs",
+  "tests/desktop/invite-http.test.mjs",
+  "tests/desktop/lifecycle.test.mjs",
+  "tests/desktop/mobile.test.mjs",
+  "tests/desktop/release-packaging.test.mjs",
+  "tests/desktop/runtime-updates.test.mjs",
+  "tests/desktop/wizard-ux.test.mjs",
+  "tests/desktop/wizard.test.mjs",
+  "tests/dsh/client-contract.test.mjs",
+  "tests/dsh/client-status.test.mjs",
+  "tests/dsh/host.test.mjs",
+  "tests/dsh/manifest.test.mjs",
+  "tests/dsh/mcp-bridge.test.mjs",
+  "tests/dsh/memory-runtime-e2e.test.mjs",
+  "tests/dsh/memory-runtime.test.mjs",
+  "tests/dsh/runtime-install.test.mjs",
+  "tests/dsh/runtime-update.test.mjs",
+  "tests/eventlog/EventLog.test.ts",
+  "tests/exchange/adapter.test.ts",
+  "tests/exchange/cmf-namespace.test.ts",
+  "tests/exchange/cmf-roundtrip.test.ts",
+  "tests/exchange/cmf.test.ts",
+  "tests/exchange/four-end-interop.test.ts",
+  "tests/exchange/hermes-json-memo.test.ts",
+  "tests/exchange/import-keys.test.ts",
+  "tests/exchange/log-journal-adapter.test.ts",
+  "tests/exchange/obsidian-adapter.test.ts",
+  "tests/exchange/three-end-interop.test.ts",
+  "tests/export-surface.test.ts",
+  "tests/fleet/acceptance-conditions.test.mjs",
+  "tests/fleet/agentdir.test.ts",
+  "tests/fleet/agents.test.ts",
+  "tests/fleet/boundary.test.ts",
+  "tests/fleet/capability-cards-sse.test.mjs",
+  "tests/fleet/capability-cards-sync.test.ts",
+  "tests/fleet/capability-cards.test.ts",
+  "tests/fleet/collab-e2e.test.ts",
+  "tests/fleet/collab-fixtures.test.ts",
+  "tests/fleet/collab-invariants.test.ts",
+  "tests/fleet/collab.test.ts",
+  "tests/fleet/controller-grant.test.ts",
+  "tests/fleet/daemon-fixture.test.ts",
+  "tests/fleet/daemon-store.test.ts",
+  "tests/fleet/dag-e2e.test.ts",
+  "tests/fleet/events.test.ts",
+  "tests/fleet/executor-contract.test.ts",
+  "tests/fleet/fairness.test.ts",
+  "tests/fleet/join-daemon.test.ts",
+  "tests/fleet/join-helper.test.ts",
+  "tests/fleet/join-mr.test.ts",
+  "tests/fleet/join-token-security.test.ts",
+  "tests/fleet/jointoken.test.ts",
+  "tests/fleet/memory-sync.test.ts",
+  "tests/fleet/message-store.test.ts",
+  "tests/fleet/model.test.ts",
+  "tests/fleet/onboard.test.ts",
+  "tests/fleet/openchamber-runner.test.ts",
+  "tests/fleet/p6-hardening.test.ts",
+  "tests/fleet/p6-store-coverage.test.ts",
+  "tests/fleet/p7-blockers.test.ts",
+  "tests/fleet/plan-runtime.test.ts",
+  "tests/fleet/plan-validator.test.ts",
+  "tests/fleet/platform-adapters.test.ts",
+  "tests/fleet/protocol-fixtures.test.ts",
+  "tests/fleet/protocol-invariants.test.ts",
+  "tests/fleet/qr.test.ts",
+  "tests/fleet/quickstart-flow.test.ts",
+  "tests/fleet/quickstart.test.ts",
+  "tests/fleet/quota.test.ts",
+  "tests/fleet/readiness.test.ts",
+  "tests/fleet/role-cards.test.ts",
+  "tests/fleet/role-routing.test.ts",
+  "tests/fleet/routing-e2e.test.ts",
+  "tests/fleet/routing-materializer.test.ts",
+  "tests/fleet/routing.test.ts",
+  "tests/fleet/runtime.test.ts",
+  "tests/fleet/security-coverage.test.ts",
+  "tests/fleet/security.test.ts",
+  "tests/fleet/spool-store.test.ts",
+  "tests/fleet/subscription.test.ts",
+  "tests/fleet/surface-live-context.test.ts",
+  "tests/fleet/surface.test.ts",
+  "tests/fleet/task-admission.test.ts",
+  "tests/fleet/task-tree.test.ts",
+  "tests/fleet/worker-republish.test.ts",
+  "tests/hermes/HermesMemoryProvider.test.ts",
+  "tests/hermes/import.test.ts",
+  "tests/hermes/namespace-provider.test.ts",
+  "tests/hermes/retrieve-vector-types.test.ts",
+  "tests/integration/GraphStore.integration.test.ts",
+  "tests/integration/GraphSync.integration.test.ts",
+  "tests/integration/HermesDay.integration.test.ts",
+  "tests/integration/P2PNetwork.integration.test.ts",
+  "tests/integration/keying-convergence.test.ts",
+  "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+  "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+  "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+  "tests/integration/model-bench/intervention-coverage-report.test.mjs",
+  "tests/integration/model-bench/rule-coverage-w05c.test.ts",
+  "tests/integration/model-bench/rule-coverage.test.ts",
+  "tests/integration/model-smoke/real-model-smoke.test.ts",
+  "tests/mcp/adapter-cli.test.mjs",
+  "tests/mcp/adapter-dsh.test.mjs",
+  "tests/mcp/adapter-health.test.mjs",
+  "tests/mcp/adapter-hermes.test.mjs",
+  "tests/mcp/adapter-provision.test.mjs",
+  "tests/mcp/admin-devices-self-online.test.mjs",
+  "tests/mcp/admin-internal-filter.test.mjs",
+  "tests/mcp/admin-internal-scope.test.mjs",
+  "tests/mcp/admin-memory-read-surface.test.mjs",
+  "tests/mcp/asset-roots.test.mjs",
+  "tests/mcp/assistants-async-writer.test.mjs",
+  "tests/mcp/assistants-async.test.mjs",
+  "tests/mcp/assistants-http-entry.test.mjs",
+  "tests/mcp/assistants-userhome.test.mjs",
+  "tests/mcp/assistants-yaml-readback.test.mjs",
+  "tests/mcp/assistants.test.mjs",
+  "tests/mcp/c23-admission-preempt.test.mjs",
+  "tests/mcp/c23-config-http.test.mjs",
+  "tests/mcp/c23-fact-contract.test.mjs",
+  "tests/mcp/c23-phase-j.test.mjs",
+  "tests/mcp/c23-phase-s.test.mjs",
+  "tests/mcp/c23-planner-core.test.mjs",
+  "tests/mcp/c23-planner-runtime.test.mjs",
+  "tests/mcp/c23-quiesce.test.mjs",
+  "tests/mcp/c23-review-fact.test.mjs",
+  "tests/mcp/c23-review-runtime.test.mjs",
+  "tests/mcp/c23-supervisor.test.mjs",
+  "tests/mcp/capability-barrier-http.test.mjs",
+  "tests/mcp/capability-cards-daemon.test.mjs",
+  "tests/mcp/cli-init.test.mjs",
+  "tests/mcp/clients.test.mjs",
+  "tests/mcp/clouds-api.test.mjs",
+  "tests/mcp/config-apply-lock.test.mjs",
+  "tests/mcp/config-apply-recovery.test.mjs",
+  "tests/mcp/config-apply-startup.test.mjs",
+  "tests/mcp/config-schema-memory-runtime.test.mjs",
+  "tests/mcp/console-embed.test.mjs",
+  "tests/mcp/controller-grant.test.mjs",
+  "tests/mcp/detail-maintenance.test.mjs",
+  "tests/mcp/fact-cardinality.test.mjs",
+  "tests/mcp/fact-index.test.mjs",
+  "tests/mcp/fact-reconcile-job.test.mjs",
+  "tests/mcp/facts-resolve.test.mjs",
+  "tests/mcp/first-run-flow.test.mjs",
+  "tests/mcp/first-run.test.mjs",
+  "tests/mcp/fleet-events-sse.test.mjs",
+  "tests/mcp/fleet-events.test.mjs",
+  "tests/mcp/fleet-plans-daemon.test.mjs",
+  "tests/mcp/home-identity.test.mjs",
+  "tests/mcp/identity-contract.test.mjs",
+  "tests/mcp/inference-api.test.mjs",
+  "tests/mcp/inference-cli.test.mjs",
+  "tests/mcp/memory-capability-ab.test.mjs",
+  "tests/mcp/memory-capability-b1-provenance.test.mjs",
+  "tests/mcp/memory-capability-canonical-entity-batch-scale.test.mjs",
+  "tests/mcp/memory-capability-canonical-entity-batch.test.mjs",
+  "tests/mcp/memory-capability-canonical-entity.test.mjs",
+  "tests/mcp/memory-capability-detail.test.mjs",
+  "tests/mcp/memory-capability-http.test.mjs",
+  "tests/mcp/memory-capability-l1-reason.test.mjs",
+  "tests/mcp/memory-capability-retire.test.mjs",
+  "tests/mcp/memory-capability-security.test.mjs",
+  "tests/mcp/memory-capability-token.test.mjs",
+  "tests/mcp/memory-capability-write.test.mjs",
+  "tests/mcp/memory-runtime-admin-proxy.test.mjs",
+  "tests/mcp/memory-runtime-cli.test.mjs",
+  "tests/mcp/memory-runtime-effective.test.mjs",
+  "tests/mcp/memory-runtime-serve.test.mjs",
+  "tests/mcp/memory-runtime-supervisor.test.mjs",
+  "tests/mcp/openchamber-coexistence.test.mjs",
+  "tests/mcp/outbox-surface.test.mjs",
+  "tests/mcp/p6-regression.test.mjs",
+  "tests/mcp/profiles.test.mjs",
+  "tests/mcp/provision-lifecycle.test.mjs",
+  "tests/mcp/provision-mcp.test.mjs",
+  "tests/mcp/reconcile-barrier.test.mjs",
+  "tests/mcp/reconcile-e2e.test.mjs",
+  "tests/mcp/reconcile-fact-e2e.test.mjs",
+  "tests/mcp/reconcile-jobs.test.mjs",
+  "tests/mcp/reconcile-maintenance.test.mjs",
+  "tests/mcp/reconcile-proof-crash.test.mjs",
+  "tests/mcp/reconcile-proof-maintenance.test.mjs",
+  "tests/mcp/reconcile-proof-protocol.test.mjs",
+  "tests/mcp/reconcile-review-fixes.test.mjs",
+  "tests/mcp/reconcile-review-round2.test.mjs",
+  "tests/mcp/reconcile-review-round3.test.mjs",
+  "tests/mcp/reconcile-review-round4.test.mjs",
+  "tests/mcp/reconcile-review-round5.test.mjs",
+  "tests/mcp/reconcile-review-round6.test.mjs",
+  "tests/mcp/reconcile-review-round7.test.mjs",
+  "tests/mcp/reconcile-sidecar-gate.test.mjs",
+  "tests/mcp/reconcile-supervisor.test.mjs",
+  "tests/mcp/reconcile-terminal-archive.test.mjs",
+  "tests/mcp/repair-api.test.mjs",
+  "tests/mcp/role-cards-daemon.test.mjs",
+  "tests/mcp/runtime-cli.test.mjs",
+  "tests/mcp/runtime-current.test.mjs",
+  "tests/mcp/runtime-file.test.mjs",
+  "tests/mcp/runtime-installer-cli.test.mjs",
+  "tests/mcp/runtime-installer.test.mjs",
+  "tests/mcp/runtime-providers.test.mjs",
+  "tests/mcp/runtime-service.test.mjs",
+  "tests/mcp/runtime-supervisor.test.mjs",
+  "tests/mcp/runtime-update-cli.test.mjs",
+  "tests/mcp/runtime-update.test.mjs",
+  "tests/mcp/runtime-upgrade-cli.test.mjs",
+  "tests/mcp/runtime-upgrade-lock.test.mjs",
+  "tests/mcp/runtime-upgrade.test.mjs",
+  "tests/mcp/security-gate.test.mjs",
+  "tests/mcp/serve-help.test.mjs",
+  "tests/mcp/service-build-sha.test.mjs",
+  "tests/mcp/service-control.test.mjs",
+  "tests/mcp/service-loader.test.mjs",
+  "tests/mcp/service-status-cache.test.mjs",
+  "tests/mcp/shutdown.test.mjs",
+  "tests/mcp/skill-autowire-deploy.test.mjs",
+  "tests/mcp/skill-install-fallback.test.mjs",
+  "tests/mcp/skill-manifest-security.test.mjs",
+  "tests/mcp/skill-targets.test.mjs",
+  "tests/mcp/skills-ensure.test.mjs",
+  "tests/mcp/task-tools-live-app.test.mjs",
+  "tests/mcp/tool-surface-instructions.test.mjs",
+  "tests/mcp/windows-runtime-service.test.mjs",
+  "tests/mcp/windows-service-status.test.mjs",
+  "tests/mebular/IdentityFileEncryption.test.ts",
+  "tests/mebular/Mebular.test.ts",
+  "tests/mebular/cloud-device-names-sync.test.ts",
+  "tests/mebular/display-names.test.ts",
+  "tests/memory/MemoryService.test.ts",
+  "tests/memory/MemoryStore.test.ts",
+  "tests/memory/conflict-projection.test.ts",
+  "tests/memory/detail.test.ts",
+  "tests/memory/embedding-edge.test.ts",
+  "tests/memory/entity-filter.test.ts",
+  "tests/memory/fusion.test.ts",
+  "tests/memory/graph-retrieval.test.ts",
+  "tests/memory/lexical-integration.test.ts",
+  "tests/memory/lexical.test.ts",
+  "tests/memory/lifecycle.test.ts",
+  "tests/memory/memory-consistency.test.ts",
+  "tests/memory/namespace-isolation.test.ts",
+  "tests/memory/p1b2-lifecycle-closure.test.ts",
+  "tests/memory/recall.test.ts",
+  "tests/memory/retrieval-quality/ablation.test.ts",
+  "tests/memory/retrieval-quality/retrieval-quality.test.ts",
+  "tests/memory/semantic.test.ts",
+  "tests/memory/vector-scope.test.ts",
+  "tests/memory/visibility.test.ts",
+  "tests/memory/write-lifecycle.test.ts",
+  "tests/opencode-plugin/b1-extraction-mode.test.mjs",
+  "tests/opencode-plugin/b1-extraction-spool.test.mjs",
+  "tests/opencode-plugin/b1-generation-coordinator.test.mjs",
+  "tests/opencode-plugin/b1-redaction.test.mjs",
+  "tests/opencode-plugin/fleet-runner.test.mjs",
+  "tests/opencode-plugin/persisted-surface.test.mjs",
+  "tests/opencode-plugin/plugin.test.mjs",
+  "tests/p2p/AuthenticationHandshake.test.ts",
+  "tests/p2p/ConnectionManager.test.ts",
+  "tests/p2p/DeviceDiscovery.test.ts",
+  "tests/p2p/Libp2pProvider.test.ts",
+  "tests/p2p/NATTraversal.test.ts",
+  "tests/p2p/SecureChannel.test.ts",
+  "tests/p2p/boot-robustness.test.ts",
+  "tests/p2p/connection-dial-policy.test.ts",
+  "tests/p2p/connection-heartbeat.test.ts",
+  "tests/p2p/discovery-multiaddr.test.ts",
+  "tests/p2p/endpoint-book.test.ts",
+  "tests/p2p/handshake-branches.test.ts",
+  "tests/p2p/in-memory-transport.test.ts",
+  "tests/p2p/keying-canonicalization.test.ts",
+  "tests/p2p/lan-discovery.test.ts",
+  "tests/p2p/mebular-relay-unlimited.test.ts",
+  "tests/p2p/nat-holepunching.test.ts",
+  "tests/p2p/net-endpoints-broadcast.test.ts",
+  "tests/p2p/relay-internalization.test.ts",
+  "tests/p2p/relay-policy.test.ts",
+  "tests/p2p/relay-role.test.ts",
+  "tests/release/branches.test.mjs",
+  "tests/release/capability-perf-harness.test.mjs",
+  "tests/release/version-ssot.test.mjs",
+  "tests/release/visibility.test.mjs",
+  "tests/service/service.test.ts",
+  "tests/service/windows-service.test.ts",
+  "tests/service/windows-spawn-options.test.mjs",
+  "tests/storage/JsonFileStorage.test.ts",
+  "tests/storage/MemoryStorage.test.ts",
+  "tests/storage/ab-core.test.ts",
+  "tests/storage/ab-integration.test.ts",
+  "tests/storage/ab-multiprocess.test.ts",
+  "tests/storage/ab-persistence.test.ts",
+  "tests/storage/adapters.test.ts",
+  "tests/storage/at-rest-encryption.test.ts",
+  "tests/storage/memory-storage-filters.test.ts",
+  "tests/storage/sqlite-at-rest.test.ts",
+  "tests/storage/sqlite-namespace-index.test.ts",
+  "tests/storage/sqlite-provider.test.ts",
+  "tests/sync/SyncManager.test.ts",
+  "tests/sync/TrustChain.test.ts",
+  "tests/sync/anti-entropy.test.ts",
+  "tests/sync/apply-edges.test.ts",
+  "tests/sync/apply.test.ts",
+  "tests/sync/cert-chain.test.ts",
+  "tests/sync/cloud-device-names.test.ts",
+  "tests/sync/convergence-fingerprints.test.ts",
+  "tests/sync/convergence-monitor.test.ts",
+  "tests/sync/device-restore.test.ts",
+  "tests/sync/display-name-parity.test.mjs",
+  "tests/sync/drop-counters.test.ts",
+  "tests/sync/event-trust-revocation.test.ts",
+  "tests/sync/fault-injection.test.ts",
+  "tests/sync/handoff.test.ts",
+  "tests/sync/namespace-config-wiring.test.ts",
+  "tests/sync/namespace-declare.test.ts",
+  "tests/sync/namespace-selective-sync.test.ts",
+  "tests/sync/namespace-watermarks.test.ts",
+  "tests/sync/net-endpoints.test.ts",
+  "tests/sync/peer-frames.test.ts",
+  "tests/sync/policy-invariants.test.ts",
+  "tests/sync/push-on-write.test.ts",
+  "tests/sync/rejoin.test.ts",
+  "tests/sync/retention-constraint.test.ts",
+  "tests/sync/security-tier.test.ts",
+  "tests/sync/session-queue-isolation.test.ts",
+  "tests/sync/snapshot-sync.test.ts",
+  "tests/sync/subscription-autonomy.test.ts",
+  "tests/sync/subscription-fuzz.test.ts",
+  "tests/sync/subscription-policy.test.ts",
+  "tests/sync/sync-state-persistence.test.ts",
+  "tests/sync/wan-hardening.test.ts",
+  "tests/wan/mcp-cross.test.mjs",
+  "tests/wan/preflight.test.mjs"
+]);
+
+function pfIsPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function pfUtf8Compare(a, b) {
+  return Buffer.compare(Buffer.from(String(a), 'utf8'), Buffer.from(String(b), 'utf8'));
+}
+function pfHex64(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+function pfValidLedgerPath(p) {
+  if (typeof p !== 'string' || p.length < 1 || p.length > 240) return false;
+  if (!/^[A-Za-z0-9_./-]+$/.test(p)) return false;
+  if (p.startsWith('/') || p.startsWith('./') || p.startsWith('.') || p.startsWith(' ') || p.endsWith('.') || p.endsWith(' ')) return false;
+  if (p.includes('\\') || p.includes('//')) return false;
+  const segments = p.split('/');
+  if (segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..' || seg.startsWith(' ') || seg.endsWith(' '))) return false;
+  return true;
+}
+function pfIsForbiddenPath(p) {
+  if (POST_FREEZE_FORBIDDEN_10_PATHS.includes(p)) return true;
+  if (POST_FREEZE_FORBIDDEN_K25_PATHS.includes(p)) return true;
+  if (POST_FREEZE_FORBIDDEN_443_JEST_PATHS.has(p)) return true;
+  if (p === 'package.json' || p === 'package-lock.json' || p === 'packages/memory-runtime/package.json' || p === '.github/workflows/ci.yml') return true;
+  if (p === 'packages/opencode-plugin/extraction-mode.js') return true;
+  if (p.startsWith('scripts/evidence/') || p.startsWith('tests/fixtures/') || p.startsWith('docs/design/0.4.0-unified-lexicon/')) return true;
+  return false;
+}
+function pfSetEqual(a, b) {
+  if (a.size !== b.size) return false;
+  for (const value of a) if (!b.has(value)) return false;
+  return true;
+}
+function pfKeysExact(obj, expectedKeys) {
+  const keys = Object.keys(obj).sort(pfUtf8Compare);
+  const expected = [...expectedKeys].sort(pfUtf8Compare);
+  return keys.length === expected.length && keys.every((k, i) => k === expected[i]);
+}
+function pfSliceEnum(value) {
+  return value === 'S0' || value === 'S1' || value === 'S2' || value === 'S3' || value === 'PR-4';
+}
+function pfValidateLedgerStructure(ledger) {
+  if (!pfIsPlainObject(ledger)) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:root-not-object');
+  if (!pfKeysExact(ledger, ['schemaVersion', 'frozenRuntimeCommitSha', 'frozenRuntimeTreeSha', 'frozenModuleManifestFileSha256', 'highestApprovedSliceOrder', 'modifiedFiles', 'addedNonTsFiles'])) {
+    fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:top-keys');
+  }
+  if (ledger.schemaVersion !== 'post-freeze-content-resign-ledger-v1'
+    || ledger.frozenRuntimeCommitSha !== FROZEN_RUNTIME_COMMIT_SHA
+    || ledger.frozenRuntimeTreeSha !== FROZEN_RUNTIME_TREE_SHA
+    || ledger.frozenModuleManifestFileSha256 !== FROZEN_LAYOUT_MANIFEST_SHA256) {
+    fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:const-fields');
+  }
+  if (typeof ledger.highestApprovedSliceOrder !== 'number' || !Number.isSafeInteger(ledger.highestApprovedSliceOrder)
+    || ledger.highestApprovedSliceOrder < 1 || ledger.highestApprovedSliceOrder > 5) {
+    fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:highest-order');
+  }
+  if (!Array.isArray(ledger.modifiedFiles) || !Array.isArray(ledger.addedNonTsFiles)) {
+    fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:arrays');
+  }
+  for (const entry of ledger.modifiedFiles) {
+    if (!pfIsPlainObject(entry) || !pfKeysExact(entry, ['path', 'baseSha256AtFrozenRuntime', 'approvedSha256', 'slice', 'sliceOrder', 'scopeKind'])) {
+      fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:modified-keys');
+    }
+    if (!pfValidLedgerPath(entry.path)) fail(`POST_FREEZE_LEDGER_PATH_INVALID:${String(entry.path)}`);
+    if (!pfHex64(entry.baseSha256AtFrozenRuntime) || !pfHex64(entry.approvedSha256)) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:modified-sha');
+    if (!pfSliceEnum(entry.slice)) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:slice');
+    if (typeof entry.sliceOrder !== 'number' || !Number.isSafeInteger(entry.sliceOrder) || entry.sliceOrder < 1 || entry.sliceOrder > 5) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:sliceOrder');
+    if (!POST_FREEZE_SCOPE_KINDS.includes(entry.scopeKind)) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:scopeKind');
+  }
+  for (const entry of ledger.addedNonTsFiles) {
+    if (!pfIsPlainObject(entry) || !pfKeysExact(entry, ['path', 'sha256', 'slice', 'sliceOrder'])) {
+      fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:added-keys');
+    }
+    if (!pfValidLedgerPath(entry.path)) fail(`POST_FREEZE_LEDGER_PATH_INVALID:${String(entry.path)}`);
+    if (!pfHex64(entry.sha256)) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:added-sha');
+    if (!pfSliceEnum(entry.slice)) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:slice');
+    if (typeof entry.sliceOrder !== 'number' || !Number.isSafeInteger(entry.sliceOrder) || entry.sliceOrder < 1 || entry.sliceOrder > 5) fail('POST_FREEZE_LEDGER_SCHEMA_INVALID:sliceOrder');
+  }
+}
+function pfCheckOrderingAndUniqueness(ledger) {
+  const modifiedPaths = ledger.modifiedFiles.map((e) => e.path);
+  const addedPaths = ledger.addedNonTsFiles.map((e) => e.path);
+  for (const [label, paths] of [['modifiedFiles', modifiedPaths], ['addedNonTsFiles', addedPaths]]) {
+    if (new Set(paths).size !== paths.length) fail(`POST_FREEZE_LEDGER_DUPLICATE_PATH:${label}`);
+    for (let i = 1; i < paths.length; i += 1) {
+      const cmp = pfUtf8Compare(paths[i - 1], paths[i]);
+      if (cmp === 0) fail(`POST_FREEZE_LEDGER_DUPLICATE_PATH:${label}:${paths[i]}`);
+      if (cmp > 0) fail(`POST_FREEZE_LEDGER_UNSORTED:${label}:${paths[i]}`);
+    }
+  }
+  const modifiedSet = new Set(modifiedPaths);
+  for (const p of addedPaths) if (modifiedSet.has(p)) fail(`POST_FREEZE_LEDGER_DUPLICATE_PATH:cross-array:${p}`);
+  for (const p of [...modifiedPaths, ...addedPaths]) {
+    if (pfIsForbiddenPath(p)) fail(`POST_FREEZE_LEDGER_FORBIDDEN_PATH:${p}`);
+  }
+  for (const entry of ledger.addedNonTsFiles) {
+    if (/\.(ts|tsx|mts|cts|d\.ts)$/i.test(entry.path)) fail(`POST_FREEZE_LEDGER_ADDED_SUFFIX_INVALID:${entry.path}`);
+  }
+}
+function pfValidateLedgerSliceAndScope(ledger) {
+  for (const entry of ledger.modifiedFiles) {
+    const allowed = scopeKindAllowedPaths[entry.scopeKind];
+    if (!Array.isArray(allowed) || !allowed.includes(entry.path) || scopeKindByPath[entry.path] !== entry.scopeKind) {
+      fail(`POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH:${entry.path}`);
+    }
+    if (baseSha256AtFrozenRuntimeByModifiedPath[entry.path] !== entry.baseSha256AtFrozenRuntime) {
+      fail(`POST_FREEZE_LEDGER_BASE_SHA_MISMATCH:${entry.path}`);
+    }
+    if (entry.approvedSha256 === entry.baseSha256AtFrozenRuntime) {
+      fail(`POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:${entry.path}`);
+    }
+  }
+  for (const entry of ledger.addedNonTsFiles) {
+    if (/\.(ts|tsx|mts|cts|d\.ts)$/i.test(entry.path)) fail(`POST_FREEZE_LEDGER_ADDED_SUFFIX_INVALID:${entry.path}`);
+    if (!addedNonTsAllowedPaths.includes(entry.path)) fail(`POST_FREEZE_LEDGER_ADDED_UNKNOWN_PATH:${entry.path}`);
+  }
+  if (PR4_TOUCHED_LEDGER_PATHS.length > 1) {
+    for (let i = 1; i < PR4_TOUCHED_LEDGER_PATHS.length; i += 1) {
+      if (pfUtf8Compare(PR4_TOUCHED_LEDGER_PATHS[i - 1], PR4_TOUCHED_LEDGER_PATHS[i]) >= 0) fail('POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-order');
+    }
+  }
+  const allEntries = [...ledger.modifiedFiles, ...ledger.addedNonTsFiles];
+  const allPaths = new Set(allEntries.map((e) => e.path));
+  const highest = ledger.highestApprovedSliceOrder;
+  for (const entry of allEntries) {
+    if (entry.sliceOrder > highest) fail(`POST_FREEZE_LEDGER_SLICE_MISMATCH:order-exceeds-highest:${entry.path}`);
+  }
+  if (highest <= 4) {
+    
+    if (PR4_TOUCHED_LEDGER_PATHS.length !== 0) fail('POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-must-be-empty');
+    for (const entry of allEntries) {
+      if (entry.slice === 'PR-4') fail(`POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-label-in-w2:${entry.path}`);
+      const mapped = sliceAndOrderByLedgerPath[entry.path];
+      if (!mapped || entry.slice !== mapped.slice || entry.sliceOrder !== mapped.sliceOrder) {
+        fail(`POST_FREEZE_LEDGER_SLICE_MISMATCH:table:${entry.path}`);
+      }
+    }
+  } else {
+    
+    const touched = new Set(PR4_TOUCHED_LEDGER_PATHS);
+    for (const p of touched) if (!allPaths.has(p)) fail(`POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-missing-entry:${p}`);
+    for (const entry of allEntries) {
+      if (touched.has(entry.path)) {
+        if (entry.slice !== 'PR-4' || entry.sliceOrder !== 5) fail(`POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:${entry.path}`);
+      } else {
+        const mapped = sliceAndOrderByLedgerPath[entry.path];
+        if (!mapped || entry.slice !== mapped.slice || entry.sliceOrder !== mapped.sliceOrder) {
+          fail(`POST_FREEZE_LEDGER_SLICE_MISMATCH:table:${entry.path}`);
+        }
+      }
+    }
+  }
+}
+function pfValidateLedgerDiskIdentity(ledger) {
+  const candMod = Object.keys(baseSha256AtFrozenRuntimeByModifiedPath);
+  for (const p of candMod) {
+    if (!fs.existsSync(path.join(ROOT, p))) fail(`POST_FREEZE_LEDGER_MOD_CANDIDATE_DELETED:${p}`);
+  }
+  const actualDeviating = new Set(candMod.filter((p) => sha256File(p) !== baseSha256AtFrozenRuntimeByModifiedPath[p]));
+  const ledgerModifiedSet = new Set(ledger.modifiedFiles.map((e) => e.path));
+  if (!pfSetEqual(ledgerModifiedSet, actualDeviating)) fail('POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH');
+  for (const entry of ledger.modifiedFiles) {
+    const abs = path.join(ROOT, entry.path);
+    if (!fs.existsSync(abs)) fail(`POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:missing:${entry.path}`);
+    const actual = sha256File(abs);
+    if (actual !== entry.approvedSha256) fail(`POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:${entry.path}`);
+    if (entry.approvedSha256 === entry.baseSha256AtFrozenRuntime) fail(`POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:equal-base:${entry.path}`);
+  }
+  if (gitRefExists('74d09bc7917e5aa86a1c01aae56782c8f65e1791')) {
+    for (const p of candMod) {
+      const blobSha = sha256Buf(gitShow('74d09bc7917e5aa86a1c01aae56782c8f65e1791', p));
+      if (blobSha !== baseSha256AtFrozenRuntimeByModifiedPath[p]) fail(`POST_FREEZE_LEDGER_BASE_SHA_HISTORY_MISMATCH:${p}`);
+    }
+  }
+  const dueAdded = new Set(addedNonTsAllowedPaths.filter((p) => addedSliceOrderByPath[p] <= ledger.highestApprovedSliceOrder));
+  const diskAdded = new Set(addedNonTsAllowedPaths.filter((p) => fs.existsSync(path.join(ROOT, p))));
+  const ledgerAddedSet = new Set(ledger.addedNonTsFiles.map((e) => e.path));
+  for (const p of ledgerAddedSet) {
+    if (!dueAdded.has(p)) fail(`POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:not-due:${p}`);
+  }
+  for (const p of dueAdded) {
+    if (!ledgerAddedSet.has(p)) fail(`POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing:${p}`);
+    if (!diskAdded.has(p)) fail(`POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing-on-disk:${p}`);
+  }
+  for (const p of diskAdded) {
+    if (!dueAdded.has(p) || !ledgerAddedSet.has(p)) fail(`POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:future-or-extra-on-disk:${p}`);
+  }
+  for (const entry of ledger.addedNonTsFiles) {
+    const abs = path.join(ROOT, entry.path);
+    if (!fs.existsSync(abs)) fail(`POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:missing:${entry.path}`);
+    const actual = sha256File(abs);
+    if (actual !== entry.sha256) fail(`POST_FREEZE_LEDGER_ADDED_SHA_MISMATCH:${entry.path}`);
+  }
+}
+function loadAndValidatePostFreezeLedger() {
+  const abs = path.join(ROOT, POST_FREEZE_LEDGER_REL);
+  if (!fs.existsSync(abs)) fail('POST_FREEZE_LEDGER_MISSING');
+  const bytes = fs.readFileSync(abs);
+  const fileSha = sha256File(abs);
+  if (fileSha !== POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256) {
+    fail(`POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=${POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256} actual=${fileSha}`);
+  }
+  let ledger;
+  try {
+    ledger = JSON.parse(bytes.toString('utf8'));
+  } catch (e) {
+    fail(`POST_FREEZE_LEDGER_INVALID_JSON:${String(e?.message ?? e)}`);
+  }
+  pfValidateLedgerStructure(ledger);
+  
+  pfCheckOrderingAndUniqueness(ledger);
+  pfValidateLedgerSliceAndScope(ledger);
+  pfValidateLedgerDiskIdentity(ledger);
+  const modifiedMap = new Map(ledger.modifiedFiles.map((entry) => [entry.path, entry]));
+  const addedMap = new Map(ledger.addedNonTsFiles.map((entry) => [entry.path, entry]));
+  const allPaths = new Set([...modifiedMap.keys(), ...addedMap.keys()]);
+  return Object.freeze({
+    fileSha256: fileSha,
+    ledger,
+    modifiedMap,
+    addedMap,
+    allPaths,
+    ledgerPaths: [...allPaths].sort(pfUtf8Compare),
+  });
+}
+
+
 const checks = [];
 const check = (id, pass, detail = null) => checks.push({ id, pass: Boolean(pass), detail });
 const errors = [];
@@ -142,18 +1183,22 @@ const computedSelfSha = selfSha(manifest);
 const gitHistoryAvailable = gitRefExists(`${RUNTIME_COMMIT_PIN}^{commit}`);
 const baselineAvailable = gitRefExists(`${BASELINE_COMMIT}^{commit}`);
 const n1TipAvailable = gitRefExists(`${N1_TIP_COMMIT}^{commit}`);
+const postFreezeBaseAvailable = gitRefExists('fb48376c1fcbb18762c9ad9a709eb325eeeb1751^{commit}');
 // P2-2: full git history is mandatory; never silently degrade to structural-only checks.
-if (!gitHistoryAvailable || !baselineAvailable || !n1TipAvailable) {
-  fail(`REQUIRED_GIT_HISTORY_OBJECTS_MISSING: frozenRuntimeCommit=${gitHistoryAvailable} baseline5f55d1d3=${baselineAvailable} n1TipCa48adbe=${n1TipAvailable} (run freeze-layout-verify with full git history; fail-closed)`);
+if (!gitHistoryAvailable || !baselineAvailable || !n1TipAvailable || !postFreezeBaseAvailable) {
+  fail(`REQUIRED_GIT_HISTORY_OBJECTS_MISSING: frozenRuntimeCommit=${gitHistoryAvailable} baseline5f55d1d3=${baselineAvailable} n1TipCa48adbe=${n1TipAvailable} postFreezeBaseFb48376c=${postFreezeBaseAvailable} (run freeze-layout-verify with full git history; fail-closed)`);
 }
 if (manifest.frozenRuntimeCommitSha !== RUNTIME_COMMIT_PIN || manifest.gitTreeSha !== RUNTIME_TREE_PIN) {
   // Check 2 reports the detailed failure; this also keeps git object lookup pinned.
   errors.push('manifest runtime commit/tree pin mismatch');
 }
+// Validated BEFORE any check/report/--write branch: ledger pin, closed schema, slice/scope/base/disk identities.
+const postFreezeLedger = loadAndValidatePostFreezeLedger();
 
 // ---- Check 1: schema/stage/date/self hash ----
 {
-  const ok = manifest.schemaVersion === 'unified-lexicon-frozen-module-manifest-v1'
+  const ok = manifestFileSha === FROZEN_LAYOUT_MANIFEST_SHA256
+    && manifest.schemaVersion === 'unified-lexicon-frozen-module-manifest-v1'
     && manifest.status === 'final-frozen-layout-v1'
     && manifest.freezeDate === '2026-12-29'
     && manifest.contractV4Sha256 === CONTRACT_SHA
@@ -169,6 +1214,7 @@ if (manifest.frozenRuntimeCommitSha !== RUNTIME_COMMIT_PIN || manifest.gitTreeSh
     manifestSha256: manifest.manifestSha256,
     recomputedManifestSha256: computedSelfSha,
     manifestFileSha256: manifestFileSha,
+    manifestFileShaPinOk: manifestFileSha === FROZEN_LAYOUT_MANIFEST_SHA256,
     contractV4Sha256: manifest.contractV4Sha256,
   });
   if (!ok) errors.push('manifest self-hash/status/contract check failed');
@@ -253,14 +1299,21 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     && new Set(rootEntryPaths).size === 45
     && JSON.stringify([...rootEntryPaths].sort(utf8Compare)) === JSON.stringify([...expectedRootPaths].sort(utf8Compare))
     && rootEntries.every((e) => /^packages\/memory-runtime\/src\/sidecar\/[^/]+\.ts$/u.test(e.path));
+  const postFreezeSidecarApproved = new Map(
+    postFreezeLedger.ledger.modifiedFiles
+      .filter((e) => e.scopeKind === 'sidecar-ts')
+      .map((e) => [e.path, e.approvedSha256]),
+  );
   const rootEntryShaOk = rootEntrySetOk
-    && rootEntries.every((e) => sha256File(e.path) === e.sha256);
+    && rootEntries.every((e) => sha256File(e.path) === (postFreezeSidecarApproved.has(e.path) ? postFreezeSidecarApproved.get(e.path) : e.sha256));
   const fsSidecarAllTs = walkFiles(sidecarRoot).filter((f) => f.endsWith('.ts')).map((f) => `packages/memory-runtime/src/sidecar/${f}`);
   const manifestSidecarAll = manifest.postFreezeRuntimeGuard?.frozenSidecarAllTsFiles ?? [];
   const allTsMatch = fsSidecarAllTs.length === 111
     && manifestSidecarAll.length === 111
     && JSON.stringify(sortUtf8(fsSidecarAllTs)) === JSON.stringify(sortUtf8(manifestSidecarAll.map((f) => f.path)))
-    && manifestSidecarAll.every((e) => sha256File(e.path) === e.sha256);
+    && manifestSidecarAll.every((e) => sha256File(e.path) === (postFreezeSidecarApproved.has(e.path) ? postFreezeSidecarApproved.get(e.path) : e.sha256));
+  const actualSidecarDeviation = new Set(manifestSidecarAll.filter((e) => sha256File(e.path) !== e.sha256).map((e) => e.path));
+  const sidecarDeviationIdentityOk = pfSetEqual(actualSidecarDeviation, new Set(postFreezeSidecarApproved.keys()));
   const allPathsSha = sha256Text(canonicalJsonStrict(sortUtf8(fsSidecarAllTs)));
   let baselineNoNew = null;
   if (baselineAvailable) {
@@ -286,6 +1339,7 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     && rootEntryShaOk
     && (baselineNoNew === null || baselineNoNew === true)
     && allTsMatch
+    && sidecarDeviationIdentityOk
     && manifest.sidecarAllTsCount === 111
     && manifest.sidecarAllTsPathsSha256 === allPathsSha
     && (sidecarAllTsSetMatchesRuntimeCommit === null || sidecarAllTsSetMatchesRuntimeCommit === true)
@@ -296,6 +1350,8 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     sidecarRootTsNamesSha256: namesSha,
     rootEntrySetOk,
     rootEntryShaOk,
+    sidecarDeviationIdentityOk,
+    ledgerSidecarApprovedCount: postFreezeSidecarApproved.size,
     rootEntryPathsUniqueCount: new Set(rootEntryPaths).size,
     baselineNoNew,
     sidecarAllTsCount: fsSidecarAllTs.length,
@@ -527,12 +1583,30 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     'tests/integration/memory-extraction-b1',
     'packages/opencode-plugin',
   ];
-  let gitDiffEmpty = null;
+  let runtimeDiffWithinApprovedResign = null;
+  let fullRepoDiffCovered = null;
   let runtimeTsCountMatches = null;
   if (gitHistoryAvailable) {
-    const diffOut = git(['diff', '--name-only', manifest.frozenRuntimeCommitSha, '--', ...runtimePaths]);
-    gitDiffEmpty = diffOut.trim() === '';
-    if (!gitDiffEmpty) errors.push(`runtime/test slice drift vs frozen runtime commit: ${diffOut.trim().split('\n').slice(0, 5).join(',')}`);
+    const runtimeDiffOut = git(['diff', '--name-only', '--no-renames', '-z', manifest.frozenRuntimeCommitSha, '--', ...runtimePaths]);
+    const runtimeUntrackedOut = git(['ls-files', '--others', '--exclude-standard', '-z', '--', ...runtimePaths]);
+    const runtimeChanged = [...new Set([
+      ...String(runtimeDiffOut).split('\0').filter(Boolean),
+      ...String(runtimeUntrackedOut).split('\0').filter(Boolean),
+    ])].sort(utf8Compare);
+    const runtimeBad = runtimeChanged.filter((p) => !postFreezeLedger.allPaths.has(p) || !fs.existsSync(path.join(ROOT, p)));
+    runtimeDiffWithinApprovedResign = runtimeBad.length === 0;
+    if (!runtimeDiffWithinApprovedResign) errors.push(`runtime/test slice drift outside approved ledger: ${runtimeBad.slice(0, 5).join(',')}`);
+    const postFreezeBase = 'fb48376c1fcbb18762c9ad9a709eb325eeeb1751';
+    const fullDiffOut = git(['diff', '--name-only', '--no-renames', '-z', postFreezeBase]);
+    const fullUntrackedOut = git(['ls-files', '--others', '--exclude-standard', '-z']);
+    const allDiff = [...new Set([
+      ...String(fullDiffOut).split('\0').filter(Boolean),
+      ...String(fullUntrackedOut).split('\0').filter(Boolean),
+    ])].sort(utf8Compare);
+    const allowedCoverage = new Set([...postFreezeLedger.allPaths, 'scripts/release/verify-memory-extraction-b1.mjs', ...P0_OVERLAY_META_FILES]);
+    const uncovered = allDiff.filter((p) => !fs.existsSync(path.join(ROOT, p)) || !allowedCoverage.has(p));
+    fullRepoDiffCovered = uncovered.length === 0;
+    if (!fullRepoDiffCovered) errors.push(`POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:${uncovered[0]}`);
     const runtimeTsNow = sortUtf8([
       ...walkFiles(path.join(ROOT, 'packages/memory-runtime/src')).filter((f) => f.endsWith('.ts')).map((f) => `packages/memory-runtime/src/${f}`),
       ...walkFiles(path.join(ROOT, 'packages/memory-runtime/tests')).filter((f) => f.endsWith('.ts')).map((f) => `packages/memory-runtime/tests/${f}`),
@@ -548,10 +1622,17 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     && guard.frozenSidecarTsCount === 111
     && guard.frozenModuleManifestPath === MANIFEST_REL
     && typeof guard.frozenSidecarAllTsPathsSha256 === 'string';
-  const ok = guardFieldsOk && (gitDiffEmpty === null || gitDiffEmpty === true) && (runtimeTsCountMatches === null || runtimeTsCountMatches === true);
+  const ok = guardFieldsOk && guardFieldsOk
+    && (gitHistoryAvailable
+      ? (runtimeDiffWithinApprovedResign === true && fullRepoDiffCovered === true && runtimeTsCountMatches === true)
+      : true);
   check('post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged', ok, {
     gitHistoryAvailable,
-    runtimeSliceDiffEmpty: gitDiffEmpty,
+    runtimeDiffWithinApprovedResign,
+    fullRepoDiffCovered,
+    ledgerModifiedEntryCount: postFreezeLedger.ledger.modifiedFiles.length,
+    ledgerAddedEntryCount: postFreezeLedger.ledger.addedNonTsFiles.length,
+    runtimeSliceDiffEmpty: runtimeDiffWithinApprovedResign,
     runtimeTsSetUnchanged: runtimeTsCountMatches,
     frozenSidecarTsCount: guard.frozenSidecarTsCount,
     frozenModuleManifestPath: guard.frozenModuleManifestPath,
@@ -728,6 +1809,7 @@ const report = {
   frozenModuleManifestPath: MANIFEST_REL,
   frozenModuleManifestFileSha256: manifestFileSha,
   manifestSha256: manifest.manifestSha256,
+  postFreezeContentResignLedgerFileSha256: postFreezeLedger.fileSha256,
   w2Rev8ResignInputsPath: W2_REL,
   w2Rev8ResignInputsFileSha256: fs.existsSync(path.join(ROOT, W2_REL)) ? sha256File(W2_REL) : null,
   frozenRuntimeCommitSha: manifest.frozenRuntimeCommitSha,

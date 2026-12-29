@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "post-freeze-content-resign-ledger-v1",
+  "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+  "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+  "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+  "highestApprovedSliceOrder": 1,
+  "modifiedFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/types.ts",
+      "baseSha256AtFrozenRuntime": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579",
+      "approvedSha256": "e2f5837288a5148e8e273386f77aa9ebed161fd6580fbed359b17b9a625c2e6e",
+      "slice": "S0",
+      "sliceOrder": 1,
+      "scopeKind": "sidecar-ts"
+    }
+  ],
+  "addedNonTsFiles": [
+    {
+      "path": "packages/mcp/src/capability-receipt-ledger.mjs",
+      "sha256": "bd4541e00ddd0812c3ed24c27f6aa033fa1caedfeeb64dec0ad9459878f6b460",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "packages/mcp/src/deletion-ledger.mjs",
+      "sha256": "555f305e5ac4fe148bf6c56d3ba880a685570f32bbc2d3e83b93483ee774e905",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "packages/mcp/src/deletion-origin-v2.mjs",
+      "sha256": "41293deef538958529cd08e3bb34a3abe556e405c8dc855309106141041642a3",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "packages/mcp/src/ledger-jsonl.mjs",
+      "sha256": "ea5f069536e61945dcf93ec4ae886a9c6f1a4205ee2cb55f91eb1ae175ea5931",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs",
+      "sha256": "a244826f83479a8114c70085cb504b395c056b40de410e8c2e2fab4c4a4ce65d",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "tests/deletion-conformance/deletion-origin-v2-vectors.json",
+      "sha256": "f1845d400cef2f9f858d3e2080dbecc016a35c02aa4a2e9b0fa51eb496940cb9",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "tests/mcp/deletion-ledger-core.test.mjs",
+      "sha256": "c885a671dcccba8c802262f43a6a94b4c14c270851dd0599624120fffbad1a4a",
+      "slice": "S0",
+      "sliceOrder": 1
+    },
+    {
+      "path": "tests/mcp/deletion-origin-v2-conformance.test.mjs",
+      "sha256": "5fbc9154318212176f45a8e582eb2140b9393cd1f7a75982da5ea7a028976f5d",
+      "slice": "S0",
+      "sliceOrder": 1
+    }
+  ]
+}

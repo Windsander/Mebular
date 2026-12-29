@@ -400,9 +400,8 @@ export class ProposalStore {
 
   private safeFailureReason(raw: string | null | undefined): string | null {
     if (typeof raw !== 'string' || raw.length === 0) return null;
-    const prefixMatch = /^([A-Za-z][A-Za-z0-9_.-]{0,80})/.exec(raw);
-    const prefix = prefixMatch ? prefixMatch[1]! : 'PROPOSAL_GATE_REJECTED';
-    return `${prefix}#${sha256Hex(raw).slice(0, 16)}`;
+    // Never persist caller-supplied free text: store a fixed reason code plus a short digest only.
+    return `PROPOSAL_GATE_REJECTED:${sha256Hex(raw).slice(0, 16)}`;
   }
 
   private safeRecordString(raw: unknown, fallback: string): string {
@@ -423,8 +422,9 @@ export class ProposalStore {
     }
     const requestedStatus = typeof options.status === 'string' ? options.status : null;
     const safeStatuses = new Set(['admitted', 'rejected', 'cooldown', 'quarantined']);
-    const status = requestedStatus && safeStatuses.has(requestedStatus) && requestedStatus !== 'admitted'
-      ? requestedStatus : (gate && gate.ok ? 'admitted' : 'rejected');
+    const status = requestedStatus !== null && safeStatuses.has(requestedStatus) && requestedStatus !== 'admitted'
+      ? requestedStatus
+      : (requestedStatus === null || requestedStatus === 'admitted' ? (gate && gate.ok ? 'admitted' : 'rejected') : 'rejected');
     const rawFailure = options.failureReason ?? (gate && !gate.ok ? (gate.firstFailure ?? 'PROPOSAL_GATE_REJECTED') : null);
     const failureReason = status === 'admitted' ? null : this.safeFailureReason(rawFailure);
     const surfaces: string[] = [];
@@ -518,7 +518,16 @@ export class ProposalStore {
     };
     const gate = validateProposalGate(proposal, gateOptions);
     const requestedStatus = typeof options.status === 'string' ? options.status : null;
-    const status = requestedStatus && requestedStatus !== 'admitted' ? requestedStatus : (gate.ok ? 'admitted' : 'rejected');
+    const terminalStatuses = new Set(['rejected', 'cooldown', 'quarantined']);
+    let status: string;
+    if (options.skipGate === true) {
+      // skipGate is retained only for explicit terminal bookkeeping; it can never mint an admitted record.
+      status = requestedStatus !== null && terminalStatuses.has(requestedStatus) ? requestedStatus : 'rejected';
+    } else {
+      status = requestedStatus !== null && terminalStatuses.has(requestedStatus)
+        ? requestedStatus
+        : (gate.ok ? 'admitted' : 'rejected');
+    }
     // GC expired records before quota check.
     const beforeGc = this.records.length;
     this.records = this.records.filter((r) => r.ttl.expiresAtEpochMs > nowEpochMs);

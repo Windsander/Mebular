@@ -1309,9 +1309,10 @@ export function computeStructuralProof(
       else if (options.proofWitnesses !== undefined) { explicitWitnesses = options.proofWitnesses; hasExplicit = true; }
       else if (options.equivalentWitnesses !== undefined) { explicitWitnesses = options.equivalentWitnesses; hasExplicit = true; }
       let witnesses: WitnessValidationResult;
+      const requireExplicitWitnesses = options.requireExplicitWitnesses !== false;
       if (hasExplicit) {
         witnesses = validateEquivalentWitnesses(explicitWitnesses, basePacks, candidatePacks);
-      } else if (options.requireExplicitWitnesses === true) {
+      } else if (requireExplicitWitnesses) {
         witnesses = { valid: false, reason: 'fingerprint_witness_missing', methods: [], checkedCount: 0, computed: computeEquivalentWitnessFingerprints(candidatePacks) };
       } else {
         const computed = computeEquivalentWitnessFingerprints(candidatePacks);

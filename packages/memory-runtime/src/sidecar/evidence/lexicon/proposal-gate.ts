@@ -374,6 +374,27 @@ function checkExactKeysPure(obj: Record<string, unknown>, required: readonly str
   for (const k of Object.keys(obj)) if (!allowed.includes(k)) errors.push(`SCHEMA_INVALID:${label}_additional_property:${k}`);
 }
 
+const ENTRY_POLARITY_VALUES = new Set(['assertive', 'negative', 'restrictive', 'attenuating', 'neutral']);
+const ENTRY_ROLE_VALUES = new Set(['PRON1', 'PRON_OTHER', 'DET', 'AUX', 'NEG', 'PREP', 'CONJ', 'REL', 'DIRECTIVE', 'ATTR_OP', 'STANCE_OP', 'TIME_HIST', 'HEDGE', 'SCHEMA_HEAD', 'CONTENT', 'SYMBOL', 'NONE']);
+const ENTRY_MATCH_MODE_VALUES = new Set(['exact', 'folded-exact', 'prefix-longest', 'index-of-first', 'ends-with', 'token-membership', 'span-cue', 'char-set', 'pattern-ast', 'none']);
+const ENTRY_MATCH_NORMALIZATION_VALUES = new Set(['none', 'NFKC', 'evidence-normalize-v1', 'closed-fold-v1']);
+const ENTRY_MATCH_BOUNDARY_VALUES = new Set(['none', 'non-letter-digit', 'not-letter-digit', 'whitespace-or-edge', 'token-boundary']);
+const ENTRY_JOINER_POLICY_VALUES = new Set(['none', 'legacy-closed-cue-v1', 'opaque-atom-v3']);
+const ENTRY_TOKEN_STRATEGY_VALUES = new Set(['none', 'canonical-evidence-v1', 'cjk-dict-atom', 'latin-atom', 'token-stream']);
+const ENTRY_GLUE_CLASS_VALUES = new Set(['none', 'closed-cue-joiner-v1']);
+const ENTRY_ORIGIN_VALUES = new Set(['imported-evidence-v3.5', 'seed-authored', 'model-observation', 'auto-refactor', 'community-external', 'gray-auto']);
+const ENTRY_LICENSE_VALUES = new Set(['MIT', 'not-applicable-local-derived', 'external-declared']);
+const ENTRY_ORIGIN_CLASS_VALUES = new Set(['built-in-open-source', 'local-user-derived', 'community-external']);
+const ENTRY_TEMPLATE_PROFILE_VALUES = new Set(['assertion', 'skill', 'any']);
+const ENTRY_TEMPLATE_OUTCOME_VALUES = new Set(['direct', 'predicate', 'observation']);
+const ENTRY_TEMPLATE_SLOT_SOURCE_VALUES = new Set(['category', 'surface-set', 'char-class', 'value-overlay', 'affix-rule']);
+const ENTRY_BLOCKER_SCOPE_VALUES = new Set(['sentence', 'clause', 'formatting', 'value', 'cross-sentence']);
+const ENTRY_BLOCKER_OFFSET_VALUES = new Set(['sentence-start', 'clause-start', 'token-start', 'match-start', 'value-index', 'zero']);
+const ENTRY_BLOCKER_PROFILE_VALUES = new Set(['any', 'assertion', 'skill']);
+const ENTRY_BLOCKER_PHASE_VALUES = new Set(['valuePre', 'formatting', 'extraUnanchoredPre', 'sentenceMain', 'structuralState', 'candidateClause']);
+const ENTRY_STEM_TRANSFORM_VALUES = new Set(['strip-form', 'append-e', 'undouble-final']);
+const ENTRY_UNICODE_PROPERTY_VALUES = new Set(['White_Space', 'M', 'Cf', 'Lu', 'Ll', 'L', 'N', 'Nd', 'S', 'Script=Han', 'Script=Latin', 'Script=Hiragana', 'Script=Katakana', 'Extended_Pictographic', 'Emoji_Modifier', 'Regional_Indicator']);
+
 function validateEntryPure(entry: Record<string, unknown>): string[] {
   const errors: string[] = [];
   const required = ['id', 'version', 'order', 'lang', 'kind', 'category', 'surfaces', 'match', 'tokenization', 'polarity', 'role', 'priority', 'budget', 'provenance'];
@@ -381,33 +402,34 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
   checkExactKeysPure(entry, required, allowed, 'newEntry', errors);
   if (typeof entry.id !== 'string' || !/^[a-z][a-zA-Z0-9._:-]{1,127}$/.test(entry.id)) errors.push('SCHEMA_INVALID:newEntry.id');
   if (typeof entry.version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(entry.version)) errors.push('SCHEMA_INVALID:newEntry.version');
-  if (!isSafeInt(entry.order) || entry.order < 0) errors.push('SCHEMA_INVALID:newEntry.order');
+  if (!isSafeInt(entry.order) || entry.order < 0 || entry.order > 1000000) errors.push('SCHEMA_INVALID:newEntry.order');
   if (typeof entry.lang !== 'string' || !PROPOSAL_LANG_RE.test(entry.lang)) errors.push('SCHEMA_INVALID:newEntry.lang');
   if (typeof entry.kind !== 'string' || !ENTRY_KINDS.has(entry.kind)) errors.push('SCHEMA_INVALID:newEntry.kind');
   if (typeof entry.category !== 'string' || !/^[a-z][a-zA-Z0-9._-]{0,63}$/.test(entry.category)) errors.push('SCHEMA_INVALID:newEntry.category');
-  if (!Array.isArray(entry.surfaces) || !entry.surfaces.every((s) => typeof s === 'string' && s.length >= 1 && s.length <= 256)) errors.push('SCHEMA_INVALID:newEntry.surfaces');
-  if (typeof entry.polarity !== 'string') errors.push('SCHEMA_INVALID:newEntry.polarity');
-  if (typeof entry.role !== 'string') errors.push('SCHEMA_INVALID:newEntry.role');
-  if (!isSafeInt(entry.priority) || entry.priority < 0) errors.push('SCHEMA_INVALID:newEntry.priority');
+  if (!Array.isArray(entry.surfaces) || entry.surfaces.length > 256 || !entry.surfaces.every((s) => typeof s === 'string' && s.length <= 256)) errors.push('SCHEMA_INVALID:newEntry.surfaces');
+  if (typeof entry.polarity !== 'string' || !ENTRY_POLARITY_VALUES.has(entry.polarity)) errors.push('SCHEMA_INVALID:newEntry.polarity');
+  if (typeof entry.role !== 'string' || !ENTRY_ROLE_VALUES.has(entry.role)) errors.push('SCHEMA_INVALID:newEntry.role');
+  if (!isSafeInt(entry.priority) || entry.priority < 0 || entry.priority > 10000) errors.push('SCHEMA_INVALID:newEntry.priority');
   if (!isObj(entry.match)) errors.push('SCHEMA_INVALID:newEntry.match');
   else {
     const match = entry.match;
     const req = ['mode', 'caseFold', 'normalization', 'boundary', 'joinerPolicy', 'maxSurfaceCodePoints', 'maxTokenSpan'];
     checkExactKeysPure(match, req, req, 'newEntry.match', errors);
-    if (typeof match.mode !== 'string' || !['folded-exact', 'token-membership', 'pattern-ast'].includes(match.mode)) errors.push('SCHEMA_INVALID:newEntry.match.mode');
+    if (typeof match.mode !== 'string' || !ENTRY_MATCH_MODE_VALUES.has(match.mode)) errors.push('SCHEMA_INVALID:newEntry.match.mode');
     if (typeof match.caseFold !== 'boolean') errors.push('SCHEMA_INVALID:newEntry.match.caseFold');
-    for (const k of ['normalization', 'boundary', 'joinerPolicy']) {
-      if (typeof match[k] !== 'string' || match[k].length === 0 || match[k].length > 64) errors.push(`SCHEMA_INVALID:newEntry.match.${k}`);
-    }
+    if (typeof match.normalization !== 'string' || !ENTRY_MATCH_NORMALIZATION_VALUES.has(match.normalization)) errors.push('SCHEMA_INVALID:newEntry.match.normalization');
+    if (typeof match.boundary !== 'string' || !ENTRY_MATCH_BOUNDARY_VALUES.has(match.boundary)) errors.push('SCHEMA_INVALID:newEntry.match.boundary');
+    if (typeof match.joinerPolicy !== 'string' || !ENTRY_JOINER_POLICY_VALUES.has(match.joinerPolicy)) errors.push('SCHEMA_INVALID:newEntry.match.joinerPolicy');
     if (!isSafeInt(match.maxSurfaceCodePoints) || match.maxSurfaceCodePoints < 1 || match.maxSurfaceCodePoints > 64) errors.push('SCHEMA_INVALID:newEntry.match.maxSurfaceCodePoints');
-    if (!isSafeInt(match.maxTokenSpan) || match.maxTokenSpan < 1 || match.maxTokenSpan > 16) errors.push('SCHEMA_INVALID:newEntry.match.maxTokenSpan');
+    if (!isSafeInt(match.maxTokenSpan) || match.maxTokenSpan < 1 || match.maxTokenSpan > 8) errors.push('SCHEMA_INVALID:newEntry.match.maxTokenSpan');
   }
   if (!isObj(entry.tokenization)) errors.push('SCHEMA_INVALID:newEntry.tokenization');
   else {
     const tok = entry.tokenization;
     const req = ['strategy', 'participatesInCjkPrefix', 'glueClass'];
     checkExactKeysPure(tok, req, req, 'newEntry.tokenization', errors);
-    if (typeof tok.strategy !== 'string' || typeof tok.glueClass !== 'string') errors.push('SCHEMA_INVALID:newEntry.tokenization.strategy');
+    if (typeof tok.strategy !== 'string' || !ENTRY_TOKEN_STRATEGY_VALUES.has(tok.strategy)) errors.push('SCHEMA_INVALID:newEntry.tokenization.strategy');
+    if (typeof tok.glueClass !== 'string' || !ENTRY_GLUE_CLASS_VALUES.has(tok.glueClass)) errors.push('SCHEMA_INVALID:newEntry.tokenization.glueClass');
     if (typeof tok.participatesInCjkPrefix !== 'boolean') errors.push('SCHEMA_INVALID:newEntry.tokenization.participatesInCjkPrefix');
   }
   if (!isObj(entry.budget)) errors.push('SCHEMA_INVALID:newEntry.budget');
@@ -415,7 +437,9 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
     const budget = entry.budget;
     const req = ['maxSurfaces', 'maxSurfaceCodePoints', 'maxCanonicalBytes'];
     checkExactKeysPure(budget, req, req, 'newEntry.budget', errors);
-    for (const k of req) if (!isSafeInt(budget[k]) || budget[k] < 1) errors.push(`SCHEMA_INVALID:newEntry.budget.${k}`);
+    if (!isSafeInt(budget.maxSurfaces) || budget.maxSurfaces < 1 || budget.maxSurfaces > 256) errors.push('SCHEMA_INVALID:newEntry.budget.maxSurfaces');
+    if (!isSafeInt(budget.maxSurfaceCodePoints) || budget.maxSurfaceCodePoints < 1 || budget.maxSurfaceCodePoints > 128) errors.push('SCHEMA_INVALID:newEntry.budget.maxSurfaceCodePoints');
+    if (!isSafeInt(budget.maxCanonicalBytes) || budget.maxCanonicalBytes < 64 || budget.maxCanonicalBytes > 65536) errors.push('SCHEMA_INVALID:newEntry.budget.maxCanonicalBytes');
   }
   if (!isObj(entry.provenance)) errors.push('SCHEMA_INVALID:newEntry.provenance');
   else {
@@ -423,40 +447,106 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
     const req = ['origin', 'sourceRef', 'evidenceHashes', 'createdAtEpochMs', 'license', 'originClass'];
     const pAllowed = [...req, 'dcoSignoffPresent', 'licenseExpression'];
     checkExactKeysPure(prov, req, pAllowed, 'newEntry.provenance', errors);
-    if (typeof prov.origin !== 'string' || !ENTRY_ENUM_STRINGS.has(prov.origin)) errors.push('SCHEMA_INVALID:newEntry.provenance.origin');
-    if (typeof prov.sourceRef !== 'string' || prov.sourceRef.length < 1 || prov.sourceRef.length > 200) errors.push('SCHEMA_INVALID:newEntry.provenance.sourceRef');
+    if (typeof prov.origin !== 'string' || !ENTRY_ORIGIN_VALUES.has(prov.origin)) errors.push('SCHEMA_INVALID:newEntry.provenance.origin');
+    if (typeof prov.sourceRef !== 'string' || prov.sourceRef.length < 1 || prov.sourceRef.length > 200 || !/^[A-Za-z0-9._:/#*;=-]{1,200}$/.test(prov.sourceRef)) errors.push('SCHEMA_INVALID:newEntry.provenance.sourceRef');
     if (!Array.isArray(prov.evidenceHashes) || prov.evidenceHashes.length > 32 || !prov.evidenceHashes.every((h) => isHex64(h))) errors.push('SCHEMA_INVALID:newEntry.provenance.evidenceHashes');
     if (!isSafeInt(prov.createdAtEpochMs) || prov.createdAtEpochMs < 0) errors.push('SCHEMA_INVALID:newEntry.provenance.createdAtEpochMs');
-    if (typeof prov.license !== 'string' || !ENTRY_ENUM_STRINGS.has(prov.license)) errors.push('SCHEMA_INVALID:newEntry.provenance.license');
-    if (typeof prov.originClass !== 'string' || !ENTRY_ENUM_STRINGS.has(prov.originClass)) errors.push('SCHEMA_INVALID:newEntry.provenance.originClass');
+    if (typeof prov.license !== 'string' || !ENTRY_LICENSE_VALUES.has(prov.license)) errors.push('SCHEMA_INVALID:newEntry.provenance.license');
+    if (typeof prov.originClass !== 'string' || !ENTRY_ORIGIN_CLASS_VALUES.has(prov.originClass)) errors.push('SCHEMA_INVALID:newEntry.provenance.originClass');
     if (hasOwn(prov, 'dcoSignoffPresent') && typeof prov.dcoSignoffPresent !== 'boolean') errors.push('SCHEMA_INVALID:newEntry.provenance.dcoSignoffPresent');
     if (hasOwn(prov, 'licenseExpression') && (typeof prov.licenseExpression !== 'string' || !/^[A-Za-z0-9.+-]{1,64}$/.test(prov.licenseExpression))) errors.push('SCHEMA_INVALID:newEntry.provenance.licenseExpression');
   }
-  if (hasOwn(entry, 'categoryBindings') && !isObj(entry.categoryBindings)) errors.push('SCHEMA_INVALID:newEntry.categoryBindings');
+  if (hasOwn(entry, 'categoryBindings')) {
+    const cb = entry.categoryBindings;
+    if (!Array.isArray(cb) || cb.length > 8) errors.push('SCHEMA_INVALID:newEntry.categoryBindings');
+    else for (let i = 0; i < cb.length; i += 1) {
+      const item = cb[i];
+      if (!isObj(item)) { errors.push(`SCHEMA_INVALID:newEntry.categoryBindings[${i}]`); continue; }
+      checkExactKeysPure(item, ['category', 'role'], ['category', 'role'], `newEntry.categoryBindings[${i}]`, errors);
+      if (typeof item.category !== 'string' || !/^[a-z][a-zA-Z0-9._-]{0,63}$/.test(item.category)) errors.push(`SCHEMA_INVALID:newEntry.categoryBindings[${i}].category`);
+      if (typeof item.role !== 'string' || !ENTRY_ROLE_VALUES.has(item.role)) errors.push(`SCHEMA_INVALID:newEntry.categoryBindings[${i}].role`);
+    }
+  }
   if (hasOwn(entry, 'charClassSpec')) {
     const cc = entry.charClassSpec;
     if (!isObj(cc)) errors.push('SCHEMA_INVALID:newEntry.charClassSpec');
-    else checkExactKeysPure(cc, ['ranges'], ['ranges', 'unicodeProperties'], 'newEntry.charClassSpec', errors);
+    else {
+      checkExactKeysPure(cc, ['ranges', 'unicodeProperties'], ['ranges', 'unicodeProperties'], 'newEntry.charClassSpec', errors);
+      if (!Array.isArray(cc.ranges) || cc.ranges.length > 8192) errors.push('SCHEMA_INVALID:newEntry.charClassSpec.ranges');
+      else for (let i = 0; i < cc.ranges.length; i += 1) {
+        const pair = cc.ranges[i];
+        if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((x) => isSafeInt(x) && x >= 0 && x <= 1114111)) errors.push(`SCHEMA_INVALID:newEntry.charClassSpec.ranges[${i}]`);
+      }
+      if (!Array.isArray(cc.unicodeProperties) || cc.unicodeProperties.length > 8 || new Set(cc.unicodeProperties).size !== cc.unicodeProperties.length || !cc.unicodeProperties.every((x) => typeof x === 'string' && ENTRY_UNICODE_PROPERTY_VALUES.has(x))) errors.push('SCHEMA_INVALID:newEntry.charClassSpec.unicodeProperties');
+    }
   }
   if (hasOwn(entry, 'affixSpec')) {
     const af = entry.affixSpec;
     if (!isObj(af)) errors.push('SCHEMA_INVALID:newEntry.affixSpec');
-    else checkExactKeysPure(af, ['forms', 'stemTransforms', 'targetCategories', 'minFoldedLength'], ['forms', 'stemTransforms', 'targetCategories', 'minFoldedLength'], 'newEntry.affixSpec', errors);
+    else {
+      const req = ['forms', 'stemTransforms', 'targetCategories', 'minFoldedLength'];
+      checkExactKeysPure(af, req, req, 'newEntry.affixSpec', errors);
+      if (!Array.isArray(af.forms) || af.forms.length < 1 || af.forms.length > 16 || !af.forms.every((x) => typeof x === 'string' && x.length >= 1 && x.length <= 16)) errors.push('SCHEMA_INVALID:newEntry.affixSpec.forms');
+      if (!Array.isArray(af.stemTransforms) || af.stemTransforms.length < 1 || af.stemTransforms.length > 8 || new Set(af.stemTransforms).size !== af.stemTransforms.length || !af.stemTransforms.every((x) => typeof x === 'string' && ENTRY_STEM_TRANSFORM_VALUES.has(x))) errors.push('SCHEMA_INVALID:newEntry.affixSpec.stemTransforms');
+      if (!Array.isArray(af.targetCategories) || af.targetCategories.length < 1 || af.targetCategories.length > 39 || new Set(af.targetCategories).size !== af.targetCategories.length || !af.targetCategories.every((x) => typeof x === 'string')) errors.push('SCHEMA_INVALID:newEntry.affixSpec.targetCategories');
+      if (!isSafeInt(af.minFoldedLength) || af.minFoldedLength < 1 || af.minFoldedLength > 32) errors.push('SCHEMA_INVALID:newEntry.affixSpec.minFoldedLength');
+    }
   }
   if (hasOwn(entry, 'template')) {
     const tpl = entry.template;
     if (!isObj(tpl)) errors.push('SCHEMA_INVALID:newEntry.template');
-    else checkExactKeysPure(tpl, ['patternId', 'profile', 'outcome', 'ruleCode', 'priority', 'pattern', 'legacySummary'], ['patternId', 'profile', 'outcome', 'ruleCode', 'priority', 'pattern', 'slots', 'legacySummary', 'grammarTokens'], 'newEntry.template', errors);
+    else {
+      const req = ['patternId', 'profile', 'outcome', 'ruleCode', 'priority', 'pattern', 'slots', 'legacySummary'];
+      checkExactKeysPure(tpl, req, [...req, 'grammarTokens'], 'newEntry.template', errors);
+      if (typeof tpl.patternId !== 'string' || !/^[a-z][a-zA-Z0-9._:-]{1,127}$/.test(tpl.patternId)) errors.push('SCHEMA_INVALID:newEntry.template.patternId');
+      if (typeof tpl.profile !== 'string' || !ENTRY_TEMPLATE_PROFILE_VALUES.has(tpl.profile)) errors.push('SCHEMA_INVALID:newEntry.template.profile');
+      if (typeof tpl.outcome !== 'string' || !ENTRY_TEMPLATE_OUTCOME_VALUES.has(tpl.outcome)) errors.push('SCHEMA_INVALID:newEntry.template.outcome');
+      if (typeof tpl.ruleCode !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(tpl.ruleCode)) errors.push('SCHEMA_INVALID:newEntry.template.ruleCode');
+      if (!isSafeInt(tpl.priority) || tpl.priority < 1 || tpl.priority > 10000) errors.push('SCHEMA_INVALID:newEntry.template.priority');
+      if (!isObj(tpl.pattern)) errors.push('SCHEMA_INVALID:newEntry.template.pattern');
+      if (!Array.isArray(tpl.slots) || tpl.slots.length > 16) errors.push('SCHEMA_INVALID:newEntry.template.slots');
+      else for (let i = 0; i < tpl.slots.length; i += 1) {
+        const slot = tpl.slots[i];
+        if (!isObj(slot)) { errors.push(`SCHEMA_INVALID:newEntry.template.slots[${i}]`); continue; }
+        const sreq = ['name', 'sourceKind', 'ref', 'allowMultiple', 'maxRepeats'];
+        checkExactKeysPure(slot, sreq, sreq, `newEntry.template.slots[${i}]`, errors);
+        if (typeof slot.name !== 'string' || !/^[A-Z][A-Z0-9_]{0,31}$/.test(slot.name)) errors.push(`SCHEMA_INVALID:newEntry.template.slots[${i}].name`);
+        if (typeof slot.sourceKind !== 'string' || !ENTRY_TEMPLATE_SLOT_SOURCE_VALUES.has(slot.sourceKind)) errors.push(`SCHEMA_INVALID:newEntry.template.slots[${i}].sourceKind`);
+        if (typeof slot.ref !== 'string') errors.push(`SCHEMA_INVALID:newEntry.template.slots[${i}].ref`);
+        if (typeof slot.allowMultiple !== 'boolean') errors.push(`SCHEMA_INVALID:newEntry.template.slots[${i}].allowMultiple`);
+        if (!isSafeInt(slot.maxRepeats) || slot.maxRepeats < 1 || slot.maxRepeats > 16) errors.push(`SCHEMA_INVALID:newEntry.template.slots[${i}].maxRepeats`);
+      }
+      if (hasOwn(tpl, 'grammarTokens') && (!Array.isArray(tpl.grammarTokens) || tpl.grammarTokens.length > 32 || !tpl.grammarTokens.every((x) => typeof x === 'string' && x.length <= 64))) errors.push('SCHEMA_INVALID:newEntry.template.grammarTokens');
+      if (!hasOwn(tpl, 'legacySummary') || (tpl.legacySummary !== null && !isObj(tpl.legacySummary))) errors.push('SCHEMA_INVALID:newEntry.template.legacySummary');
+    }
   }
   if (hasOwn(entry, 'blockerSpec')) {
     const bs = entry.blockerSpec;
     if (!isObj(bs)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec');
-    else checkExactKeysPure(bs, ['code', 'scope', 'offsetMode', 'condition'], ['code', 'scope', 'offsetMode', 'condition', 'requiresProfile', 'phase', 'altCodes'], 'newEntry.blockerSpec', errors);
+    else {
+      checkExactKeysPure(bs, ['code', 'scope', 'offsetMode', 'condition'], ['code', 'scope', 'offsetMode', 'condition', 'requiresProfile', 'phase', 'altCodes'], 'newEntry.blockerSpec', errors);
+      if (typeof bs.code !== 'string' || !CANONICAL_BLOCKER_CODES.includes(bs.code)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.code');
+      if (typeof bs.scope !== 'string' || !ENTRY_BLOCKER_SCOPE_VALUES.has(bs.scope)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.scope');
+      if (typeof bs.offsetMode !== 'string' || !ENTRY_BLOCKER_OFFSET_VALUES.has(bs.offsetMode)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.offsetMode');
+      if (!isObj(bs.condition)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.condition');
+      if (hasOwn(bs, 'requiresProfile') && (typeof bs.requiresProfile !== 'string' || !ENTRY_BLOCKER_PROFILE_VALUES.has(bs.requiresProfile))) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.requiresProfile');
+      if (hasOwn(bs, 'phase') && (typeof bs.phase !== 'string' || !ENTRY_BLOCKER_PHASE_VALUES.has(bs.phase))) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.phase');
+      if (hasOwn(bs, 'altCodes') && (!Array.isArray(bs.altCodes) || bs.altCodes.length > 4 || new Set(bs.altCodes).size !== bs.altCodes.length || !bs.altCodes.every((x) => typeof x === 'string' && CANONICAL_BLOCKER_CODES.includes(x)))) errors.push('SCHEMA_INVALID:newEntry.blockerSpec.altCodes');
+    }
   }
   if (hasOwn(entry, 'policySpec')) {
     const ps = entry.policySpec;
     if (!isObj(ps)) errors.push('SCHEMA_INVALID:newEntry.policySpec');
-    else checkExactKeysPure(ps, [], ['blockerPriority', 'legacyRuleByBlocker', 'categoryLists', 'numericParams', 'schedules', 'delimiterPairs', 'setEntryRefs', 'charClassRefs', 'softReasonSpecs'], 'newEntry.policySpec', errors);
+    else {
+      const req = ['blockerPriority', 'legacyRuleByBlocker', 'categoryLists', 'numericParams'];
+      const pAllowed = [...req, 'schedules', 'delimiterPairs', 'setEntryRefs', 'charClassRefs', 'softReasonSpecs'];
+      checkExactKeysPure(ps, req, pAllowed, 'newEntry.policySpec', errors);
+      if (!Array.isArray(ps.blockerPriority) || ps.blockerPriority.length > 64 || new Set(ps.blockerPriority).size !== ps.blockerPriority.length || !ps.blockerPriority.every((x) => typeof x === 'string' && CANONICAL_BLOCKER_CODES.includes(x))) errors.push('SCHEMA_INVALID:newEntry.policySpec.blockerPriority');
+      if (!isObj(ps.legacyRuleByBlocker)) errors.push('SCHEMA_INVALID:newEntry.policySpec.legacyRuleByBlocker');
+      if (!isObj(ps.categoryLists)) errors.push('SCHEMA_INVALID:newEntry.policySpec.categoryLists');
+      if (!isObj(ps.numericParams)) errors.push('SCHEMA_INVALID:newEntry.policySpec.numericParams');
+      if (hasOwn(ps, 'softReasonSpecs') && (!Array.isArray(ps.softReasonSpecs) || ps.softReasonSpecs.length > 8)) errors.push('SCHEMA_INVALID:newEntry.policySpec.softReasonSpecs');
+    }
   }
   return errors;
 }
@@ -744,7 +834,11 @@ function classifyNonSurfaceString(
           return;
         }
         if (key === 'kind' || key === 'category' || key === 'polarity' || key === 'role') {
-          if (!ENTRY_ENUM_STRINGS.has(value) && !STRUCTURED_ID_RE.test(value)) errors.push(`PROPOSAL_SCHEMA_ENUM_INVALID:${path}`);
+          const allowed = key === 'kind' ? ENTRY_KINDS.has(value)
+            : key === 'polarity' ? ENTRY_POLARITY_VALUES.has(value)
+              : key === 'role' ? ENTRY_ROLE_VALUES.has(value)
+                : /^[a-z][a-zA-Z0-9._-]{0,63}$/.test(value);
+          if (!allowed) errors.push(`PROPOSAL_SCHEMA_ENUM_INVALID:${path}`);
           return;
         }
         return;

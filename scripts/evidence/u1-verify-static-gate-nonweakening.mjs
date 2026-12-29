@@ -96,6 +96,14 @@ scenarios.mutAOnU1 = runStaticGate(u1MutA, 'mutA-u1');
 scenarios.mutBOnBaseline = runStaticGate(baseMutB, 'mutB-baseline');
 scenarios.mutBOnU1 = runStaticGate(u1MutB, 'mutB-u1');
 
+const currentStaticGateSha = sha256File(path.join(ROOT, STATIC_TEST_REL));
+let n1StaticGateSha = null;
+try {
+  const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json'), 'utf8'));
+  const matches = (ledger.changedFiles || []).filter((entry) => entry && entry.relativePath === STATIC_TEST_REL);
+  if (matches.length === 1 && typeof matches[0].sha256AfterN1 === 'string') n1StaticGateSha = matches[0].sha256AfterN1;
+} catch { n1StaticGateSha = null; }
+const staticGateTestFileSha256MatchesN1 = n1StaticGateSha !== null && currentStaticGateSha === n1StaticGateSha;
 const expected = {
   cleanControlBaseline: scenarios.cleanControlBaseline.jestExitCode === 0 && scenarios.cleanControlBaseline.numPassedTests === 1,
   cleanControlU1: scenarios.cleanControlU1.jestExitCode === 0 && scenarios.cleanControlU1.numPassedTests === 1,
@@ -103,12 +111,14 @@ const expected = {
   mutAOnU1: scenarios.mutAOnU1.jestExitCode !== 0 && scenarios.mutAOnU1.numFailedTests === 1,
   mutBOnBaseline: scenarios.mutBOnBaseline.jestExitCode !== 0 && scenarios.mutBOnBaseline.numFailedTests === 1,
   mutBOnU1: scenarios.mutBOnU1.jestExitCode !== 0 && scenarios.mutBOnU1.numFailedTests === 1,
+  staticGateTestFileSha256MatchesN1,
 };
 const report = {
   schemaVersion: 'u1-static-gate-nonweakening-report-v1',
   testFilePath: STATIC_TEST_REL,
-  staticGateTestFileSha256: sha256File(path.join(ROOT, STATIC_TEST_REL)),
-  staticGateTestFileSha256MatchesN1: sha256File(path.join(ROOT, STATIC_TEST_REL)) === 'be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809',
+  staticGateTestFileSha256: currentStaticGateSha,
+  staticGateTestFileN1PinnedSha256: n1StaticGateSha,
+  staticGateTestFileSha256MatchesN1,
   lintFixNote: 'N1 naming refresh updated identifiers/pins in the migrated static gate; A/B scenarios re-run against baseline and N1 test files.',
   scenarios,
   summary: expected,

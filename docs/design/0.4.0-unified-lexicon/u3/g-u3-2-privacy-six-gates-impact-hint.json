@@ -1,10 +1,10 @@
 {
   "schemaVersion": "g-u3-2-privacy-six-gates-impact-hint-v1",
   "section": "G-U3-2",
-  "generatedAt": "2026-12-29T00:24:40.315Z",
+  "generatedAt": "2026-12-29T00:55:03.529Z",
   "pass": true,
-  "totalChecks": 20,
-  "passedChecks": 20,
+  "totalChecks": 21,
+  "passedChecks": 21,
   "failedChecks": [],
   "checks": [
     {
@@ -311,7 +311,7 @@
       "id": "gate-6-failed-proposals-stored-under-ttl-quota-gc",
       "pass": true,
       "detail": {
-        "failedReason": "SURFACE_CONTAINS_WHITESPACE_OR_MULTI_WORD#62c8ea6839aa22ee",
+        "failedReason": "PROPOSAL_GATE_REJECTED:9eb5b56b31665f52",
         "gc": {
           "removed": 1,
           "remaining": 0
@@ -364,6 +364,38 @@
           "AJV:.delta.newEntry:if:should match \"then\" schema",
           "SCHEMA_INVALID:newEntry.match_additional_property:nested",
           "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:delta.newEntry.match.nested.sourceRef"
+        ]
+      }
+    },
+    {
+      "id": "trackA-p2-1-pure-js-gate-entry-enums-parity-with-ajv",
+      "pass": true,
+      "detail": {
+        "enumResults": [
+          {
+            "expected": "SCHEMA_INVALID:newEntry.polarity",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.match.mode",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.match.normalization",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.role",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.tokenization.strategy",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.provenance.origin",
+            "ok": true
+          }
         ]
       }
     },

@@ -48,10 +48,13 @@ import {
   SEED_REGISTRY,
 } from '../../src/sidecar/evidence/lexicon/seed-packs.js';
 import {
+  NON_SEED_GRAMMAR_VERSION,
+  activePackRecordsOf,
   computeActiveCompositionHashFromRecords,
   computePackContentHash,
   type LexiconPack,
 } from '../../src/sidecar/evidence/lexicon/lexicon-view.js';
+import { computeEquivalentWitnessFingerprints } from '../../src/sidecar/evidence/lexicon/direction-classifier.js';
 import {
   buildProposalFromSandbox,
 } from '../../src/sidecar/evidence/lexicon/self-learning-proposer.js';
@@ -139,6 +142,21 @@ const CAND2_COMPOSITION: RolloutComposition = {
   packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h-en-3' }],
 };
 
+function verifiedHookResult(ctx: Record<string, unknown>): Record<string, unknown> {
+  const comp = [ctx.targetComposition, ctx.target, ctx.candidateComposition, ctx.candidate]
+    .find((c): c is Record<string, unknown> => c !== null && typeof c === 'object' && !Array.isArray(c) && typeof (c as Record<string, unknown>).compositionHash === 'string');
+  if (!comp || !Array.isArray(comp.packRecords)) return { valid: true };
+  return {
+    valid: true,
+    verifiedComposition: {
+      compositionHash: comp.compositionHash,
+      ...(typeof comp.grammarVersion === 'string' ? { grammarVersion: comp.grammarVersion } : {}),
+      ...(typeof comp.grammarHash === 'string' ? { grammarHash: comp.grammarHash } : {}),
+      packRecords: comp.packRecords,
+    },
+  };
+}
+
 interface MachineHarness {
   machine: RolloutStateMachine;
   sales: { activationCalls: Array<Record<string, unknown>>; rollbackCalls: Array<Record<string, unknown>> };
@@ -158,8 +176,8 @@ function makeMachine(options: {
   autoRestore?: boolean;
 } = {}): MachineHarness {
   let now = 1_000_000;
-  let activationFn: (call: number, ctx: Record<string, unknown>) => unknown = options.activation ?? (() => ({ valid: true }));
-  let rollbackFn: (call: number, ctx: Record<string, unknown>) => unknown = options.rollback ?? (() => ({ valid: true }));
+  let activationFn: (call: number, ctx: Record<string, unknown>) => unknown = options.activation ?? ((_call, ctx) => verifiedHookResult(ctx));
+  let rollbackFn: (call: number, ctx: Record<string, unknown>) => unknown = options.rollback ?? ((_call, ctx) => verifiedHookResult(ctx));
   const sales = { activationCalls: [] as Array<Record<string, unknown>>, rollbackCalls: [] as Array<Record<string, unknown>> };
   const cfg: Record<string, unknown> = {
     seedComposition: options.seed ?? SEED_COMPOSITION,
@@ -706,7 +724,7 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
       rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
       cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
     }));
-    const nonSeedOk = makeMachine({ statePath: statePath2, activation: () => ({ valid: true }), rollback: () => ({ valid: true }) });
+    const nonSeedOk = makeMachine({ statePath: statePath2 });
     expect(nonSeedOk.machine.lastRestoreReport!.restored).toBe(true);
     expect(nonSeedOk.machine.activeCompositionHash).toBe(CAND_COMPOSITION.compositionHash);
     expect(Object.prototype.hasOwnProperty.call(nonSeedOk.machine.activeComposition, 'extraField')).toBe(false);
@@ -908,8 +926,19 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
       getCandidatePacks: () => SEED_PACKS,
       basePacks: SEED_PACKS,
       requireAutoPromoteAllowedEffective: true,
+      structuralProofOptions: { witnesses: (() => {
+        const fps = computeEquivalentWitnessFingerprints(SEED_PACKS);
+        return [
+          { method: 'sorted-surface-set-equality', fingerprint: fps['sorted-surface-set-equality'] },
+          { method: 'sha256-multiset-fingerprint', fingerprint: fps['sha256-multiset-fingerprint'] },
+        ];
+      })() },
     });
-    const hookOk = activationHook({ phase: 'pre_shadow', candidateCompositionHash: compositionHash, candidateHash: compositionHash, declaredParentCompositionHash: null, nowEpochMs: 1000 });
+    const hookOk = activationHook({
+      phase: 'pre_shadow', candidateCompositionHash: compositionHash, candidateHash: compositionHash,
+      candidateComposition: { compositionHash, packRecords: seedRecords },
+      declaredParentCompositionHash: null, nowEpochMs: 1000,
+    });
     expect(hookOk.valid).toBe(true);
     expect(hookOk.checks).toMatchObject({ builtinSchemaValid: true, hmacValid: true, structuralProofRerunMatch: true });
     expect(hookOk.structuralProofSummary).toMatchObject({ classEligible: true, protectedGoldenPass: true, candidateAdmissionPass: true });
@@ -933,9 +962,12 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
       getCandidatePacks: () => alteredPacks,
       basePacks: SEED_PACKS,
     });
-    const copyResult = copyHook({ phase: 'pre_shadow', candidateCompositionHash: compositionHash });
+    const copyResult = copyHook({
+      phase: 'pre_shadow', candidateCompositionHash: compositionHash,
+      candidateComposition: { compositionHash, packRecords: seedRecords },
+    });
     expect(copyResult.valid).toBe(false);
-    expect(String(copyResult.failures)).toMatch(/STRUCTURAL_PROOF_RERUN_MISMATCH|BOUND_TUPLE_HASH_MISMATCH/);
+    expect(String(copyResult.failures)).toMatch(/CANDIDATE_COMPOSITION_(PACK_RECORDS_MISMATCH|HASH_BINDING_MISMATCH)|STRUCTURAL_PROOF_RERUN_MISMATCH|BOUND_TUPLE_HASH_MISMATCH/);
     // Key mode not 0600 rejected on POSIX.
     if (process.platform !== 'win32') {
       chmodSync(keyMaterial.keyPath, 0o644);
@@ -943,8 +975,15 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
       chmodSync(keyMaterial.keyPath, 0o600);
     }
     // Rollback target verifier with seed exemption and credential-bound target verification.
-    const rollbackHookSeed = createP14RollbackTargetHook({ allowSeedExemption: true, seedCompositionHash: SEED_COMPOSITION.compositionHash });
+    const rollbackHookSeed = createP14RollbackTargetHook({
+      allowSeedExemption: true, seedCompositionHash: SEED_COMPOSITION.compositionHash,
+      seedPackRecords: SEED_COMPOSITION.packRecords,
+    });
     expect(rollbackHookSeed({ targetKind: 'builtin_seed_direct', targetCompositionHash: SEED_COMPOSITION.compositionHash, target: clone(SEED_COMPOSITION) })).toMatchObject({ valid: true, seedExempt: true });
+    expect(rollbackHookSeed({
+      targetKind: 'builtin_seed_direct', targetCompositionHash: SEED_COMPOSITION.compositionHash,
+      target: { compositionHash: SEED_COMPOSITION.compositionHash, packRecords: [{ packId: 'evil', packVersion: '9.9.9', contentHash: 'e1' }] },
+    }).valid).toBe(false);
     const rollbackHookBound = createP14RollbackTargetHook({
       credential, keyPath: keyMaterial.keyPath, parentHash: null,
       parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
@@ -955,15 +994,21 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     });
     const rollbackValid = rollbackHookBound({
       trigger: 'X', targetKind: 'last_verified_stable_anchor', targetCompositionHash: compositionHash,
-      targetComposition: { compositionHash }, target: { compositionHash }, seedCompositionHash: SEED_COMPOSITION.compositionHash,
+      targetComposition: { compositionHash, packRecords: seedRecords }, target: { compositionHash, packRecords: seedRecords },
+      seedCompositionHash: SEED_COMPOSITION.compositionHash,
     });
     expect(rollbackValid.valid).toBe(true);
     // Missing credential on non-seed rollback target fails closed.
     const rollbackNoCred = createP14RollbackTargetHook({ getTargetPacks: () => SEED_PACKS, parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash });
-    expect(rollbackNoCred({ targetCompositionHash: compositionHash, targetComposition: { compositionHash }, target: { compositionHash } }).valid).toBe(false);
+    expect(rollbackNoCred({ targetCompositionHash: compositionHash, targetComposition: { compositionHash, packRecords: seedRecords }, target: { compositionHash, packRecords: seedRecords } }).valid).toBe(false);
     // State machine accepts our P14 activation hook across shadow -> canary recheck flow.
     const h = makeMachine({ activation: (call, ctx) => activationHook(ctx), rollback: () => ({ valid: true }) });
-    const p14Comp: RolloutComposition = { ...SEED_COMPOSITION, compositionHash };
+    const p14Comp: RolloutComposition = {
+      compositionHash,
+      grammarVersion: SEED_PACKS[0]!.compatibility.grammarVersion,
+      grammarHash: SEED_PACKS[0]!.compatibility.grammarHash,
+      packRecords: seedRecords,
+    };
     const p14Start = h.machine.startRollout({ composition: p14Comp, fingerprint: 'p14-hook' }, h.now());
     expect(p14Start.accepted).toBe(true);
     feedShadow(h.machine, 2000, 500, 'p14-hook', h.now());
@@ -1135,7 +1180,14 @@ describe('Track B review fixes P1-3/P1-4/P1-5/P1-6/P2-2/P2-3', () => {
     expect(forged.gate!.ok).toBe(false);
     expect(store.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
     // With real base/candidate structural proof options, gate and store admit normally.
-    const proofOpts = { basePacks: SEED_PACKS, candidatePacks: SEED_PACKS };
+    const p15Fps = computeEquivalentWitnessFingerprints(SEED_PACKS);
+    const proofOpts = {
+      basePacks: SEED_PACKS, candidatePacks: SEED_PACKS,
+      witnesses: [
+        { method: 'sorted-surface-set-equality', fingerprint: p15Fps['sorted-surface-set-equality'] },
+        { method: 'sha256-multiset-fingerprint', fingerprint: p15Fps['sha256-multiset-fingerprint'] },
+      ],
+    };
     const gateOk = validateProposalGate(canonical, { nowEpochMs: 2000, ...proofOpts });
     expect(gateOk.ok).toBe(true);
     expect(gateOk.structuralProof).not.toBeNull();
@@ -1258,3 +1310,191 @@ describe('Track B review fixes P1-3/P1-4/P1-5/P1-6/P2-2/P2-3', () => {
   }, 60_000);
 });
 });
+
+describe('Track A review fixes P1-3 and P2-2/P2-4', () => {
+  const writeMachineState = (dir: string, state: string, active: unknown, anchor: unknown, activeHash?: string): string => {
+    const statePath = join(dir, 'state.json');
+    writeFileSync(statePath, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1',
+      state, seq: 1,
+      activeComposition: active,
+      activeCompositionHash: activeHash ?? (active as Record<string, unknown>).compositionHash,
+      lastVerifiedStableAnchor: anchor,
+      rollbackHistoryEpochMs: [], consecutiveBackoffs: 0, circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null,
+      cooldownUntilByFingerprint: {}, quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    return statePath;
+  };
+
+  it('Track A P1-3 real HMAC official hooks bind restore target packRecords/grammar, seed exemption and persistedFileOverwritten', () => {
+    const work = tempDir('u3-ta-p13-');
+    const keyMaterial = generateLocalIntegrityKey({ dir: join(work, 'keys') });
+    const seedRecords = activePackRecordsOf(SEED_PACKS);
+    const seedHash = computeActiveCompositionHashFromRecords(seedRecords, SEED_REGISTRY.parserSemanticsHash, SEED_REGISTRY.mergeSemanticsVersion);
+    const seedComp: RolloutComposition = {
+      compositionHash: seedHash,
+      grammarVersion: SEED_PACKS[0]!.compatibility.grammarVersion,
+      grammarHash: SEED_PACKS[0]!.compatibility.grammarHash,
+      packRecords: seedRecords,
+    };
+    const alteredPacks = clone(SEED_PACKS) as unknown as Record<string, any>[];
+    alteredPacks[0]!.provenance.builtAtEpochMs = 12345;
+    alteredPacks[0]!.contentHash = computePackContentHash(alteredPacks[0] as unknown as LexiconPack);
+    const targetRecords = activePackRecordsOf(alteredPacks as unknown as LexiconPack[]);
+    const targetHash = computeActiveCompositionHashFromRecords(targetRecords, SEED_REGISTRY.parserSemanticsHash, SEED_REGISTRY.mergeSemanticsVersion);
+    const targetComp: RolloutComposition = {
+      compositionHash: targetHash,
+      grammarVersion: NON_SEED_GRAMMAR_VERSION,
+      grammarHash: targetHash,
+      packRecords: targetRecords,
+    };
+    const proofResultHash = computeDeterministicStructuralProofHash(alteredPacks, null);
+    const tuple = {
+      packHash: targetHash, parentHash: null, parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: computeBudgetPolicyHash(DEFAULT_BUDGET_POLICY),
+      rolloutPolicyHash: computeRolloutPolicyHash(DEFAULT_ROLLOUT_POLICY),
+      validatorCodeVersion: VALIDATOR_CODE_VERSION, proofResultHash,
+    };
+    const credential = createMachineIntegrityCredential({ keyPath: keyMaterial.keyPath, issuedAtEpochMs: 1000, tuple });
+    const seedProofHash = computeDeterministicStructuralProofHash(SEED_PACKS, null);
+    const seedTuple = { ...tuple, packHash: seedHash, proofResultHash: seedProofHash };
+    const seedCredential = createMachineIntegrityCredential({ keyPath: keyMaterial.keyPath, issuedAtEpochMs: 1000, tuple: seedTuple });
+    const baseCfg = {
+      keyPath: keyMaterial.keyPath, parentHash: null, parserSemanticsHash: SEED_REGISTRY.parserSemanticsHash,
+      budgetPolicyHash: tuple.budgetPolicyHash, rolloutPolicyHash: tuple.rolloutPolicyHash, proofContext: null,
+    };
+    const activationHook = createP14ActivationHook({ ...baseCfg, credential, getCandidatePacks: () => alteredPacks });
+    const rollbackHook = createP14RollbackTargetHook({
+      ...baseCfg, credential, targetPacksByCompositionHash: { [targetHash]: alteredPacks },
+    });
+    const seedActivationHook = createP14ActivationHook({ ...baseCfg, credential: seedCredential, getCandidatePacks: () => SEED_PACKS });
+    const seedRollbackHook = createP14RollbackTargetHook({
+      allowSeedExemption: true, seedCompositionHash: seedHash, seedPacks: SEED_PACKS, ...baseCfg,
+    });
+    const machineFor = (statePath: string): RolloutStateMachine => createRolloutStateMachine({
+      statePath, seedComposition: seedComp, now: () => 1_000_000,
+      verifyActivationCredential: (ctx: Record<string, unknown>) => activationHook(ctx),
+      verifyRollbackTargetIntegrity: (ctx: Record<string, unknown>) => rollbackHook(ctx),
+    });
+    const assertUnchanged = (statePath: string, beforeSha: string, beforeMtime: number, beforeSize: number): void => {
+      const st = statSync(statePath);
+      expect(sha256File(statePath)).toBe(beforeSha);
+      expect(st.mtimeMs).toBe(beforeMtime);
+      expect(st.size).toBe(beforeSize);
+    };
+    // Positive non-seed idle restore: verified records/grammar materialized; non-crash does not rewrite disk.
+    const okDir = tempDir('u3-ta-p13-ok-');
+    const okPath = writeMachineState(okDir, 'idle', targetComp, targetComp);
+    const okSha = sha256File(okPath); const okStat = statSync(okPath);
+    const okMachine = machineFor(okPath);
+    expect(okMachine.lastRestoreReport).toMatchObject({ restored: true, failClosedToSeed: false, persistedFileOverwritten: false, integrityVerified: true });
+    expect(okMachine.activeCompositionHash).toBe(targetHash);
+    expect(okMachine.activeComposition.packRecords).toEqual(targetRecords);
+    expect(okMachine.activeComposition.grammarVersion).toBe(NON_SEED_GRAMMAR_VERSION);
+    assertUnchanged(okPath, okSha, okStat.mtimeMs, okStat.size);
+    // Positive crash restore: state normalized to idle and persistedFileOverwritten truthfully true.
+    const crashDir = tempDir('u3-ta-p13-crash-ok-');
+    const crashPath = writeMachineState(crashDir, 'canary', targetComp, targetComp);
+    const crashMachine = machineFor(crashPath);
+    expect(crashMachine.lastRestoreReport).toMatchObject({ restored: true, failClosedToSeed: false, persistedFileOverwritten: true, integrityVerified: true });
+    expect(crashMachine.state).toBe('idle');
+    const crashPersisted = JSON.parse(readFileSync(crashPath, 'utf8')) as Record<string, any>;
+    expect(crashPersisted.state).toBe('idle');
+    expect(crashPersisted.activeComposition.packRecords).toEqual(targetRecords);
+    expect(crashPersisted.activeComposition.grammarVersion).toBe(NON_SEED_GRAMMAR_VERSION);
+    // Attack A: non-seed packRecords tamper with legal compositionHash -> fail-closed, disk untouched.
+    for (const tamper of [
+      { packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }] },
+      { grammarVersion: 'attacker-tampered-grammar' },
+      { grammarHash: 'attacker-tampered-grammar-hash' },
+    ]) {
+      const dir = tempDir('u3-ta-p13-tamper-');
+      const statePath = writeMachineState(dir, 'idle', { ...targetComp, ...tamper }, targetComp);
+      const beforeSha = sha256File(statePath); const beforeStat = statSync(statePath);
+      const machine = machineFor(statePath);
+      expect(machine.lastRestoreReport).toMatchObject({ restored: false, failClosedToSeed: true, persistedFileOverwritten: false, integrityVerified: false });
+      expect(machine.activeCompositionHash).toBe(seedHash);
+      expect(machine.activeComposition.packRecords).toEqual(seedRecords);
+      assertUnchanged(statePath, beforeSha, beforeStat.mtimeMs, beforeStat.size);
+    }
+    // Attack A2: crash canary tampered lastVerifiedStableAnchor -> fail-closed, disk untouched.
+    const crashAttackDir = tempDir('u3-ta-p13-crash-attack-');
+    const crashAttackPath = writeMachineState(crashAttackDir, 'canary', targetComp, {
+      ...targetComp,
+      packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }],
+      grammarVersion: 'attacker-tampered-grammar',
+    });
+    const crashAttackSha = sha256File(crashAttackPath); const crashAttackStat = statSync(crashAttackPath);
+    const crashAttackMachine = machineFor(crashAttackPath);
+    expect(crashAttackMachine.lastRestoreReport).toMatchObject({ restored: false, failClosedToSeed: true, persistedFileOverwritten: false });
+    expect(crashAttackMachine.activeCompositionHash).toBe(seedHash);
+    assertUnchanged(crashAttackPath, crashAttackSha, crashAttackStat.mtimeMs, crashAttackStat.size);
+    // Attack B: seed hash string + forged packRecords cannot use rollback/activation seed exemption.
+    const forgedSeedTarget = {
+      compositionHash: seedHash, grammarVersion: 'evil-grammar-v',
+      packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }],
+    };
+    expect(seedRollbackHook({
+      targetKind: 'builtin_seed_direct', targetCompositionHash: seedHash, targetComposition: forgedSeedTarget, target: forgedSeedTarget,
+    }).valid).toBe(false);
+    expect(seedRollbackHook({
+      targetKind: 'non_seed', targetCompositionHash: seedHash, targetComposition: clone(seedComp), target: clone(seedComp),
+    })).toMatchObject({ valid: true, seedExempt: true });
+    const hashOnlySeedHook = createP14RollbackTargetHook({ allowSeedExemption: true, seedCompositionHash: seedHash });
+    expect(hashOnlySeedHook({ targetKind: 'builtin_seed_direct', targetCompositionHash: seedHash, targetComposition: clone(seedComp), target: clone(seedComp) }).valid).toBe(false);
+    expect(seedActivationHook({
+      phase: 'restore_from_disk', candidateCompositionHash: seedHash, candidateComposition: forgedSeedTarget,
+    }).valid).toBe(false);
+    expect(seedActivationHook({
+      phase: 'restore_from_disk', candidateCompositionHash: seedHash, candidateComposition: clone(seedComp),
+    }).valid).toBe(true);
+    const spoofDir = tempDir('u3-ta-p13-seed-spoof-');
+    const spoofPath = writeMachineState(spoofDir, 'idle', forgedSeedTarget, clone(seedComp), seedHash);
+    const spoofSha = sha256File(spoofPath); const spoofStat = statSync(spoofPath);
+    const spoofMachine = machineFor(spoofPath);
+    expect(spoofMachine.lastRestoreReport).toMatchObject({ restored: false, failClosedToSeed: true, persistedFileOverwritten: false });
+    expect(spoofMachine.activeCompositionHash).toBe(seedHash);
+    assertUnchanged(spoofPath, spoofSha, spoofStat.mtimeMs, spoofStat.size);
+  }, 60_000);
+
+  it('Track A P2-2 recordRejected sanitizes arbitrary failureReason and skipGate cannot mint admitted', async () => {
+    const dir = tempDir('u3-ta-p22-');
+    const secret = 'raw secret source sentence zebra falcon quokka 12345';
+    const store = new ProposalStore({ dir, now: () => 2000 });
+    const p = makeGrayProposalInput('bonjour', 'gray.obs.fr.one');
+    const rejected = store.recordRejected(p, secret);
+    expect(rejected.ok).toBe(false);
+    expect(rejected.stored).toBe(true);
+    expect(rejected.record!.status).toBe('rejected');
+    expect(rejected.record!.failureReason).toMatch(/^PROPOSAL_GATE_REJECTED:[0-9a-f]{16}$/);
+    expect(JSON.stringify(store.getRecords())).not.toContain(secret);
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json.gz'));
+    const diskText = files.map((f) => gunzipSync(readFileSync(join(dir, f))).toString('utf8')).join('\n');
+    expect(diskText).not.toContain(secret);
+    const uppercase = store.recordRejected(makeGrayProposalInput('salut', 'gray.obs.fr.one'), 'SECRET_TOKEN_ABC');
+    expect(uppercase.record!.failureReason).toMatch(/^PROPOSAL_GATE_REJECTED:[0-9a-f]{16}$/);
+    expect(JSON.stringify(store.getRecords())).not.toContain('SECRET_TOKEN_ABC');
+    // skipGate without a terminal status must never produce admitted, even for a gate-valid canonical proposal.
+    const skipDir = tempDir('u3-ta-p22-skip-');
+    const skipStore = new ProposalStore({ dir: skipDir, now: () => 2000 });
+    const invalidSkip = skipStore.admitProposal(makeGrayProposalInput('use vscode', 'gray.obs.fr.one'), {
+      nowEpochMs: 2000, skipGate: true,
+      gateOptions: { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] },
+    });
+    expect(invalidSkip.ok).toBe(false);
+    expect(invalidSkip.record?.status).not.toBe('admitted');
+    expect(skipStore.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
+    const validSkipDir = tempDir('u3-ta-p22-skip-valid-');
+    const validSkipStore = new ProposalStore({ dir: validSkipDir, now: () => 2000 });
+    const validSkip = validSkipStore.admitProposal(makeGrayProposalInput('bonjour', 'gray.obs.fr.one'), {
+      nowEpochMs: 2000, skipGate: true,
+      gateOptions: { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] },
+    });
+    expect(validSkip.record?.status).toBe('rejected');
+    expect(validSkip.ok).toBe(false);
+    expect(validSkipStore.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
+    const explicitTerminal = validSkipStore.recordCooldown(makeGrayProposalInput('salut', 'gray.obs.fr.one'), 'fp-cooldown', 2000);
+    expect(explicitTerminal.record?.status).toBe('cooldown');
+  }, 60_000);
+});
+

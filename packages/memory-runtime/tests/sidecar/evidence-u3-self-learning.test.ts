@@ -133,7 +133,17 @@ function makeGrayPack(options: { packId?: string; lang?: string; builtAtEpochMs?
   return pack;
 }
 
-const CANONICAL_PROOF_OPTIONS = { basePacks: SEED_PACKS, candidatePacks: SEED_PACKS } as const;
+const CANONICAL_PROOF_OPTIONS = (() => {
+  const fps = computeEquivalentWitnessFingerprints(SEED_PACKS);
+  return {
+    basePacks: SEED_PACKS,
+    candidatePacks: SEED_PACKS,
+    witnesses: [
+      { method: 'sorted-surface-set-equality', fingerprint: fps['sorted-surface-set-equality'] },
+      { method: 'sha256-multiset-fingerprint', fingerprint: fps['sha256-multiset-fingerprint'] },
+    ],
+  };
+})();
 
 function validProposal(overrides: Record<string, any> = {}): Record<string, any> {
   const proposalId = overrides.proposalId ?? sha256Hex('proposal-1');
@@ -748,6 +758,22 @@ describe('G-U3-2 P1-6 proposal privacy six gates and impactHint closed string wh
     expect(pure.ok).toBe(false);
     expect(ajv.ok).toBe(false);
     expect(pure.failures.join('\n')).toMatch(/SCHEMA_INVALID:newEntry\.match_additional_property:nested|PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING/);
+    for (const mutate of [
+      (p: Record<string, any>) => { p.delta.newEntry.polarity = 'bogus'; return 'SCHEMA_INVALID:newEntry.polarity'; },
+      (p: Record<string, any>) => { p.delta.newEntry.match.mode = 'bogus'; return 'SCHEMA_INVALID:newEntry.match.mode'; },
+      (p: Record<string, any>) => { p.delta.newEntry.match.normalization = 'bogus'; return 'SCHEMA_INVALID:newEntry.match.normalization'; },
+      (p: Record<string, any>) => { p.delta.newEntry.role = 'BOGUS'; return 'SCHEMA_INVALID:newEntry.role'; },
+      (p: Record<string, any>) => { p.delta.newEntry.tokenization.strategy = 'bogus'; return 'SCHEMA_INVALID:newEntry.tokenization.strategy'; },
+      (p: Record<string, any>) => { p.delta.newEntry.provenance.origin = 'cue'; return 'SCHEMA_INVALID:newEntry.provenance.origin'; },
+    ]) {
+      const mutated = clone(built.proposal) as Record<string, any>;
+      const expected = mutate(mutated);
+      const mPure = validateProposalGate(mutated, { nowEpochMs: 2000, ajv: false, grayObservationLanguages: ['fr'] });
+      const mAjv = validateProposalGate(mutated, { nowEpochMs: 2000, ajv: true, grayObservationLanguages: ['fr'] });
+      expect(mPure.ok).toBe(false);
+      expect(mAjv.ok).toBe(false);
+      expect(mPure.failures.join('\n')).toContain(expected);
+    }
   });
 });
 
@@ -820,16 +846,13 @@ describe('G-U3-3 T1/P1-1 closed transforms, ProtectedGolden 59-vector gate and 2
     expect(defaultPolicy.effectiveReason).toBe('TIGHTEN_DISABLED_BY_DEFAULT_POLICY_CANONICAL_TIGHTENING_AUTO_PROMOTE_FALSE');
   });
 
-  it('class 3 equivalent-multiproof-normalization requires dual verified 64hex fingerprints and is auto-promoted by default', () => {
+  it('class 3 equivalent-multiproof-normalization requires dual verified 64hex fingerprints and rejects missing witnesses by default', () => {
     const reversed = [...SEED_PACKS].reverse();
     const proof = computeStructuralProof(SEED_PACKS, reversed);
-    expect(proof.transformClass).toBe('equivalent-multiproof-normalization');
-    expect(proof.direction).toBe('equivalent');
-    expect(proof.classEligible).toBe(true);
-    expect(proof.autoPromoteAllowedEffective).toBe(true);
-    expect(proof.witnesses.valid).toBe(true);
-    expect([...proof.witnesses.methods].sort()).toEqual(['sha256-multiset-fingerprint', 'sorted-surface-set-equality']);
-    expect(Object.values(proof.witnesses.computed).every((fp) => /^[0-9a-f]{64}$/.test(fp))).toBe(true);
+    expect(proof.transformClass).not.toBe('equivalent-multiproof-normalization');
+    expect(proof.classEligible).toBe(false);
+    expect(proof.autoPromoteAllowedEffective).toBe(false);
+    expect(proof.effectiveReason).toBe('fingerprint_witness_missing');
     const fps = computeEquivalentWitnessFingerprints(SEED_PACKS);
     expect(fps['sorted-surface-set-equality']).not.toBe(fps['sha256-multiset-fingerprint']);
     const validWitnesses = [
@@ -838,7 +861,13 @@ describe('G-U3-3 T1/P1-1 closed transforms, ProtectedGolden 59-vector gate and 2
     ];
     expect(validateEquivalentWitnesses(validWitnesses, SEED_PACKS, reversed).valid).toBe(true);
     const explicit = computeStructuralProof(SEED_PACKS, reversed, { witnesses: validWitnesses });
+    expect(explicit.transformClass).toBe('equivalent-multiproof-normalization');
+    expect(explicit.direction).toBe('equivalent');
     expect(explicit.classEligible).toBe(true);
+    expect(explicit.autoPromoteAllowedEffective).toBe(true);
+    expect(explicit.witnesses.valid).toBe(true);
+    expect([...explicit.witnesses.methods].sort()).toEqual(['sha256-multiset-fingerprint', 'sorted-surface-set-equality']);
+    expect(Object.values(explicit.witnesses.computed).every((fp) => /^[0-9a-f]{64}$/.test(fp))).toBe(true);
     const missingFingerprint = computeStructuralProof(SEED_PACKS, reversed, {
       witnesses: [
         { method: 'sorted-surface-set-equality', fingerprint: fps['sorted-surface-set-equality'] },

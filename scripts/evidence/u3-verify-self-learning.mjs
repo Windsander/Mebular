@@ -242,7 +242,14 @@ function makeSection(schemaVersion, section) {
 {
   const s = makeSection('g-u3-2-privacy-six-gates-impact-hint-v1', 'G-U3-2');
   const { check } = s;
-  const proofOpts = { basePacks: seed.SEED_PACKS, candidatePacks: seed.SEED_PACKS };
+  const seedWitnessFps = dc.computeEquivalentWitnessFingerprints(seed.SEED_PACKS);
+  const proofOpts = {
+    basePacks: seed.SEED_PACKS, candidatePacks: seed.SEED_PACKS,
+    witnesses: [
+      { method: 'sorted-surface-set-equality', fingerprint: seedWitnessFps['sorted-surface-set-equality'] },
+      { method: 'sha256-multiset-fingerprint', fingerprint: seedWitnessFps['sha256-multiset-fingerprint'] },
+    ],
+  };
   const base = validProposal();
   const withAjv = pg.validateProposalGate(base, { nowEpochMs: 2000, ...proofOpts });
   const pure = pg.validateProposalGate(base, { nowEpochMs: 2000, ajv: false, ...proofOpts });
@@ -441,6 +448,25 @@ function makeSection(schemaVersion, section) {
     nestedPure.ok === false && nestedAjv.ok === false
     && nestedPure.failures.join('\n').includes('SCHEMA_INVALID:newEntry.match_additional_property:nested'),
     { pureFailures: nestedPure.failures.slice(0, 5), ajvFailures: nestedAjv.failures.slice(0, 5) });
+  // Track A P2-1: pure-JS entry enums (polarity/match.mode/role/tokenization/provenance) parity with Ajv.
+  const enumMutations = [
+    (p) => { p.delta.newEntry.polarity = 'bogus'; return 'SCHEMA_INVALID:newEntry.polarity'; },
+    (p) => { p.delta.newEntry.match.mode = 'bogus'; return 'SCHEMA_INVALID:newEntry.match.mode'; },
+    (p) => { p.delta.newEntry.match.normalization = 'bogus'; return 'SCHEMA_INVALID:newEntry.match.normalization'; },
+    (p) => { p.delta.newEntry.role = 'BOGUS'; return 'SCHEMA_INVALID:newEntry.role'; },
+    (p) => { p.delta.newEntry.tokenization.strategy = 'bogus'; return 'SCHEMA_INVALID:newEntry.tokenization.strategy'; },
+    (p) => { p.delta.newEntry.provenance.origin = 'cue'; return 'SCHEMA_INVALID:newEntry.provenance.origin'; },
+  ];
+  const enumResults = enumMutations.map((mutate) => {
+    const mutated = clone(builtForNested.proposal);
+    const expected = mutate(mutated);
+    const pure = pg.validateProposalGate(mutated, { nowEpochMs: 2000, ajv: false, grayObservationLanguages: ['fr'] });
+    const ajv = pg.validateProposalGate(mutated, { nowEpochMs: 2000, ajv: true, grayObservationLanguages: ['fr'] });
+    return { expected, ok: pure.ok === false && ajv.ok === false && pure.failures.join('\n').includes(expected) };
+  });
+  check('trackA-p2-1-pure-js-gate-entry-enums-parity-with-ajv',
+    enumResults.every((r) => r.ok),
+    { enumResults });
   // Track B P1-5: canonical proposal without packs must fail closed at gate and store.
   const canonicalProposal = validProposal();
   const canonicalNoPacks = pg.validateProposalGate(canonicalProposal, { nowEpochMs: 2000 });
@@ -538,14 +564,16 @@ function makeSection(schemaVersion, section) {
   const proof3Explicit = dc.computeStructuralProof(seed.SEED_PACKS, reversed, { witnesses: validWitnesses });
   const proof3Missing = dc.computeStructuralProof(seed.SEED_PACKS, reversed, { witnesses: [validWitnesses[0], { method: 'sha256-multiset-fingerprint' }] });
   const proof3Mismatch = dc.computeStructuralProof(seed.SEED_PACKS, reversed, { witnesses: [validWitnesses[0], { method: 'sha256-multiset-fingerprint', fingerprint: '0'.repeat(64) }] });
-  check('class3-equivalent-multiproof-normalization-dual-fingerprint-witnesses',
-    proof3.transformClass === 'equivalent-multiproof-normalization' && proof3.direction === 'equivalent'
-    && proof3.classEligible && proof3.autoPromoteAllowedEffective && proof3.witnesses.valid
-    && proof3Explicit.classEligible && proof3Missing.classEligible === false && proof3Missing.effectiveReason === 'fingerprint_witness_missing'
+  check('class3-equivalent-multiproof-normalization-dual-fingerprint-witnesses-default-strict',
+    proof3.classEligible === false && proof3.autoPromoteAllowedEffective === false
+    && proof3.effectiveReason === 'fingerprint_witness_missing'
+    && proof3Explicit.transformClass === 'equivalent-multiproof-normalization' && proof3Explicit.direction === 'equivalent'
+    && proof3Explicit.classEligible && proof3Explicit.autoPromoteAllowedEffective && proof3Explicit.witnesses.valid
+    && proof3Missing.classEligible === false && proof3Missing.effectiveReason === 'fingerprint_witness_missing'
     && proof3Mismatch.classEligible === false && proof3Mismatch.effectiveReason === 'fingerprint_witness_mismatch'
-    && Object.values(proof3.witnesses.computed).every((v) => /^[0-9a-f]{64}$/.test(v))
-    && proof3.witnesses.computed['sorted-surface-set-equality'] !== proof3.witnesses.computed['sha256-multiset-fingerprint'],
-    { witnesses: proof3.witnesses, missingReason: proof3Missing.effectiveReason, mismatchReason: proof3Mismatch.effectiveReason });
+    && Object.values(proof3Explicit.witnesses.computed).every((v) => /^[0-9a-f]{64}$/.test(v))
+    && proof3Explicit.witnesses.computed['sorted-surface-set-equality'] !== proof3Explicit.witnesses.computed['sha256-multiset-fingerprint'],
+    { defaultReason: proof3.effectiveReason, witnesses: proof3Explicit.witnesses, missingReason: proof3Missing.effectiveReason, mismatchReason: proof3Mismatch.effectiveReason });
 
   // Build the 22 contract counterexamples.
   const seedClone = () => clone(seed.SEED_PACKS);
@@ -752,10 +780,24 @@ function makeSection(schemaVersion, section) {
   const SEED = { compositionHash: 'seed-hash', grammarVersion: 'evidence-grammar-v4', grammarHash: 'g', packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h1' }] };
   const CAND = { compositionHash: 'cand-hash', grammarVersion: 'evidence-lexicon-v4', grammarHash: 'cand-hash', packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h2' }] };
   const CAND2 = { compositionHash: 'cand2-hash', grammarVersion: 'evidence-lexicon-v4', grammarHash: 'cand2-hash', packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h3' }] };
+  const verifiedHookResult = (ctx) => {
+    const comp = [ctx.targetComposition, ctx.target, ctx.candidateComposition, ctx.candidate]
+      .find((c) => c && typeof c === 'object' && !Array.isArray(c) && typeof c.compositionHash === 'string');
+    if (!comp || !Array.isArray(comp.packRecords)) return { valid: true };
+    return {
+      valid: true,
+      verifiedComposition: {
+        compositionHash: comp.compositionHash,
+        ...(typeof comp.grammarVersion === 'string' ? { grammarVersion: comp.grammarVersion } : {}),
+        ...(typeof comp.grammarHash === 'string' ? { grammarHash: comp.grammarHash } : {}),
+        packRecords: comp.packRecords,
+      },
+    };
+  };
   const harness = (options = {}) => {
     let now = 1000000;
-    let actFn = options.activation ?? (() => ({ valid: true }));
-    let rollFn = options.rollback ?? (() => ({ valid: true }));
+    let actFn = options.activation ?? ((_n, ctx) => verifiedHookResult(ctx));
+    let rollFn = options.rollback ?? ((_n, ctx) => verifiedHookResult(ctx));
     const sales = { activation: [], rollback: [] };
     const cfg = { seedComposition: SEED, now: () => now };
     if (options.statePath) cfg.statePath = options.statePath;
@@ -981,7 +1023,7 @@ function makeSection(schemaVersion, section) {
   const nonSeedOkDir = tempDir('u3-evidence-restore-ok-');
   const nonSeedOkPath = path.join(nonSeedOkDir, 'state.json');
   fs.writeFileSync(nonSeedOkPath, attackRaw);
-  const nonSeedOk = harness({ statePath: nonSeedOkPath, activation: () => ({ valid: true }), rollback: () => ({ valid: true }) });
+  const nonSeedOk = harness({ statePath: nonSeedOkPath });
   check('restoreFromDisk-seed-materialization-extra-stripped-hooks-zero',
     seedRestore.machine.lastRestoreReport?.restored === true && seedExtraStripped && seedHooksCalled === 0,
     { report: seedRestore.machine.lastRestoreReport, seedHooksCalled });
@@ -1031,7 +1073,15 @@ function makeSection(schemaVersion, section) {
     gateResult: { ok: true, valid: true, pass: true, accepted: true, gate: true, failures: [], errors: [], reason: null, firstFailure: null, failedAtStage: null, stageOrder: [], stages: {}, surfaceResults: [], structuralProof: null, schemaAjvErrors: [], ttl: { createdAtEpochMs: null, expiresAtEpochMs: null, maxTtlMs: 0 } },
   });
   const p15OkStore = new ps.ProposalStore({ dir: tempDir('u3-evidence-p15ok-'), now: () => 2000 });
-  const p15Ok = p15OkStore.admitProposal(canonicalP15, { nowEpochMs: 2000, gateOptions: { basePacks: seed.SEED_PACKS, candidatePacks: seed.SEED_PACKS } });
+  const p15Fps = dc.computeEquivalentWitnessFingerprints(seed.SEED_PACKS);
+  const p15GateOptions = {
+    basePacks: seed.SEED_PACKS, candidatePacks: seed.SEED_PACKS,
+    witnesses: [
+      { method: 'sorted-surface-set-equality', fingerprint: p15Fps['sorted-surface-set-equality'] },
+      { method: 'sha256-multiset-fingerprint', fingerprint: p15Fps['sha256-multiset-fingerprint'] },
+    ],
+  };
+  const p15Ok = p15OkStore.admitProposal(canonicalP15, { nowEpochMs: 2000, gateOptions: p15GateOptions });
   check('p1-4-store-weak-limits-rejected-and-p1-5-store-canonical-fail-closed-forged-gate-ignored',
     weakStoreError === 'BUDGET_POLICY_INVALID' && weakTtlError === 'BUDGET_POLICY_INVALID'
     && p15Forged.ok === false && p15Forged.record?.status !== 'admitted' && p15Forged.gate?.ok === false
@@ -1107,6 +1157,180 @@ function makeSection(schemaVersion, section) {
     && p23NoLangDaemon.store.getRecords().every((r) => r.status !== 'admitted'),
     { wrong: p23WrongRes.failures, noBase: p23NoBaseRes.reason, noLang: p23NoLangRes.failures });
 
+  // Track A P1-3: real 0600 key + real HMAC + official hooks (zero stubs) restore binding PoC.
+  const taWork = tempDir('u3-evidence-ta-p13-');
+  const taKey = ic.generateLocalIntegrityKey({ dir: path.join(taWork, 'keys') });
+  const taSeedRecords = lv.activePackRecordsOf(seed.SEED_PACKS);
+  const taSeedHash = lv.computeActiveCompositionHashFromRecords(taSeedRecords, seed.SEED_REGISTRY.parserSemanticsHash, seed.SEED_REGISTRY.mergeSemanticsVersion);
+  const taSeedComp = {
+    compositionHash: taSeedHash,
+    grammarVersion: seed.SEED_PACKS[0].compatibility.grammarVersion,
+    grammarHash: seed.SEED_PACKS[0].compatibility.grammarHash,
+    packRecords: taSeedRecords,
+  };
+  const taAltered = clone(seed.SEED_PACKS);
+  taAltered[0].provenance.builtAtEpochMs = 12345;
+  fixPacks(taAltered);
+  const taTargetRecords = lv.activePackRecordsOf(taAltered);
+  const taTargetHash = lv.computeActiveCompositionHashFromRecords(taTargetRecords, seed.SEED_REGISTRY.parserSemanticsHash, seed.SEED_REGISTRY.mergeSemanticsVersion);
+  const taTargetComp = {
+    compositionHash: taTargetHash, grammarVersion: lv.NON_SEED_GRAMMAR_VERSION,
+    grammarHash: taTargetHash, packRecords: taTargetRecords,
+  };
+  const taTuple = {
+    packHash: taTargetHash, parentHash: null, parserSemanticsHash: seed.SEED_REGISTRY.parserSemanticsHash,
+    budgetPolicyHash: pv.computeBudgetPolicyHash(pv.DEFAULT_BUDGET_POLICY),
+    rolloutPolicyHash: pv.computeRolloutPolicyHash(pv.DEFAULT_ROLLOUT_POLICY),
+    validatorCodeVersion: pv.VALIDATOR_CODE_VERSION,
+    proofResultHash: pv.computeDeterministicStructuralProofHash(taAltered, null),
+  };
+  const taCred = ic.createMachineIntegrityCredential({ keyPath: taKey.keyPath, issuedAtEpochMs: 1000, tuple: taTuple });
+  const taSeedTuple = {
+    ...taTuple, packHash: taSeedHash,
+    proofResultHash: pv.computeDeterministicStructuralProofHash(seed.SEED_PACKS, null),
+  };
+  const taSeedCred = ic.createMachineIntegrityCredential({ keyPath: taKey.keyPath, issuedAtEpochMs: 1000, tuple: taSeedTuple });
+  const taBaseCfg = {
+    keyPath: taKey.keyPath, parentHash: null, parserSemanticsHash: seed.SEED_REGISTRY.parserSemanticsHash,
+    budgetPolicyHash: taTuple.budgetPolicyHash, rolloutPolicyHash: taTuple.rolloutPolicyHash, proofContext: null,
+  };
+  const taActivationHook = sld.createP14ActivationHook({ ...taBaseCfg, credential: taCred, getCandidatePacks: () => taAltered });
+  const taRollbackHook = sld.createP14RollbackTargetHook({
+    ...taBaseCfg, credential: taCred, targetPacksByCompositionHash: { [taTargetHash]: taAltered },
+  });
+  const taSeedActivationHook = sld.createP14ActivationHook({ ...taBaseCfg, credential: taSeedCred, getCandidatePacks: () => seed.SEED_PACKS });
+  const taSeedRollbackHook = sld.createP14RollbackTargetHook({
+    allowSeedExemption: true, seedCompositionHash: taSeedHash, seedPacks: seed.SEED_PACKS, ...taBaseCfg,
+  });
+  const taState = (dir, state, active, anchor, activeHash) => {
+    const statePath = path.join(dir, 'state.json');
+    fs.writeFileSync(statePath, JSON.stringify({
+      schemaVersion: 'unified-lexicon-rollout-machine-state-v1', state, seq: 1,
+      activeComposition: active, activeCompositionHash: activeHash ?? active.compositionHash,
+      lastVerifiedStableAnchor: anchor, rollbackHistoryEpochMs: [], consecutiveBackoffs: 0,
+      circuitOpenUntilEpochMs: 0, lastHealthySinceEpochMs: null, cooldownUntilByFingerprint: {},
+      quarantineUntilByFingerprint: {}, auditJournalTail: [],
+    }));
+    return statePath;
+  };
+  const taMachine = (statePath) => new rsm.RolloutStateMachine({
+    statePath, seedComposition: taSeedComp, now: () => 1000000,
+    verifyActivationCredential: (ctx) => taActivationHook(ctx),
+    verifyRollbackTargetIntegrity: (ctx) => taRollbackHook(ctx),
+  });
+  const taSnapshot = (p) => ({ sha: shaBuf(fs.readFileSync(p)), mtime: fs.statSync(p).mtimeMs, size: fs.statSync(p).size });
+  const taSame = (p, before) => { const now = taSnapshot(p); return now.sha === before.sha && now.mtime === before.mtime && now.size === before.size; };
+  const taOkPath = taState(tempDir('u3-ta-ok-'), 'idle', taTargetComp, taTargetComp);
+  const taOkBefore = taSnapshot(taOkPath);
+  const taOkMachine = taMachine(taOkPath);
+  const taCrashPath = taState(tempDir('u3-ta-crash-'), 'canary', taTargetComp, taTargetComp);
+  const taCrashBefore = taSnapshot(taCrashPath);
+  const taCrashMachine = taMachine(taCrashPath);
+  const taCrashPersisted = JSON.parse(fs.readFileSync(taCrashPath, 'utf8'));
+  const taTamperResults = [];
+  for (const tamper of [
+    { packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }] },
+    { grammarVersion: 'attacker-tampered-grammar' },
+  ]) {
+    const pth = taState(tempDir('u3-ta-tamper-'), 'idle', { ...taTargetComp, ...tamper }, taTargetComp);
+    const before = taSnapshot(pth);
+    const m = taMachine(pth);
+    taTamperResults.push({
+      report: m.lastRestoreReport,
+      active: m.activeCompositionHash,
+      diskUnchanged: taSame(pth, before),
+    });
+  }
+  const taCrashAttackPath = taState(tempDir('u3-ta-crash-attack-'), 'canary', taTargetComp, {
+    ...taTargetComp,
+    packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }],
+    grammarVersion: 'attacker-tampered-grammar',
+  });
+  const taCrashAttackBefore = taSnapshot(taCrashAttackPath);
+  const taCrashAttackMachine = taMachine(taCrashAttackPath);
+  check('trackA-p1-3-real-hmac-restore-positive-noncrash-crash-and-persisted-flag',
+    taOkMachine.lastRestoreReport?.restored === true && taOkMachine.lastRestoreReport?.failClosedToSeed === false
+    && taOkMachine.lastRestoreReport?.integrityVerified === true && taOkMachine.lastRestoreReport?.persistedFileOverwritten === false
+    && taSame(taOkPath, taOkBefore)
+    && taOkMachine.activeCompositionHash === taTargetHash
+    && JSON.stringify(taOkMachine.activeComposition.packRecords) === JSON.stringify(taTargetRecords)
+    && taOkMachine.activeComposition.grammarVersion === lv.NON_SEED_GRAMMAR_VERSION
+    && taCrashMachine.lastRestoreReport?.restored === true && taCrashMachine.lastRestoreReport?.persistedFileOverwritten === true
+    && taCrashMachine.state === 'idle' && taCrashPersisted.state === 'idle'
+    && !taSame(taCrashPath, taCrashBefore)
+    && JSON.stringify(taCrashPersisted.activeComposition.packRecords) === JSON.stringify(taTargetRecords),
+    { okReport: taOkMachine.lastRestoreReport, crashReport: taCrashMachine.lastRestoreReport, crashState: taCrashPersisted.state });
+  check('trackA-p1-3-real-hmac-restore-tampered-packrecords-grammar-crash-anchor-fail-closed-disk-unchanged',
+    taTamperResults.every((r) => r.report?.restored === false && r.report?.failClosedToSeed === true
+      && r.report?.integrityVerified === false && r.report?.persistedFileOverwritten === false
+      && r.diskUnchanged && r.active === taSeedHash)
+    && taCrashAttackMachine.lastRestoreReport?.restored === false
+    && taCrashAttackMachine.lastRestoreReport?.failClosedToSeed === true
+    && taCrashAttackMachine.lastRestoreReport?.persistedFileOverwritten === false
+    && taSame(taCrashAttackPath, taCrashAttackBefore)
+    && taCrashAttackMachine.activeCompositionHash === taSeedHash,
+    { tamperResults: taTamperResults, crashAttackReport: taCrashAttackMachine.lastRestoreReport, crashDiskUnchanged: taSame(taCrashAttackPath, taCrashAttackBefore) });
+  const taForgedSeedTarget = {
+    compositionHash: taSeedHash, grammarVersion: 'evil-grammar-v',
+    packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }],
+  };
+  const taSeedSpoofPath = taState(tempDir('u3-ta-seed-spoof-'), 'idle', taForgedSeedTarget, clone(taSeedComp), taSeedHash);
+  const taSeedSpoofBefore = taSnapshot(taSeedSpoofPath);
+  const taSeedSpoofMachine = taMachine(taSeedSpoofPath);
+  const taSeedRollbackForged = taSeedRollbackHook({
+    targetKind: 'builtin_seed_direct', targetCompositionHash: taSeedHash,
+    targetComposition: taForgedSeedTarget, target: taForgedSeedTarget,
+  });
+  const taSeedRollbackValid = taSeedRollbackHook({
+    targetKind: 'non_seed', targetCompositionHash: taSeedHash,
+    targetComposition: clone(taSeedComp), target: clone(taSeedComp),
+  });
+  const taHashOnlySeedHook = sld.createP14RollbackTargetHook({ allowSeedExemption: true, seedCompositionHash: taSeedHash });
+  const taHashOnlySeedRes = taHashOnlySeedHook({
+    targetKind: 'builtin_seed_direct', targetCompositionHash: taSeedHash,
+    targetComposition: clone(taSeedComp), target: clone(taSeedComp),
+  });
+  const taSeedActivationForged = taSeedActivationHook({
+    phase: 'restore_from_disk', candidateCompositionHash: taSeedHash, candidateComposition: taForgedSeedTarget,
+  });
+  const taSeedActivationValid = taSeedActivationHook({
+    phase: 'restore_from_disk', candidateCompositionHash: taSeedHash, candidateComposition: clone(taSeedComp),
+  });
+  check('trackA-p1-3-seed-hash-forged-packrecords-rollback-activation-exemption-fail-closed',
+    taSeedRollbackForged.valid === false && taSeedRollbackValid.valid === true && taSeedRollbackValid.seedExempt === true
+    && taHashOnlySeedRes.valid === false && taSeedActivationForged.valid === false && taSeedActivationValid.valid === true
+    && taSeedSpoofMachine.lastRestoreReport?.restored === false && taSeedSpoofMachine.lastRestoreReport?.failClosedToSeed === true
+    && taSeedSpoofMachine.lastRestoreReport?.persistedFileOverwritten === false
+    && taSame(taSeedSpoofPath, taSeedSpoofBefore) && taSeedSpoofMachine.activeCompositionHash === taSeedHash,
+    { rollbackForged: taSeedRollbackForged.failures, rollbackValid: taSeedRollbackValid.seedExempt, hashOnly: taHashOnlySeedRes.failures, activationForged: taSeedActivationForged.failures, activationValid: taSeedActivationValid.valid, restoreReport: taSeedSpoofMachine.lastRestoreReport });
+  // Track A P2-2: recordRejected arbitrary free text sanitized; skipGate cannot mint admitted.
+  const taP22Dir = tempDir('u3-evidence-ta-p22-');
+  const taP22Store = new ps.ProposalStore({ dir: taP22Dir, now: () => 2000 });
+  const taSecretReason = 'raw secret source sentence zebra falcon quokka 12345';
+  const taRejected = taP22Store.recordRejected(validProposal({
+    targetTier: 'gray', op: 'add-surfaces',
+    target: { lang: 'fr', packId: 'fr-gray', category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+    delta: { surfaces: ['use vscode'] },
+  }), taSecretReason);
+  const taP22Disk = fs.readdirSync(taP22Dir).filter((f) => f.endsWith('.json.gz'))
+    .map((f) => zlib.gunzipSync(fs.readFileSync(path.join(taP22Dir, f))).toString('utf8')).join('\n');
+  const taSkipStore = new ps.ProposalStore({ dir: tempDir('u3-evidence-ta-p22-skip-'), now: () => 2000 });
+  const taSkipRes = taSkipStore.admitProposal(validProposal({
+    targetTier: 'gray', op: 'add-surfaces',
+    target: { lang: 'fr', packId: 'fr-gray', category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+    delta: { surfaces: ['bonjour'] },
+  }), {
+    nowEpochMs: 2000, skipGate: true,
+    gateOptions: { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] },
+  });
+  check('trackA-p2-2-recordRejected-free-text-hashed-and-skipGate-cannot-admit',
+    taRejected.ok === false && taRejected.stored === true && taRejected.record?.status === 'rejected'
+    && /^PROPOSAL_GATE_REJECTED:[0-9a-f]{16}$/.test(String(taRejected.record?.failureReason))
+    && !taP22Disk.includes(taSecretReason) && !JSON.stringify(taP22Store.getRecords()).includes(taSecretReason)
+    && taSkipRes.record?.status === 'rejected' && taSkipRes.ok === false
+    && taSkipStore.getRecords().every((r) => r.status !== 'admitted'),
+    { rejectedReason: taRejected.record?.failureReason, skipStatus: taSkipRes.record?.status, skipOk: taSkipRes.ok });
+
   writeJson('g-u3-4-rollout-state-machine-fault-injection-storage.json', s.finish({
     eightFaultInjectionGroups: faultResults,
     cohortOverflow: { requiredTrackedMax: 128, overflowAt129: true, globalTotalsNeverUndercount: true },
@@ -1181,12 +1405,21 @@ function makeSection(schemaVersion, section) {
     copyAttack.valid === false && /STRUCTURAL_PROOF_RERUN_MISMATCH|BOUND_TUPLE_HASH_MISMATCH/.test(copyAttack.failures.join('\n')),
     { failures: copyAttack.failures });
   // U3 activation hook integration with structural proof rerun.
+  const p14SeedWitnessFps = dc.computeEquivalentWitnessFingerprints(seed.SEED_PACKS);
   const activationHook = sld.createP14ActivationHook({
     credential, keyPath: key.keyPath, parentHash: null, parserSemanticsHash: seed.SEED_REGISTRY.parserSemanticsHash,
     budgetPolicyHash: tuple.budgetPolicyHash, rolloutPolicyHash: tuple.rolloutPolicyHash, proofContext: null,
     getCandidatePacks: () => seed.SEED_PACKS, basePacks: seed.SEED_PACKS, requireAutoPromoteAllowedEffective: true,
+    structuralProofOptions: { witnesses: [
+      { method: 'sorted-surface-set-equality', fingerprint: p14SeedWitnessFps['sorted-surface-set-equality'] },
+      { method: 'sha256-multiset-fingerprint', fingerprint: p14SeedWitnessFps['sha256-multiset-fingerprint'] },
+    ] },
   });
-  const hookRes = activationHook({ phase: 'pre_shadow', candidateCompositionHash: compositionHash, candidateHash: compositionHash, declaredParentCompositionHash: null, nowEpochMs: 1000 });
+  const hookRes = activationHook({
+    phase: 'pre_shadow', candidateCompositionHash: compositionHash, candidateHash: compositionHash,
+    candidateComposition: { compositionHash, packRecords: seedRecords },
+    declaredParentCompositionHash: null, nowEpochMs: 1000,
+  });
   check('p14-activation-hook-reuses-credential-and-structural-proof-rerun',
     hookRes.valid === true && hookRes.checks.builtinSchemaValid && hookRes.checks.hmacValid && hookRes.checks.structuralProofRerunMatch
     && hookRes.structuralProofSummary.classEligible && hookRes.structuralProofSummary.protectedGoldenPass,
@@ -1199,21 +1432,44 @@ function makeSection(schemaVersion, section) {
     budgetPolicyHash: tuple.budgetPolicyHash, rolloutPolicyHash: tuple.rolloutPolicyHash, proofContext: null,
     getCandidatePacks: () => altered, basePacks: seed.SEED_PACKS,
   });
-  const copyHookRes = copyHook({ phase: 'pre_shadow', candidateCompositionHash: compositionHash });
+  const copyHookRes = copyHook({
+    phase: 'pre_shadow', candidateCompositionHash: compositionHash,
+    candidateComposition: { compositionHash, packRecords: seedRecords },
+  });
   check('p14-activation-hook-cross-pack-copy-rejected', copyHookRes.valid === false, { failures: copyHookRes.failures });
-  const seedRollbackHook = sld.createP14RollbackTargetHook({ allowSeedExemption: true, seedCompositionHash: 'seed-composition-hash' });
-  const seedExempt = seedRollbackHook({ targetKind: 'builtin_seed_direct', targetCompositionHash: 'seed-composition-hash', target: { compositionHash: 'seed-composition-hash' } });
+  const p14SeedComp = {
+    compositionHash,
+    grammarVersion: seed.SEED_PACKS[0].compatibility.grammarVersion,
+    grammarHash: seed.SEED_PACKS[0].compatibility.grammarHash,
+    packRecords: seedRecords,
+  };
+  const seedRollbackHook = sld.createP14RollbackTargetHook({
+    allowSeedExemption: true, seedCompositionHash: compositionHash, seedPackRecords: seedRecords,
+  });
+  const seedExempt = seedRollbackHook({
+    targetKind: 'builtin_seed_direct', targetCompositionHash: compositionHash, target: clone(p14SeedComp),
+  });
+  const seedExemptForged = seedRollbackHook({
+    targetKind: 'builtin_seed_direct', targetCompositionHash: compositionHash,
+    target: { compositionHash, packRecords: [{ packId: 'attacker-injected-pack', packVersion: '9.9.9', contentHash: 'f'.repeat(64) }] },
+  });
   check('p14-rollback-target-seed-exemption-and-bound-target-verification',
-    seedExempt.valid === true && seedExempt.seedExempt === true,
-    { seedExempt });
+    seedExempt.valid === true && seedExempt.seedExempt === true && seedExemptForged.valid === false,
+    { seedExempt, seedExemptForged: seedExemptForged.failures });
   const rollbackBound = sld.createP14RollbackTargetHook({
     credential, keyPath: key.keyPath, parentHash: null, parserSemanticsHash: seed.SEED_REGISTRY.parserSemanticsHash,
     budgetPolicyHash: tuple.budgetPolicyHash, rolloutPolicyHash: tuple.rolloutPolicyHash, proofContext: null,
     getTargetPacks: () => seed.SEED_PACKS,
   });
-  const rollbackBoundValid = rollbackBound({ trigger: 'T', targetKind: 'last_verified_stable_anchor', targetCompositionHash: compositionHash, targetComposition: { compositionHash }, target: { compositionHash } });
+  const rollbackBoundValid = rollbackBound({
+    trigger: 'T', targetKind: 'last_verified_stable_anchor', targetCompositionHash: compositionHash,
+    targetComposition: { compositionHash, packRecords: seedRecords }, target: { compositionHash, packRecords: seedRecords },
+  });
   const rollbackNoCred = sld.createP14RollbackTargetHook({ getTargetPacks: () => seed.SEED_PACKS, parserSemanticsHash: seed.SEED_REGISTRY.parserSemanticsHash });
-  const rollbackNoCredRes = rollbackNoCred({ targetCompositionHash: compositionHash, targetComposition: { compositionHash }, target: { compositionHash } });
+  const rollbackNoCredRes = rollbackNoCred({
+    targetCompositionHash: compositionHash,
+    targetComposition: { compositionHash, packRecords: seedRecords }, target: { compositionHash, packRecords: seedRecords },
+  });
   check('p14-rollback-target-hook-requires-valid-credential-non-seed',
     rollbackBoundValid.valid === true && rollbackNoCredRes.valid === false,
     { boundChecks: rollbackBoundValid.checks, missingFailures: rollbackNoCredRes.failures });

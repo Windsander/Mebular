@@ -35,6 +35,12 @@ export interface RolloutAuditRecord {
 export interface SafeHookResult {
   readonly valid: boolean;
   readonly failures: readonly string[];
+  readonly verifiedComposition?: unknown;
+  readonly verifiedPackRecords?: unknown;
+  readonly verifiedGrammarVersion?: unknown;
+  readonly verifiedGrammarHash?: unknown;
+  readonly verifiedCompositionHash?: unknown;
+  readonly seedExempt?: boolean;
 }
 
 export interface RolloutPairedObservation {
@@ -266,7 +272,7 @@ function stableStringify(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`).join(',')}}`;
 }
 
-function normalizePackRecords(records: unknown): string | null {
+function canonicalPackRecordArray(records: unknown): Array<{ packId: string; packVersion: string; contentHash: string }> | null {
   if (!Array.isArray(records)) return null;
   const normalized: Array<{ packId: string; packVersion: string; contentHash: string }> = [];
   for (const item of records) {
@@ -282,7 +288,12 @@ function normalizePackRecords(records: unknown): string | null {
     if (a.packVersion !== b.packVersion) return a.packVersion < b.packVersion ? -1 : 1;
     return a.contentHash < b.contentHash ? -1 : a.contentHash > b.contentHash ? 1 : 0;
   });
-  return stableStringify(normalized);
+  return normalized;
+}
+
+function normalizePackRecords(records: unknown): string | null {
+  const normalized = canonicalPackRecordArray(records);
+  return normalized === null ? null : stableStringify(normalized);
 }
 
 function sanitizeComposition(target: Record<string, unknown>): RolloutComposition {
@@ -411,7 +422,12 @@ export class RolloutStateMachine {
       if (result !== null && typeof result === 'object' && (result as { valid?: unknown }).valid === true) {
         const failures = Array.isArray((result as { failures?: unknown }).failures)
           ? ((result as { failures?: unknown[] }).failures ?? []).map(String) : [];
-        return { valid: true, failures };
+        const record = result as Record<string, unknown>;
+        const extras: Record<string, unknown> = {};
+        for (const key of ['verifiedComposition', 'verifiedPackRecords', 'verifiedGrammarVersion', 'verifiedGrammarHash', 'verifiedCompositionHash', 'seedExempt']) {
+          if (record[key] !== undefined) extras[key] = deepClone(record[key]);
+        }
+        return { valid: true, failures, ...extras } as SafeHookResult;
       }
       let failures: string[] = [];
       if (result !== null && typeof result === 'object' && Array.isArray((result as { failures?: unknown }).failures)) {
@@ -561,6 +577,52 @@ export class RolloutStateMachine {
     };
   }
 
+  private extractHookVerifiedComposition(result: SafeHookResult, expectedHash: string): { ok: boolean; composition: RolloutComposition | null; failures: string[] } {
+    let raw: unknown = result.verifiedComposition;
+    if (!isObj(raw) && Array.isArray(result.verifiedPackRecords)) {
+      raw = {
+        compositionHash: typeof result.verifiedCompositionHash === 'string' ? result.verifiedCompositionHash : expectedHash,
+        packRecords: result.verifiedPackRecords,
+        ...(typeof result.verifiedGrammarVersion === 'string' ? { grammarVersion: result.verifiedGrammarVersion } : {}),
+        ...(typeof result.verifiedGrammarHash === 'string' ? { grammarHash: result.verifiedGrammarHash } : {}),
+      };
+    }
+    if (!isObj(raw)) return { ok: false, composition: null, failures: ['VERIFIED_COMPOSITION_REQUIRED'] };
+    if (typeof raw.compositionHash !== 'string' || raw.compositionHash !== expectedHash) {
+      return { ok: false, composition: null, failures: ['VERIFIED_COMPOSITION_HASH_MISMATCH'] };
+    }
+    const records = canonicalPackRecordArray(raw.packRecords);
+    if (records === null) return { ok: false, composition: null, failures: ['VERIFIED_PACK_RECORDS_INVALID'] };
+    if (raw.grammarVersion !== undefined && typeof raw.grammarVersion !== 'string') {
+      return { ok: false, composition: null, failures: ['VERIFIED_GRAMMAR_VERSION_INVALID'] };
+    }
+    if (raw.grammarHash !== undefined && typeof raw.grammarHash !== 'string') {
+      return { ok: false, composition: null, failures: ['VERIFIED_GRAMMAR_HASH_INVALID'] };
+    }
+    const out: Record<string, unknown> = { compositionHash: expectedHash, packRecords: records };
+    if (typeof raw.grammarVersion === 'string') out.grammarVersion = raw.grammarVersion;
+    if (typeof raw.grammarHash === 'string') out.grammarHash = raw.grammarHash;
+    return { ok: true, composition: out as RolloutComposition, failures: [] };
+  }
+
+  private compareCompositionToVerified(target: Record<string, unknown>, verified: RolloutComposition): string[] {
+    const failures: string[] = [];
+    const targetRecords = normalizePackRecords(target.packRecords);
+    const verifiedRecords = normalizePackRecords(verified.packRecords);
+    if (targetRecords === null || verifiedRecords === null || targetRecords !== verifiedRecords) failures.push('TARGET_PACK_RECORDS_MISMATCH');
+    if (typeof target.grammarVersion === 'string') {
+      if (typeof verified.grammarVersion !== 'string' || target.grammarVersion !== verified.grammarVersion) failures.push('TARGET_GRAMMAR_VERSION_MISMATCH');
+    } else if (target.grammarVersion !== undefined && target.grammarVersion !== null) {
+      failures.push('TARGET_GRAMMAR_VERSION_MISMATCH');
+    }
+    if (typeof target.grammarHash === 'string') {
+      if (typeof verified.grammarHash !== 'string' || target.grammarHash !== verified.grammarHash) failures.push('TARGET_GRAMMAR_HASH_MISMATCH');
+    } else if (target.grammarHash !== undefined && target.grammarHash !== null) {
+      failures.push('TARGET_GRAMMAR_HASH_MISMATCH');
+    }
+    return failures;
+  }
+
   private materializeVerifiedTarget(target: unknown, field: string, nowEpochMs: number): { ok: boolean; materialized: RolloutComposition | null; isSeed: boolean; failures: string[] } {
     if (!isObj(target) || typeof target.compositionHash !== 'string' || target.compositionHash.length === 0) {
       return { ok: false, materialized: null, isSeed: false, failures: [`${field}:TARGET_INVALID`] };
@@ -575,6 +637,9 @@ export class RolloutStateMachine {
     if (!targetHasRecords && !seedHasRecords) recordsMatch = true;
     else if (targetHasRecords && seedHasRecords) {
       recordsMatch = recordsNorm !== null && seedRecordsNorm !== null && recordsNorm === seedRecordsNorm;
+    }
+    if (target.compositionHash === this.seedCompositionHash && !recordsMatch) {
+      return { ok: false, materialized: null, isSeed: false, failures: [`${field}:SEED_COMPOSITION_BINDING_MISMATCH`] };
     }
     const isSeed = target.compositionHash === this.seedCompositionHash && recordsMatch;
     if (isSeed) {
@@ -606,7 +671,34 @@ export class RolloutStateMachine {
     if (!integrity.valid) failures.push(...integrity.failures.map((f) => `ROLLBACK_TARGET_INTEGRITY:${f}`));
     if (!activation.valid) failures.push(...activation.failures.map((f) => `ACTIVATION_CREDENTIAL:${f}`));
     if (failures.length > 0) return { ok: false, materialized: null, isSeed: false, failures };
-    return { ok: true, materialized: sanitizeComposition(target), isSeed: false, failures: [] };
+    const verifiedCompositions: RolloutComposition[] = [];
+    if (integrity.valid) {
+      const verified = this.extractHookVerifiedComposition(integrity, target.compositionHash);
+      if (!verified.ok || !verified.composition) {
+        failures.push(...verified.failures.map((f) => `ROLLBACK_TARGET_VERIFIED_COMPOSITION:${f}`));
+      } else verifiedCompositions.push(verified.composition);
+    }
+    if (activation.valid) {
+      const verified = this.extractHookVerifiedComposition(activation, target.compositionHash);
+      if (!verified.ok || !verified.composition) {
+        failures.push(...verified.failures.map((f) => `ACTIVATION_VERIFIED_COMPOSITION:${f}`));
+      } else verifiedCompositions.push(verified.composition);
+    }
+    if (verifiedCompositions.length === 0) {
+      if (failures.length === 0) failures.push(`${field}:VERIFIED_COMPOSITION_REQUIRED`);
+      return { ok: false, materialized: null, isSeed: false, failures };
+    }
+    if (verifiedCompositions.length > 1 && stableStringify(verifiedCompositions[0]) !== stableStringify(verifiedCompositions[1])) {
+      failures.push(`${field}:VERIFIED_COMPOSITION_INCONSISTENT`);
+      return { ok: false, materialized: null, isSeed: false, failures };
+    }
+    const verified = verifiedCompositions[0]!;
+    const mismatches = this.compareCompositionToVerified(target, verified);
+    if (mismatches.length > 0) {
+      failures.push(...mismatches.map((f) => `${field}:${f}`));
+      return { ok: false, materialized: null, isSeed: false, failures };
+    }
+    return { ok: true, materialized: deepClone(verified), isSeed: false, failures: [] };
   }
 
   restoreFromDisk(pathOverride?: string): RestoreFromDiskReport {
@@ -665,9 +757,13 @@ export class RolloutStateMachine {
         activeCompositionHash: this.activeCompositionHash,
         integrityVerified: true,
       }, nowEpochMs);
-      this.persist();
+      let persistedFileOverwritten = false;
+      if (this.statePath) {
+        this.persist();
+        persistedFileOverwritten = true;
+      }
       const report: RestoreFromDiskReport = {
-        restored: true, failClosedToSeed: false, persistedFileOverwritten: false, integrityVerified: true,
+        restored: true, failClosedToSeed: false, persistedFileOverwritten, integrityVerified: true,
         persistedState, effectiveState: 'idle', activeCompositionHash: this.activeCompositionHash,
         reason: null, failures: [],
       };
@@ -704,7 +800,7 @@ export class RolloutStateMachine {
       activeCompositionHash: this.activeCompositionHash,
       integrityVerified: true,
     }, nowEpochMs);
-    this.persist();
+    // Non-crash restore leaves disk untouched (no unnecessary rewrite); report reflects zero disk writes.
     const report: RestoreFromDiskReport = {
       restored: true, failClosedToSeed: false, persistedFileOverwritten: false, integrityVerified: true,
       persistedState, effectiveState: this.state, activeCompositionHash: this.activeCompositionHash,
@@ -868,13 +964,53 @@ export class RolloutStateMachine {
         failures: [...credentialCheck.failures], state: this.state,
       };
     }
+    let acceptedComposition = normalized.composition;
+    if (credentialCheck.verifiedComposition !== undefined || credentialCheck.verifiedPackRecords !== undefined) {
+      const extracted = this.extractHookVerifiedComposition(credentialCheck, normalized.candidateHash);
+      if (!extracted.ok || !extracted.composition) {
+        const failures = extracted.failures;
+        this.audit('rollout_start_rejected_verified_composition', {
+          candidateHash: normalized.candidateHash,
+          fingerprint: normalized.fingerprint,
+          failures: [...failures],
+        }, nowEpochMs);
+        this.persist();
+        return {
+          ok: false, accepted: false, action: 'rollout_rejected_verified_composition',
+          reason: 'VERIFIED_COMPOSITION_MISMATCH', failures: [...failures], state: this.state,
+        };
+      }
+      const mismatches = this.compareCompositionToVerified(
+        normalized.composition as unknown as Record<string, unknown>,
+        extracted.composition,
+      );
+      if (mismatches.length > 0) {
+        this.audit('rollout_start_rejected_verified_composition', {
+          candidateHash: normalized.candidateHash,
+          fingerprint: normalized.fingerprint,
+          failures: [...mismatches],
+        }, nowEpochMs);
+        this.persist();
+        return {
+          ok: false, accepted: false, action: 'rollout_rejected_verified_composition',
+          reason: 'VERIFIED_COMPOSITION_MISMATCH', failures: [...mismatches], state: this.state,
+        };
+      }
+      acceptedComposition = {
+        ...deepClone(normalized.composition),
+        compositionHash: normalized.candidateHash,
+        packRecords: extracted.composition.packRecords,
+        ...(extracted.composition.grammarVersion !== undefined ? { grammarVersion: extracted.composition.grammarVersion } : {}),
+        ...(extracted.composition.grammarHash !== undefined ? { grammarHash: extracted.composition.grammarHash } : {}),
+      } as RolloutComposition;
+    }
     if (wasHalfOpen) this.halfOpenProbesUsed += 1;
     const cumulativeDrift = typeof (candidate as Record<string, unknown>).cumulativeDriftFromSeedPermille === 'number'
       ? Number((candidate as Record<string, unknown>).cumulativeDriftFromSeedPermille) : 0;
     const cumulativeSteps = typeof (candidate as Record<string, unknown>).cumulativeTighteningStepsFromSeed === 'number'
       ? Number((candidate as Record<string, unknown>).cumulativeTighteningStepsFromSeed) : 0;
     this.rollout = {
-      candidate: deepClone(normalized.composition),
+      candidate: deepClone(acceptedComposition),
       candidateHash: normalized.candidateHash,
       fingerprint: normalized.fingerprint,
       declaredParentCompositionHash: normalized.declaredParent,
@@ -1168,7 +1304,34 @@ export class RolloutStateMachine {
       seedCompositionHash: this.seedCompositionHash,
       nowEpochMs,
     });
-    if (!verification.valid) {
+    const rollbackFailures = [...verification.failures];
+    let rollbackVerifiedTarget = deepClone(target);
+    let rollbackVerificationOk = verification.valid;
+    if (rollbackVerificationOk && (verification.verifiedComposition !== undefined || verification.verifiedPackRecords !== undefined)) {
+      const extracted = this.extractHookVerifiedComposition(verification, target.compositionHash);
+      if (!extracted.ok || !extracted.composition) {
+        rollbackVerificationOk = false;
+        rollbackFailures.push(...extracted.failures);
+      } else {
+        const mismatches = this.compareCompositionToVerified(
+          target as unknown as Record<string, unknown>,
+          extracted.composition,
+        );
+        if (mismatches.length > 0) {
+          rollbackVerificationOk = false;
+          rollbackFailures.push(...mismatches);
+        } else {
+          rollbackVerifiedTarget = {
+            ...deepClone(target),
+            compositionHash: target.compositionHash,
+            packRecords: extracted.composition.packRecords,
+            ...(extracted.composition.grammarVersion !== undefined ? { grammarVersion: extracted.composition.grammarVersion } : {}),
+            ...(extracted.composition.grammarHash !== undefined ? { grammarHash: extracted.composition.grammarHash } : {}),
+          } as RolloutComposition;
+        }
+      }
+    }
+    if (!rollbackVerificationOk) {
       // Never write unverified target to active. Preserve previous active pointer unchanged.
       const quarantineStored = this.addQuarantine(fingerprint, nowEpochMs);
       this.consecutiveBackoffs = Math.max(this.consecutiveBackoffs, 1);
@@ -1181,7 +1344,7 @@ export class RolloutStateMachine {
       this.audit('rollback_blocked_target_integrity_failed', {
         trigger,
         reason: 'ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED',
-        failures: [...verification.failures],
+        failures: [...rollbackFailures],
         targetNotWrittenToActive: true,
         activeCompositionHash: previousActiveHash,
         quarantineStored,
@@ -1198,12 +1361,12 @@ export class RolloutStateMachine {
         activeCompositionHash: this.activeCompositionHash,
         state: this.state,
         circuitOpenUntilEpochMs: this.circuitOpenUntilEpochMs,
-        failures: [...verification.failures],
+        failures: [...rollbackFailures],
         finalCounters: finalTotals,
       };
     }
     // Write verified target (seed target materialized from constructor deep clone above).
-    this.activeComposition = deepClone(target);
+    this.activeComposition = deepClone(rollbackVerifiedTarget);
     this.activeCompositionHash = target.compositionHash;
     const quarantineStored = this.addQuarantine(fingerprint, nowEpochMs);
     const openCircuitNow = wasHalfOpen;

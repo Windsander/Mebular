@@ -1,10 +1,10 @@
 {
   "schemaVersion": "g-u3-4-rollout-state-machine-fault-injection-storage-v1",
   "section": "G-U3-4",
-  "generatedAt": "2026-12-29T00:24:51.834Z",
+  "generatedAt": "2026-12-29T00:55:16.809Z",
   "pass": true,
-  "totalChecks": 29,
-  "passedChecks": 29,
+  "totalChecks": 33,
+  "passedChecks": 33,
   "failedChecks": [],
   "checks": [
     {
@@ -59,7 +59,7 @@
       "id": "proposal-store-failed-proposal-stored-sanitized-no-privacy-key",
       "pass": true,
       "detail": {
-        "failedReason": "AJV#84642c7f5c9a5d2f"
+        "failedReason": "PROPOSAL_GATE_REJECTED:7d543ceace0da595"
       }
     },
     {
@@ -102,8 +102,8 @@
           "count": 6,
           "expiredDiscarded": 0,
           "segmentCount": 6,
-          "compressedBytes": 6447,
-          "uncompressedBytes": 13914
+          "compressedBytes": 6360,
+          "uncompressedBytes": 13836
         }
       }
     },
@@ -476,7 +476,7 @@
         "stateMode": "0600",
         "dirMode": "0700",
         "witnessSha": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-        "witnessMtimeMs": 1798503891547.7996,
+        "witnessMtimeMs": 1798505714790.5056,
         "witnessSize": 20
       }
     },
@@ -489,7 +489,7 @@
         "forged": {
           "ok": false,
           "status": "rejected",
-          "reason": "CANONICAL_STRUCTURAL_PROOF_REQUIRED#c8c7ed767d4fcbe9"
+          "reason": "PROPOSAL_GATE_REJECTED:a0ae3c8f2a1c326e"
         },
         "ok": {
           "ok": true,
@@ -524,6 +524,132 @@
         "noLang": [
           "GRAY_LANGUAGE_NOT_ALLOWED:fr"
         ]
+      }
+    },
+    {
+      "id": "trackA-p1-3-real-hmac-restore-positive-noncrash-crash-and-persisted-flag",
+      "pass": true,
+      "detail": {
+        "okReport": {
+          "restored": true,
+          "failClosedToSeed": false,
+          "persistedFileOverwritten": false,
+          "integrityVerified": true,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "7dee143bd3a28d9f472e32cca213b47e1ef29d6f016c17e4c35ddb74b87bb4bc",
+          "reason": null,
+          "failures": []
+        },
+        "crashReport": {
+          "restored": true,
+          "failClosedToSeed": false,
+          "persistedFileOverwritten": true,
+          "integrityVerified": true,
+          "persistedState": "canary",
+          "effectiveState": "idle",
+          "activeCompositionHash": "7dee143bd3a28d9f472e32cca213b47e1ef29d6f016c17e4c35ddb74b87bb4bc",
+          "reason": null,
+          "failures": []
+        },
+        "crashState": "idle"
+      }
+    },
+    {
+      "id": "trackA-p1-3-real-hmac-restore-tampered-packrecords-grammar-crash-anchor-fail-closed-disk-unchanged",
+      "pass": true,
+      "detail": {
+        "tamperResults": [
+          {
+            "report": {
+              "restored": false,
+              "failClosedToSeed": true,
+              "persistedFileOverwritten": false,
+              "integrityVerified": false,
+              "persistedState": "idle",
+              "effectiveState": "idle",
+              "activeCompositionHash": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+              "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+              "failures": [
+                "ROLLBACK_TARGET_INTEGRITY:ROLLBACK_TARGET_PACK_RECORDS_MISMATCH",
+                "ACTIVATION_CREDENTIAL:CANDIDATE_COMPOSITION_PACK_RECORDS_MISMATCH"
+              ]
+            },
+            "active": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+            "diskUnchanged": true
+          },
+          {
+            "report": {
+              "restored": false,
+              "failClosedToSeed": true,
+              "persistedFileOverwritten": false,
+              "integrityVerified": false,
+              "persistedState": "idle",
+              "effectiveState": "idle",
+              "activeCompositionHash": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+              "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+              "failures": [
+                "activeComposition:TARGET_GRAMMAR_VERSION_MISMATCH"
+              ]
+            },
+            "active": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+            "diskUnchanged": true
+          }
+        ],
+        "crashAttackReport": {
+          "restored": false,
+          "failClosedToSeed": true,
+          "persistedFileOverwritten": false,
+          "integrityVerified": false,
+          "persistedState": "canary",
+          "effectiveState": "idle",
+          "activeCompositionHash": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+          "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+          "failures": [
+            "ROLLBACK_TARGET_INTEGRITY:ROLLBACK_TARGET_PACK_RECORDS_MISMATCH",
+            "ACTIVATION_CREDENTIAL:CANDIDATE_COMPOSITION_PACK_RECORDS_MISMATCH"
+          ]
+        },
+        "crashDiskUnchanged": true
+      }
+    },
+    {
+      "id": "trackA-p1-3-seed-hash-forged-packrecords-rollback-activation-exemption-fail-closed",
+      "pass": true,
+      "detail": {
+        "rollbackForged": [
+          "ROLLBACK_TARGET_SEED_PACK_RECORDS_MISMATCH"
+        ],
+        "rollbackValid": true,
+        "hashOnly": [
+          "SEED_EXEMPTION_SEED_PACK_RECORDS_EVIDENCE_MISSING"
+        ],
+        "activationForged": [
+          "CANDIDATE_COMPOSITION_PACK_RECORDS_MISMATCH"
+        ],
+        "activationValid": true,
+        "restoreReport": {
+          "restored": false,
+          "failClosedToSeed": true,
+          "persistedFileOverwritten": false,
+          "integrityVerified": false,
+          "persistedState": "idle",
+          "effectiveState": "idle",
+          "activeCompositionHash": "369845c93bb4ee13ad66bcec78ad8293b97a46ec56faa08024bd5118ca6d26e0",
+          "reason": "ROLLBACK_TARGET_INTEGRITY_VERIFICATION_FAILED",
+          "failures": [
+            "activeComposition:SEED_COMPOSITION_BINDING_MISMATCH"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trackA-p2-2-recordRejected-free-text-hashed-and-skipGate-cannot-admit",
+      "pass": true,
+      "detail": {
+        "rejectedReason": "PROPOSAL_GATE_REJECTED:de5476157d308dad",
+        "skipStatus": "rejected",
+        "skipOk": false
       }
     }
   ],
@@ -576,7 +702,7 @@
   },
   "storageZeroRewrite": {
     "sha256": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-    "mtimeMs": 1798503891547.7996,
+    "mtimeMs": 1798505714790.5056,
     "size": 20,
     "pass": true
   }

@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-29T05:06:19.902Z",
+  "generatedAt": "2026-12-29T08:48:32.874Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,8 +31,8 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "e5961443103eff64d6b92bf721fd7bb592f7ed02",
-  "branch": "feat/0.4-u3-self-learning-loop",
+  "commit": "b427330f814b7074580b97bca8257fd2e6a6275d",
+  "branch": "feat/0.4-freeze-layout",
   "dirty": false,
   "dirtyPaths": [],
   "dirtySourceHash": "8468fa3fb18d4cbe3ce68c413b9266d8cc7ff0c698b18c39b771c1a6ee6433cd",
@@ -2106,7 +2106,7 @@
   },
   "script": {
     "path": "scripts/release/verify-memory-extraction-b1.mjs",
-    "sha256": "b3b736edf687a70f9201b9e36cb91099cf5273d24341a84c8f6ac8881038e6f6"
+    "sha256": "c4adc381f9486e5d7721977a29e90367ee1631f84ceaf3466346cdce235c5a84"
   },
   "runtimeUnicode": {
     "runtimeUnicodeVersion": "17.0",
@@ -2251,6 +2251,15 @@
       "protectedLedgerPinOk": true,
       "protectedLedgerCount": 10,
       "protectedFilesPinOk": true,
+      "frozenLayoutManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+      "frozenLayoutManifestSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+      "frozenLayoutManifestSelfSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+      "frozenLayoutStatus": "final-frozen-layout-v1",
+      "frozenLayoutDistAllFiles": 444,
+      "frozenLayoutW2FileSha256": "8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba",
+      "frozenLayoutVerificationFileSha256": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+      "frozenLayoutVerificationContentSha256": "81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989",
+      "frozenLayoutOk": true,
       "blockerPriorityCount": 45,
       "noTsNocheck": true
     },

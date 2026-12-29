@@ -1,7 +1,7 @@
 {
   "schemaVersion": "u3-layout-verification-v1",
   "section": "layout",
-  "generatedAt": "2026-12-29T04:44:20.985Z",
+  "generatedAt": "2026-12-29T08:59:55.510Z",
   "pass": true,
   "totalChecks": 7,
   "passedChecks": 7,
@@ -46,11 +46,16 @@
       }
     },
     {
-      "id": "preview-manifest-k25-paths-and-86-plus-k-formula",
+      "id": "frozen-manifest-final-k25-paths-and-86-plus-k-formula",
       "pass": true,
       "detail": {
-        "previewK": 25,
-        "paths": 25
+        "manifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+        "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+        "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "status": "final-frozen-layout-v1",
+        "K": 25,
+        "paths": 25,
+        "formalModuleFilesOk": true
       }
     },
     {
@@ -450,5 +455,68 @@
       "pass": true
     }
   ],
-  "note": "U3 TEMPORARY K=25 (not FREEZE-LAYOUT); final layout/counts freeze occurs at FREEZE-LAYOUT later."
+  "finalFrozenLayout": {
+    "path": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+    "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+    "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+    "status": "final-frozen-layout-v1",
+    "computedCounts": {
+      "K": 25,
+      "sourceCount86PlusK": 111,
+      "derivedCount4Times86PlusK": 444,
+      "actualSidecarTsCount": 111,
+      "distSidecarJsCount": 111,
+      "distAllFiles": 444,
+      "baseSidecarTsCountWithoutLexicon": 86,
+      "sidecarRootTsCount": 45,
+      "sidecarRootNewTsFilesCount": 0,
+      "sourceFormulaMatchesActual": true,
+      "derivedFormulaMatchesActual": true,
+      "formulaFamilyEvolution": [
+        {
+          "stage": "G0-H preview K=17 historical formula point",
+          "K": 17,
+          "sourceCount86PlusK": 103,
+          "derivedCount4Times86PlusK": 412,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U1 preview K=13 historical formula point",
+          "K": 13,
+          "sourceCount86PlusK": 99,
+          "derivedCount4Times86PlusK": 396,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U2 temporary K=18",
+          "K": 18,
+          "sourceCount86PlusK": 104,
+          "derivedCount4Times86PlusK": 416,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U3 temporary K=25",
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "FREEZE-LAYOUT final K=25",
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "sourceMatches": true,
+          "derivedMatches": true
+        }
+      ],
+      "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+    },
+    "note": "Formal FREEZE-LAYOUT manifest is the sole final layout authority; preview manifest remains historical input."
+  },
+  "note": "U3 historical evidence preserved: during U3 the layout was TEMPORARY K=25 (not FREEZE-LAYOUT); FREEZE-LAYOUT later froze final K=25 layout/counts in docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json (formal authority). U3 temporary descriptions/history are not rewritten."
 }

@@ -5,8 +5,8 @@
   "corpusSize": 90000,
   "corpusSha256": "07d4e9465a6a009c80f90dedc0789f273fec47ee5517ae7c460658258a7f529a",
   "durationsMs": {
-    "baseline": 127714,
-    "candidate": 273752
+    "baseline": 117345,
+    "candidate": 239721
   },
   "seedAnchorO1": {
     "pass": true,

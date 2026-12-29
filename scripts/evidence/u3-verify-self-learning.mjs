@@ -1659,14 +1659,28 @@ function makeSection(schemaVersion, section) {
     lexiconModules.length === 25 && sidecarRootTs.length === 45 && sidecarAllTs.length === 111 && distJsCount === 111 && distAll.length === 444
     && lexiconModules.every((f) => fs.existsSync(path.join(lexiconDir, f))),
     { temporaryK: lexiconModules.length, lexiconModules, sidecarRootTsCount: sidecarRootTs.length, sidecarAllTsCount: sidecarAllTs.length, distJsCount, distAllCount: distAll.length });
-  const preview = JSON.parse(fs.readFileSync(path.join(ROOT, 'scripts/evidence/frozen-module-manifest.preview.json'), 'utf8'));
-  const previewNames = preview.previewModulePaths.map((p) => p.split('/').pop()).sort();
-  check('preview-manifest-k25-paths-and-86-plus-k-formula',
-    preview.previewK === 25 && JSON.stringify(previewNames) === JSON.stringify(lexiconModules)
-    && preview.formula.expectedSourceCountFormulaEval === 111 && preview.formula.actualPreviewSidecarTsCount === 111
-    && preview.formula.derivedCountFormulaEval === 444 && preview.distSidecarJsFileCount === 111
-    && preview.previewModulePaths.every((p) => p.startsWith('packages/memory-runtime/src/sidecar/evidence/lexicon/') && p.endsWith('.ts')),
-    { previewK: preview.previewK, paths: preview.previewModulePaths.length });
+  // FREEZE-LAYOUT formal manifest is the sole final layout authority (preview manifest remains historical input only).
+  const formalManifestRel = 'docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json';
+  const formalManifestAbs = path.join(ROOT, formalManifestRel);
+  const formalManifestBytes = fs.readFileSync(formalManifestAbs);
+  const formalManifestFileSha256 = shaBuf(formalManifestBytes);
+  const formalManifest = JSON.parse(formalManifestBytes.toString('utf8'));
+  const formalManifestNames = (formalManifest.frozenModulePathsSorted ?? []).map((p) => p.split('/').pop()).sort();
+  const formalModuleFilesOk = (formalManifest.frozenModuleFiles ?? []).length === 25
+    && formalManifest.frozenModuleFiles.every((f) => fs.existsSync(path.join(ROOT, f.path)) && shaFile(f.path) === f.sha256);
+  check('frozen-manifest-final-k25-paths-and-86-plus-k-formula',
+    formalManifest.status === 'final-frozen-layout-v1'
+    && formalManifest.computedCounts?.K === 25
+    && formalManifest.computedCounts?.sourceCount86PlusK === 111
+    && formalManifest.computedCounts?.actualSidecarTsCount === 111
+    && formalManifest.computedCounts?.derivedCount4Times86PlusK === 444
+    && formalManifest.computedCounts?.distSidecarJsCount === 111
+    && formalManifest.computedCounts?.distAllFiles === 444
+    && formalManifest.sidecarRootNewTsFilesCount === 0
+    && JSON.stringify(formalManifestNames) === JSON.stringify(lexiconModules)
+    && formalManifest.frozenModulePathsSorted.every((p) => p.startsWith('packages/memory-runtime/src/sidecar/evidence/lexicon/') && p.endsWith('.ts'))
+    && formalModuleFilesOk,
+    { manifestPath: formalManifestRel, manifestFileSha256: formalManifestFileSha256, manifestSha256: formalManifest.manifestSha256, status: formalManifest.status, K: formalManifest.computedCounts?.K, paths: (formalManifest.frozenModulePathsSorted ?? []).length, formalModuleFilesOk });
   // Hot closure purity via TS AST.
   const tsMod = await import(pathToFileURL(path.join(ROOT, 'node_modules/typescript/lib/typescript.js')).href);
   const tsDefault = tsMod.default ?? tsMod;
@@ -1771,7 +1785,15 @@ function makeSection(schemaVersion, section) {
     fixtures,
     frozenDocs,
     pins,
-    note: 'U3 TEMPORARY K=25 (not FREEZE-LAYOUT); final layout/counts freeze occurs at FREEZE-LAYOUT later.',
+    finalFrozenLayout: {
+      path: formalManifestRel,
+      manifestFileSha256: formalManifestFileSha256,
+      manifestSha256: formalManifest.manifestSha256,
+      status: formalManifest.status,
+      computedCounts: formalManifest.computedCounts,
+      note: 'Formal FREEZE-LAYOUT manifest is the sole final layout authority; preview manifest remains historical input.',
+    },
+    note: 'U3 historical evidence preserved: during U3 the layout was TEMPORARY K=25 (not FREEZE-LAYOUT); FREEZE-LAYOUT later froze final K=25 layout/counts in docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json (formal authority). U3 temporary descriptions/history are not rewritten.',
   }));
 }
 

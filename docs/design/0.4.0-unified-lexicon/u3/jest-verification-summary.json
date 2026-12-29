@@ -48,18 +48,18 @@
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
-          "total": 4,
-          "passed": 4,
+          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+          "total": 9,
+          "passed": 9,
           "failed": 0,
           "pending": 0,
           "todo": 0,
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
-          "total": 9,
-          "passed": 9,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+          "total": 4,
+          "passed": 4,
           "failed": 0,
           "pending": 0,
           "todo": 0,

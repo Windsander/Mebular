@@ -1,0 +1,423 @@
+{
+  "schemaVersion": "w2-rev8-resign-inputs-v1",
+  "status": "final-frozen-layout-v1",
+  "freezeDate": "2026-12-29",
+  "frozenModuleManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+  "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+  "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+  "manifestSha256Semantics": "sha256(canonicalJsonStrict(manifest object with manifestSha256 and w2Rev8ResignInputs omitted)); deterministic and non-self-referential. The manifest file byte sha256 is recorded by peer evidence (w2-rev8-resign-inputs.json, freeze-layout-verification.json) and the verify runner pin.",
+  "generatedFromRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+  "generatedFromRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+  "item1_finalFrozenCommitAndTree": {
+    "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+    "gitTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+    "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+    "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+    "evidenceCommitSemantics": {
+      "runtimeTreeFrozenAtCommit": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+      "runtimeTreeFrozenAtTree": "16406bed283286c311e04d8c60c6ba330c39af3a",
+      "finalEvidenceCommit": "reported separately by Chief session.send; cannot self-embed; W2 rev8 must verify runtime slice unchanged vs frozenRuntimeTreeSha"
+    }
+  },
+  "item2_frozenModulePathsAndHashes": {
+    "frozenModulePathsSorted": [
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+      "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
+    ],
+    "frozenModuleFileSha256Array": [
+      "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40",
+      "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1",
+      "2f945327ee3ce48f839d3d81a1986105a8943e92047e899550a1ff7d84693a5e",
+      "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645",
+      "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb",
+      "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7",
+      "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8",
+      "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566",
+      "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563",
+      "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866",
+      "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87",
+      "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3",
+      "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1",
+      "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869",
+      "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc",
+      "864f020f437b869103e36512f19fa5ed67be7bf410ee03bffeb0198850d21bd9",
+      "7cc8d958ad5c9f0f42f48e4166f61bd493dc270166a4c3d1444ec168ea9fc143",
+      "347e212edcc67d9623475b8394770a1ae243ff064311f8e66c4e1ad6055691d4",
+      "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24",
+      "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572",
+      "d32d04ac3c0e7a35d6a774b42ceab98501dfcfc578480e0833c96ad91d7790b0",
+      "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd",
+      "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad",
+      "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601",
+      "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266"
+    ],
+    "frozenModulePathsSha256": "1b87e8dbf3bc7dc2e4bd013f02ace11d9d76fb27b0ea77c79e50adb3fce4940f",
+    "frozenModuleFilesSha256": "169d8f243cd4316ec6d5f8e0afbd69157cee85169b0fb32d4f85b55b13fc2f68",
+    "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d"
+  },
+  "item3_sidecarRootProof": {
+    "sidecarRootNewTsFilesCount": 0,
+    "sidecarRootTsCount": 45,
+    "sidecarRootTsNamesSorted": [
+      "atomic-json.ts",
+      "b1-ingest.ts",
+      "b1-release-gate.ts",
+      "candidates.ts",
+      "capability-client.ts",
+      "config.ts",
+      "cue.ts",
+      "deadline.ts",
+      "diagnostic-log.ts",
+      "discovery.ts",
+      "domains.ts",
+      "effective.ts",
+      "errors.ts",
+      "evidence.ts",
+      "heuristic.ts",
+      "hmac-canonical.ts",
+      "host-plan.ts",
+      "index.ts",
+      "inference-provider.ts",
+      "ingest.ts",
+      "internal-objects.ts",
+      "intervention-prefetch.ts",
+      "intervention-queue.ts",
+      "intervention.ts",
+      "lifecycle-gate.ts",
+      "local-layer.ts",
+      "main.ts",
+      "model-tuple.ts",
+      "normalization.ts",
+      "outbox-replayer.ts",
+      "outbox-rotation.ts",
+      "outcome-token.ts",
+      "policy-store.ts",
+      "provenance-attestation.ts",
+      "recall.ts",
+      "redaction.ts",
+      "role-policy.ts",
+      "safe-lock.ts",
+      "server.ts",
+      "settlement.ts",
+      "start-lock.ts",
+      "supersede-policy.ts",
+      "text.ts",
+      "token.ts",
+      "trust-score.ts"
+    ],
+    "sidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+    "baselineSidecarRootTsCount": 45
+  },
+  "item4_computedCounts": {
+    "K": 25,
+    "sourceCount86PlusK": 111,
+    "derivedCount4Times86PlusK": 444,
+    "actualSidecarTsCount": 111,
+    "distSidecarJsCount": 111,
+    "distAllFiles": 444,
+    "baseSidecarTsCountWithoutLexicon": 86,
+    "sidecarRootTsCount": 45,
+    "sidecarRootNewTsFilesCount": 0,
+    "sourceFormulaMatchesActual": true,
+    "derivedFormulaMatchesActual": true,
+    "formulaFamilyEvolution": [
+      {
+        "stage": "G0-H preview K=17 historical formula point",
+        "K": 17,
+        "sourceCount86PlusK": 103,
+        "derivedCount4Times86PlusK": 412,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U1 preview K=13 historical formula point",
+        "K": 13,
+        "sourceCount86PlusK": 99,
+        "derivedCount4Times86PlusK": 396,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U2 temporary K=18",
+        "K": 18,
+        "sourceCount86PlusK": 104,
+        "derivedCount4Times86PlusK": 416,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U3 temporary K=25",
+        "K": 25,
+        "sourceCount86PlusK": 111,
+        "derivedCount4Times86PlusK": 444,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "FREEZE-LAYOUT final K=25",
+        "K": 25,
+        "sourceCount86PlusK": 111,
+        "derivedCount4Times86PlusK": 444,
+        "sourceMatches": true,
+        "derivedMatches": true
+      }
+    ],
+    "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+  },
+  "item5_jestSuiteHashesAndExpectedCounts": {
+    "perJestSuiteFileSha256AtFrozenTree": {
+      "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe",
+      "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+      "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0",
+      "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f",
+      "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+      "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7",
+      "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+      "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts": "3fb4133a237b7de87d8cc25ff05fa7e8eaf672181bb628937cbbcc435906192a",
+      "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts": "25f58e73e9fac3a45bcc1507bbd11ff747b55174f532e554b59077047078c82f",
+      "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts": "28d18e1083f5720c1b071837ac4fdf73f13e61f533b183a410849f8ff52de371",
+      "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts": "d999e1185322aee6111eabceb01e4a4d8ddfeada3a0cb877ca5cbfd8f1beaec0",
+      "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts": "03e54406121becdb3b537ec633eb6199b80e0aa50ef98e0d8d8ad2922eda3582",
+      "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs": "880212cd3d8d54d57586b75fbcb402af6f7255e7d0bb0ab3e5ec3a682a9ecead",
+      "tests/integration/memory-extraction-b1/verify-runner.test.mjs": "8b0deb90ee00e5cbf2e5cb0817fccf484b0b881c1b0fa162362f53da6e6f6533"
+    },
+    "expectedJestCounts": {
+      "totalExpectedTests": 272,
+      "totalExpectedSuites": 15,
+      "countSemantics": "Expected test counts are the exact executed Jest assertionResults (passed+failed+pending+todo) from a clean --runInBand --json run of the 15 evidence-counted suites; all 15 suites passed with 0 failed/pending/todo. Counts are platform-independent (Linux/macOS/Windows use the same testMatch and source; POSIX mode assertions are platformized per CD-U2-WIN32-POSIX-MODE-20261228 without changing test counts). Raw Jest JSON stays outside the repo. All other repo Jest test files are sha-pinned at the frozen tree but are outside the evidence-counted 272-test universe.",
+      "groups": [
+        {
+          "name": "existing-u1-n1-evidence-7-suites",
+          "expectedTotal": 175,
+          "expectedSuites": 7,
+          "total": 175,
+          "passed": 175,
+          "suites": [
+            3,
+            47,
+            9,
+            3,
+            6,
+            103,
+            4
+          ]
+        },
+        {
+          "name": "u2-control-plane-and-perf-suites",
+          "expectedTotal": 20,
+          "expectedSuites": 2,
+          "total": 20,
+          "passed": 20,
+          "suites": [
+            19,
+            1
+          ]
+        },
+        {
+          "name": "u3-self-learning-suites",
+          "expectedTotal": 39,
+          "expectedSuites": 3,
+          "total": 39,
+          "passed": 39,
+          "suites": [
+            1,
+            16,
+            22
+          ]
+        },
+        {
+          "name": "verify-runner",
+          "expectedTotal": 11,
+          "expectedSuites": 1,
+          "total": 11,
+          "passed": 11,
+          "suites": [
+            11
+          ]
+        },
+        {
+          "name": "integration-memory-extraction-b1",
+          "expectedTotal": 27,
+          "expectedSuites": 2,
+          "total": 27,
+          "passed": 27,
+          "suites": [
+            12,
+            15
+          ]
+        }
+      ],
+      "suites": [
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+          "expectedTests": 3,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+          "expectedTests": 47,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+          "expectedTests": 9,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+          "expectedTests": 3,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+          "expectedTests": 6,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+          "expectedTests": 103,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+          "expectedTests": 4,
+          "group": "existing-u1-n1-evidence-7-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+          "expectedTests": 19,
+          "group": "u2-control-plane-and-perf-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+          "expectedTests": 1,
+          "group": "u2-control-plane-and-perf-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+          "expectedTests": 1,
+          "group": "u3-self-learning-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+          "expectedTests": 16,
+          "group": "u3-self-learning-suites"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+          "expectedTests": 22,
+          "group": "u3-self-learning-suites"
+        },
+        {
+          "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+          "expectedTests": 12,
+          "group": "integration-memory-extraction-b1"
+        },
+        {
+          "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+          "expectedTests": 15,
+          "group": "integration-memory-extraction-b1"
+        },
+        {
+          "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+          "expectedTests": 11,
+          "group": "verify-runner"
+        }
+      ]
+    },
+    "allJestTestFilesAtFrozenTreeCount": 443,
+    "allJestTestFilesAtFrozenTreeSha256": "11f74164abd2a8dabd962a04965b2c8d5f0a7a8fccd7543b6ef90e6a507baca0"
+  },
+  "item6_zeroChangeProtectedFiles": {
+    "zeroChangeProtectedFilesSha256Array": [
+      "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+    ],
+    "zeroChangeProtectedFilesCombinedRootSha256": "b6a8564e68da65dda116e1d7309c7dbbdf78729ff6086c2604ced8e34b2c7e32",
+    "zeroChangeProtectedFiles": [
+      {
+        "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+        "sha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+        "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+        "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+        "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+        "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+        "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+        "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+        "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+      },
+      {
+        "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+        "sha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2"
+      },
+      {
+        "path": "tests/mcp/memory-capability-ab.test.mjs",
+        "sha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+      }
+    ]
+  },
+  "item7_contractV4": {
+    "contractV4Sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+    "contractV4Path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+    "contractV4Bytes": 188621
+  },
+  "item8_n1PinMigrationLedgerAndMappingTable": {
+    "pinMigrationLedgerSha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+    "pinMigrationLedgerPath": "docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json",
+    "namingMappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+    "namingMappingTablePath": "scripts/evidence/n1-naming-mapping-table.json"
+  }
+}

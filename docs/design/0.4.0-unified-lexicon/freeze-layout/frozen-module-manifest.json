@@ -1,0 +1,4107 @@
+{
+  "schemaVersion": "unified-lexicon-frozen-module-manifest-v1",
+  "status": "final-frozen-layout-v1",
+  "freezeDate": "2026-12-29",
+  "contract": {
+    "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+    "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+    "bytes": 188621
+  },
+  "contractV4Sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+  "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+  "gitTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+  "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+  "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+  "baselineCommit": "5f55d1d39636114cbca6a3cadbd0eb158008237b",
+  "evidenceCommitSemantics": {
+    "status": "runtime-tree-frozen-evidence-commit-reported-separately",
+    "summary": "FREEZE-LAYOUT freezes the runtime code tree at frozenRuntimeCommitSha/frozenRuntimeTreeSha (74d09bc7/16406bed = U3 PR #430 merge main). This manifest and its verification evidence are committed in a later non-runtime evidence commit that adds only manifest/scripts/docs/whitelist/evidence; a commit can never embed its own SHA, so the final evidence commit/tree SHA is reported separately by the FREEZE-LAYOUT author in the Chief session.send report. W2 rev8 must re-sign against that reported final freeze commit/tree while verifying that the runtime/test slice remains byte-identical to frozenRuntimeTreeSha and that sidecar .ts module count stays frozen (K=25, 86+K=111, 4*(86+K)=444, root new .ts=0). PR-4/B1b MUST modify existing frozen .ts modules in-place; adding any new runtime .ts module invalidates this freeze.",
+    "runtimeSliceRule": "packages/memory-runtime/src/**, packages/memory-runtime/tests/**, tests/integration/memory-extraction-b1/**, packages/opencode-plugin/** are unchanged relative to frozenRuntimeCommitSha; FREEZE-LAYOUT changes are limited to manifest/scripts/docs/whitelist/evidence.",
+    "finalEvidenceCommitSha": "reported separately in Chief session.send (cannot self-embed)",
+    "finalEvidenceCommitTreeSha": "reported separately in Chief session.send (cannot self-embed)"
+  },
+  "moduleRootRule": "All 25 new runtime .ts modules live in packages/memory-runtime/src/sidecar/evidence/lexicon/; packages/memory-runtime/src/sidecar/ root adds 0 new .ts files (45 root .ts names unchanged from baseline 5f55d1d3).",
+  "frozenModulePathsSorted": [
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
+  ],
+  "frozenModulePathsSha256": "1b87e8dbf3bc7dc2e4bd013f02ace11d9d76fb27b0ea77c79e50adb3fce4940f",
+  "frozenModuleFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+      "sha256": "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40",
+      "bytes": 49566
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "sha256": "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1",
+      "bytes": 18984
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+      "sha256": "2f945327ee3ce48f839d3d81a1986105a8943e92047e899550a1ff7d84693a5e",
+      "bytes": 69105
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+      "sha256": "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645",
+      "bytes": 317
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+      "sha256": "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb",
+      "bytes": 6874
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+      "sha256": "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7",
+      "bytes": 4003
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+      "sha256": "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8",
+      "bytes": 3893
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+      "sha256": "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566",
+      "bytes": 36063
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+      "sha256": "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563",
+      "bytes": 12685
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+      "sha256": "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866",
+      "bytes": 9189
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+      "sha256": "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87",
+      "bytes": 20377
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "sha256": "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3",
+      "bytes": 27711
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+      "sha256": "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1",
+      "bytes": 21585
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+      "sha256": "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869",
+      "bytes": 36595
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+      "sha256": "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc",
+      "bytes": 177952
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+      "sha256": "864f020f437b869103e36512f19fa5ed67be7bf410ee03bffeb0198850d21bd9",
+      "bytes": 82908
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+      "sha256": "7cc8d958ad5c9f0f42f48e4166f61bd493dc270166a4c3d1444ec168ea9fc143",
+      "bytes": 29481
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+      "sha256": "347e212edcc67d9623475b8394770a1ae243ff064311f8e66c4e1ad6055691d4",
+      "bytes": 90286
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+      "sha256": "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24",
+      "bytes": 25446
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+      "sha256": "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572",
+      "bytes": 499215
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+      "sha256": "d32d04ac3c0e7a35d6a774b42ceab98501dfcfc578480e0833c96ad91d7790b0",
+      "bytes": 41863
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+      "sha256": "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd",
+      "bytes": 26127
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+      "sha256": "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad",
+      "bytes": 1576
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+      "sha256": "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601",
+      "bytes": 28958
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+      "sha256": "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266",
+      "bytes": 51920
+    }
+  ],
+  "frozenModuleFileSha256Array": [
+    "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40",
+    "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1",
+    "2f945327ee3ce48f839d3d81a1986105a8943e92047e899550a1ff7d84693a5e",
+    "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645",
+    "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb",
+    "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7",
+    "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8",
+    "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566",
+    "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563",
+    "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866",
+    "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87",
+    "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3",
+    "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1",
+    "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869",
+    "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc",
+    "864f020f437b869103e36512f19fa5ed67be7bf410ee03bffeb0198850d21bd9",
+    "7cc8d958ad5c9f0f42f48e4166f61bd493dc270166a4c3d1444ec168ea9fc143",
+    "347e212edcc67d9623475b8394770a1ae243ff064311f8e66c4e1ad6055691d4",
+    "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24",
+    "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572",
+    "d32d04ac3c0e7a35d6a774b42ceab98501dfcfc578480e0833c96ad91d7790b0",
+    "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd",
+    "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad",
+    "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601",
+    "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266"
+  ],
+  "frozenModuleFilesSha256": "169d8f243cd4316ec6d5f8e0afbd69157cee85169b0fb32d4f85b55b13fc2f68",
+  "manifestSha256Semantics": "sha256(canonicalJsonStrict(manifest object with manifestSha256 and w2Rev8ResignInputs omitted)); deterministic and non-self-referential. The manifest file byte sha256 is recorded by peer evidence (w2-rev8-resign-inputs.json, freeze-layout-verification.json) and the verify runner pin.",
+  "sidecarRootNewTsFilesCount": 0,
+  "sidecarRootTsCount": 45,
+  "sidecarRootTsNamesSorted": [
+    "atomic-json.ts",
+    "b1-ingest.ts",
+    "b1-release-gate.ts",
+    "candidates.ts",
+    "capability-client.ts",
+    "config.ts",
+    "cue.ts",
+    "deadline.ts",
+    "diagnostic-log.ts",
+    "discovery.ts",
+    "domains.ts",
+    "effective.ts",
+    "errors.ts",
+    "evidence.ts",
+    "heuristic.ts",
+    "hmac-canonical.ts",
+    "host-plan.ts",
+    "index.ts",
+    "inference-provider.ts",
+    "ingest.ts",
+    "internal-objects.ts",
+    "intervention-prefetch.ts",
+    "intervention-queue.ts",
+    "intervention.ts",
+    "lifecycle-gate.ts",
+    "local-layer.ts",
+    "main.ts",
+    "model-tuple.ts",
+    "normalization.ts",
+    "outbox-replayer.ts",
+    "outbox-rotation.ts",
+    "outcome-token.ts",
+    "policy-store.ts",
+    "provenance-attestation.ts",
+    "recall.ts",
+    "redaction.ts",
+    "role-policy.ts",
+    "safe-lock.ts",
+    "server.ts",
+    "settlement.ts",
+    "start-lock.ts",
+    "supersede-policy.ts",
+    "text.ts",
+    "token.ts",
+    "trust-score.ts"
+  ],
+  "sidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+  "sidecarRootTsFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "sha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-ingest.ts",
+      "sha256": "f0a08708d635fc17dc70bd7063ba341d888d4d15d2120f907abca7feff5fe5ab"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/candidates.ts",
+      "sha256": "d93aec0daf55a289171eae2871a325a0cd244fcffa5a1faf7c3e7b46e5b09b6c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/capability-client.ts",
+      "sha256": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/config.ts",
+      "sha256": "aaf786f48a75412278333ac6bd7d86f2302c84f32e107969fcc5062e10c7f8fb"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/cue.ts",
+      "sha256": "d94c72cd2c9b9cd3dd316eb828a2fcc1b0d265249560fe218f85d6e87f2e3374"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/deadline.ts",
+      "sha256": "e8f0ae6654f37dbe50ec1e17b439faf0b068a2079b2d44dd40288647dccb900f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/diagnostic-log.ts",
+      "sha256": "b9ab1f4f652bfbd88d1639400bc7ccfd07dda08c055c1aac0b5394379fab69c5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/discovery.ts",
+      "sha256": "bf18d836724cc4b88e897b3a9dc7127f21d6d491e5623dbe92905605f77fbd70"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/domains.ts",
+      "sha256": "03d19f2dffc5fa2a5d5f72146c134cc9b88a971e0e2d1064fcd5b9aab53b45af"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/effective.ts",
+      "sha256": "85042b8cd88b572bf56e28a578b9bdcb15820468f5f7cd4884d55965d6403880"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/errors.ts",
+      "sha256": "456f7641986f5a78d91d37f69e094fb0e73f6ea092065d1c2597837162ed41bb"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence.ts",
+      "sha256": "ea72b1486d8e8d3f591b8a2d87a2fc49f3a18b3a349469fa4246211b171f8e49"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/heuristic.ts",
+      "sha256": "813f75d5bac2577894808e770464e70f01b66089b3426fad67cb351662c68a0c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/hmac-canonical.ts",
+      "sha256": "4c204599dbdd47cb725282adf7a52b58a8feffa2836cb607492ceb9f6f3b3478"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/host-plan.ts",
+      "sha256": "edb05b4d4632d20aaf7e403497e1dd43dab0a99a31416af7fa32802226d8d5e1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/index.ts",
+      "sha256": "088d792222e6887ad6d7c71329a19b2f3beb32c916b825e2215ef2e771ce3837"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference-provider.ts",
+      "sha256": "1bdfa8a118b56e40deafa0b2a1b662adea5755ef54db2e83acda909556da8461"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/ingest.ts",
+      "sha256": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/internal-objects.ts",
+      "sha256": "8cc796d2d1f1daa9855c49d3063ce4e63d86a808ef984d4bcb00cd2abe05be62"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/intervention-prefetch.ts",
+      "sha256": "417defe616c6d1f8db838a547b89b5abf623036e9632082dcf4c5a417fb1e89a"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/intervention-queue.ts",
+      "sha256": "71400da29686c3f3136000d8120beceff4f3c359ca1ca676bca7975738b2aeb0"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/intervention.ts",
+      "sha256": "730cd2a54db3e66358ec62e037038a23d84e973345a160f2e580f601b5dc2d80"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/lifecycle-gate.ts",
+      "sha256": "0f539f914af18072a29dd20fb86e55bf9952cc9844436a66ba74b7459bd80ea5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/local-layer.ts",
+      "sha256": "85caf9752508c94b3dd89678eca2f58dd8d6e1d3fffe6b96f9e478034ede554c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/main.ts",
+      "sha256": "d4c6667c9c4f0275d75557bd49054a31493cae231be4ed4e3df76287ca1c7432"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+      "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
+      "sha256": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox-rotation.ts",
+      "sha256": "f263dedb7f82a4081cb4dce28dc28e4492e9cf735cb0dd2651fcd42b95d93d9f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outcome-token.ts",
+      "sha256": "f541a4e2dacdecf9aed813d6b83daf9c2211f9932be8616ac11f020381878c1f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/policy-store.ts",
+      "sha256": "92a4d85f294fb6180e71ec1c062e466cdf04b7f130f35f5d5510cdd6ca6b54ee"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/recall.ts",
+      "sha256": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/redaction.ts",
+      "sha256": "337acdcb037943109f3b7ebc67d81666b6679afe6ba78c75e96b181b447c6354"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/safe-lock.ts",
+      "sha256": "7cf040060f0b191e5687646fe31e873d2980ac993d01031128f5afc46cd5c733"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/server.ts",
+      "sha256": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/settlement.ts",
+      "sha256": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/start-lock.ts",
+      "sha256": "4019d9f55875a042477d805e15d74fba374fc2c0b1af8cf77082514a5ae8e002"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/text.ts",
+      "sha256": "bdafd78125c85b34e5f07313ccdedbbc761852d0ce78a5f9dc43aef9c806e823"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/token.ts",
+      "sha256": "5cfda818d87101fe9e60627a640afa2acc89c27c9ca87652fb41038343e4ad6c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+    }
+  ],
+  "baselineSidecarRootTsCount": 45,
+  "baselineSidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+  "sidecarAllTsCount": 111,
+  "sidecarAllTsPathsSha256": "5f0747c48084a801e9654f5dad079f300e6ed8afa8dcde7df7814a8d63cf9200",
+  "sidecarAllTsFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "sha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-ingest.ts",
+      "sha256": "f0a08708d635fc17dc70bd7063ba341d888d4d15d2120f907abca7feff5fe5ab"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/candidates.ts",
+      "sha256": "d93aec0daf55a289171eae2871a325a0cd244fcffa5a1faf7c3e7b46e5b09b6c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/capability-client.ts",
+      "sha256": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/config.ts",
+      "sha256": "aaf786f48a75412278333ac6bd7d86f2302c84f32e107969fcc5062e10c7f8fb"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/cue.ts",
+      "sha256": "d94c72cd2c9b9cd3dd316eb828a2fcc1b0d265249560fe218f85d6e87f2e3374"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/deadline.ts",
+      "sha256": "e8f0ae6654f37dbe50ec1e17b439faf0b068a2079b2d44dd40288647dccb900f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/diagnostic-log.ts",
+      "sha256": "b9ab1f4f652bfbd88d1639400bc7ccfd07dda08c055c1aac0b5394379fab69c5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/discovery.ts",
+      "sha256": "bf18d836724cc4b88e897b3a9dc7127f21d6d491e5623dbe92905605f77fbd70"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/domains.ts",
+      "sha256": "03d19f2dffc5fa2a5d5f72146c134cc9b88a971e0e2d1064fcd5b9aab53b45af"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/effective.ts",
+      "sha256": "85042b8cd88b572bf56e28a578b9bdcb15820468f5f7cd4884d55965d6403880"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/errors.ts",
+      "sha256": "456f7641986f5a78d91d37f69e094fb0e73f6ea092065d1c2597837162ed41bb"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence.ts",
+      "sha256": "ea72b1486d8e8d3f591b8a2d87a2fc49f3a18b3a349469fa4246211b171f8e49"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/blockers.ts",
+      "sha256": "6f6e97b541b166f9a6fa614c63b1840122f20e11fb55cf62eac6aedfb071de3e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/decision.ts",
+      "sha256": "5bd4f058818f5d9031b3e682cedcfe0f7626854b470104bf7e7b3cbdb374b56c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/grammar.ts",
+      "sha256": "be943558538e0e1740bc6544c411a4d6a76e52212999935bb084c920c74e3485"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+      "sha256": "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+      "sha256": "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+      "sha256": "2f945327ee3ce48f839d3d81a1986105a8943e92047e899550a1ff7d84693a5e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+      "sha256": "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+      "sha256": "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+      "sha256": "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+      "sha256": "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+      "sha256": "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+      "sha256": "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+      "sha256": "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+      "sha256": "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+      "sha256": "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+      "sha256": "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+      "sha256": "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+      "sha256": "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+      "sha256": "864f020f437b869103e36512f19fa5ed67be7bf410ee03bffeb0198850d21bd9"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+      "sha256": "7cc8d958ad5c9f0f42f48e4166f61bd493dc270166a4c3d1444ec168ea9fc143"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+      "sha256": "347e212edcc67d9623475b8394770a1ae243ff064311f8e66c4e1ad6055691d4"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+      "sha256": "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+      "sha256": "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+      "sha256": "d32d04ac3c0e7a35d6a774b42ceab98501dfcfc578480e0833c96ad91d7790b0"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+      "sha256": "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+      "sha256": "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+      "sha256": "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+      "sha256": "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/rules.ts",
+      "sha256": "5f304dfce56c53151e0278e989451077dce710322d2464114d7c7107386ee94f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/structure.ts",
+      "sha256": "8beb85d28a959411d47c11eca64f55352e3533b14242d8451cc5e7d7f698139e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+      "sha256": "771f928141816576b5bae8902bf14a299f4fac705266ee863f6ef57a068f8332"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/types.ts",
+      "sha256": "799678eb974a957e02feb9e155c006ed1e87c77035e8f4b231e8fe5166fe542e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/heuristic.ts",
+      "sha256": "813f75d5bac2577894808e770464e70f01b66089b3426fad67cb351662c68a0c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/hmac-canonical.ts",
+      "sha256": "4c204599dbdd47cb725282adf7a52b58a8feffa2836cb607492ceb9f6f3b3478"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/host-plan.ts",
+      "sha256": "edb05b4d4632d20aaf7e403497e1dd43dab0a99a31416af7fa32802226d8d5e1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/index.ts",
+      "sha256": "088d792222e6887ad6d7c71329a19b2f3beb32c916b825e2215ef2e771ce3837"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference-provider.ts",
+      "sha256": "1bdfa8a118b56e40deafa0b2a1b662adea5755ef54db2e83acda909556da8461"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/engine-installer.ts",
+      "sha256": "e7b7a8864acf88df31b36d37b3939ae49b4c3111fa8b4febb55aa42670a7bf7f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/engine.ts",
+      "sha256": "c30a0b6498929f56a0851618340606f7300cecf523302d80275b259a1f430d49"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/index.ts",
+      "sha256": "231901d929193bf40d07a41cf3adb884eb5beb05d6e443916498f67c8ea33f55"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/manifest.ts",
+      "sha256": "b6e319b5f7fcd141a9b6a47c29c4c0bda1141c0faa878bc1ce8b9ae0f5009a58"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/model-installer.ts",
+      "sha256": "3391a0aa18d276e5e417d90186715054131a47c66640590dc059437895669a85"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/service.ts",
+      "sha256": "d3166a4de11ff8b186bdb975c25c40e9ee2f45bdc7ac806f1405e13d2c9373c5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/inference/types.ts",
+      "sha256": "77830fd6ae0c979fe70400866af7cced43ffc64b396e68f9cc5240d5245bb66c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/ingest.ts",
+      "sha256": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/internal-objects.ts",
+      "sha256": "8cc796d2d1f1daa9855c49d3063ce4e63d86a808ef984d4bcb00cd2abe05be62"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/intervention-prefetch.ts",
+      "sha256": "417defe616c6d1f8db838a547b89b5abf623036e9632082dcf4c5a417fb1e89a"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/intervention-queue.ts",
+      "sha256": "71400da29686c3f3136000d8120beceff4f3c359ca1ca676bca7975738b2aeb0"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/intervention.ts",
+      "sha256": "730cd2a54db3e66358ec62e037038a23d84e973345a160f2e580f601b5dc2d80"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/lifecycle-gate.ts",
+      "sha256": "0f539f914af18072a29dd20fb86e55bf9952cc9844436a66ba74b7459bd80ea5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/local-layer.ts",
+      "sha256": "85caf9752508c94b3dd89678eca2f58dd8d6e1d3fffe6b96f9e478034ede554c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/main.ts",
+      "sha256": "d4c6667c9c4f0275d75557bd49054a31493cae231be4ed4e3df76287ca1c7432"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+      "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
+      "sha256": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox-rotation.ts",
+      "sha256": "f263dedb7f82a4081cb4dce28dc28e4492e9cf735cb0dd2651fcd42b95d93d9f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/async-utils.ts",
+      "sha256": "f3fecde00e8c7df0a9b9ec057c2c0a19c68bd77a5621f7cba2bedaf589d13345"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/codec.ts",
+      "sha256": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/durable-write.ts",
+      "sha256": "45ca4fc76a9b79ea217614948dfc263d9a26514d9bb8a203f50b71ea245d499e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/host.ts",
+      "sha256": "299371b5dc907d9555c58a2a74dba3d286c3ceec1ac5a134813f4c68929de2af"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts",
+      "sha256": "7e06bc1a83d3b7bcfcb9a440e4258cff74b392a43f62240fab5d90e9d0c8b3a1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/intents-revival.ts",
+      "sha256": "8ca76d7a62530c548307086fea865b7143c54d6b6295867cee6db9411d5c39c5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/intents-rotation.ts",
+      "sha256": "5082823fecf51aa75d94ba98482719e1913e1601d00afcc4af7ce3933373b09f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/items.ts",
+      "sha256": "a1e283aa48b16c607d6ad94376fa1c8b332f21cc3d5801f21b026f5f906e2e64"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/lineage-ops.ts",
+      "sha256": "eaf42dad2136279f71266037e59032a61773ccc8199ffc2b86c3f08aa34d24e7"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/lineage.ts",
+      "sha256": "e48750674faf01a1b79748dec96f4b51d73c0337ddd211d6b7d5bedba033d2a5"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/locks.ts",
+      "sha256": "a0652c7ad539af7f0f2792ed1b3c9f1b0ea84445030b6a7d1dbd6faf98e5adab"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/mutations.ts",
+      "sha256": "1eb5e3c0f2f785c3251df89977fcfa8c3e05e01ceb59efd14fd8e08170c9915e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/normalize-journal.ts",
+      "sha256": "cba4bbf2d00353599b69e8a08bafd8b4fc9b8f64815770e1ff8e220603ae1392"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/paths.ts",
+      "sha256": "3bed990ae758b22b17740d9ad149ac8c01b0aff7a610d6e9f116fc5bd078b91d"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/quiesce-runner.ts",
+      "sha256": "7e0fd5d08e8a0d37110a7ba33a4f844bc71bdf81b8f88606c12804519b7cbf9f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/readers.ts",
+      "sha256": "a930e31eb736bf36fd50ab5c24892c960f3d9fa40319ab1b1e54dd37314e6a5c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/reconcile-hold.ts",
+      "sha256": "5c1125b90f4a40aad9552bccead6630809078251eb90ec4beb8c90c76c4f661b"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/reintent.ts",
+      "sha256": "90f5be71eb6a1cadc708c9a8aafb775d98ba58a7769b8b816af654c10dc23ed3"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/replay.ts",
+      "sha256": "79058eb49bcfea5a95f4a034cef40bfd112062d2bd2a5fc7d92b05ee980bce26"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/state-index.ts",
+      "sha256": "0b4c8bca781324aa8e1fe15463f99da115584a9b7396eeab4dbd025b0f6b84bb"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/types.ts",
+      "sha256": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/worker-host.ts",
+      "sha256": "7c9cbe39201721eb1d3436d0636502db825f742d8993f2373c0976fc063afe33"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outcome-token.ts",
+      "sha256": "f541a4e2dacdecf9aed813d6b83daf9c2211f9932be8616ac11f020381878c1f"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/policy-store.ts",
+      "sha256": "92a4d85f294fb6180e71ec1c062e466cdf04b7f130f35f5d5510cdd6ca6b54ee"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/recall.ts",
+      "sha256": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/redaction.ts",
+      "sha256": "337acdcb037943109f3b7ebc67d81666b6679afe6ba78c75e96b181b447c6354"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/runtime/capability-probe.ts",
+      "sha256": "8298752b5e1db5ba4150e3bfb79b02e0fd6190e98c1c31b774c0169253327565"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/runtime/discovery.ts",
+      "sha256": "5e0502eb88665a50080fc163d8909d32814c7f17d4cb81db2614db23d5515d1a"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/runtime/errors.ts",
+      "sha256": "d392494a526608bc1d73250af54fe83fc1aadff6593f0476352af82be501d8ea"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/runtime/startup.ts",
+      "sha256": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/runtime/types.ts",
+      "sha256": "6f57721eff052ae4e42309488a5da1add88fea52cdeb85910514d48351849a57"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/safe-lock.ts",
+      "sha256": "7cf040060f0b191e5687646fe31e873d2980ac993d01031128f5afc46cd5c733"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/server.ts",
+      "sha256": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/settlement.ts",
+      "sha256": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/start-lock.ts",
+      "sha256": "4019d9f55875a042477d805e15d74fba374fc2c0b1af8cf77082514a5ae8e002"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/text.ts",
+      "sha256": "bdafd78125c85b34e5f07313ccdedbbc761852d0ce78a5f9dc43aef9c806e823"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/token.ts",
+      "sha256": "5cfda818d87101fe9e60627a640afa2acc89c27c9ca87652fb41038343e4ad6c"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+    }
+  ],
+  "computedCounts": {
+    "K": 25,
+    "sourceCount86PlusK": 111,
+    "derivedCount4Times86PlusK": 444,
+    "actualSidecarTsCount": 111,
+    "distSidecarJsCount": 111,
+    "distAllFiles": 444,
+    "baseSidecarTsCountWithoutLexicon": 86,
+    "sidecarRootTsCount": 45,
+    "sidecarRootNewTsFilesCount": 0,
+    "sourceFormulaMatchesActual": true,
+    "derivedFormulaMatchesActual": true,
+    "formulaFamilyEvolution": [
+      {
+        "stage": "G0-H preview K=17 historical formula point",
+        "K": 17,
+        "sourceCount86PlusK": 103,
+        "derivedCount4Times86PlusK": 412,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U1 preview K=13 historical formula point",
+        "K": 13,
+        "sourceCount86PlusK": 99,
+        "derivedCount4Times86PlusK": 396,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U2 temporary K=18",
+        "K": 18,
+        "sourceCount86PlusK": 104,
+        "derivedCount4Times86PlusK": 416,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U3 temporary K=25",
+        "K": 25,
+        "sourceCount86PlusK": 111,
+        "derivedCount4Times86PlusK": 444,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "FREEZE-LAYOUT final K=25",
+        "K": 25,
+        "sourceCount86PlusK": 111,
+        "derivedCount4Times86PlusK": 444,
+        "sourceMatches": true,
+        "derivedMatches": true
+      }
+    ],
+    "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+  },
+  "jestCounts": {
+    "countSemantics": "Expected test counts are the exact executed Jest assertionResults (passed+failed+pending+todo) from a clean --runInBand --json run of the 15 evidence-counted suites; all 15 suites passed with 0 failed/pending/todo. Counts are platform-independent (Linux/macOS/Windows use the same testMatch and source; POSIX mode assertions are platformized per CD-U2-WIN32-POSIX-MODE-20261228 without changing test counts). Raw Jest JSON stays outside the repo. All other repo Jest test files are sha-pinned at the frozen tree but are outside the evidence-counted 272-test universe.",
+    "totalExpectedTests": 272,
+    "totalExpectedSuites": 15,
+    "groups": [
+      {
+        "name": "existing-u1-n1-evidence-7-suites",
+        "expectedTotal": 175,
+        "expectedSuites": 7,
+        "total": 175,
+        "passed": 175,
+        "suites": [
+          3,
+          47,
+          9,
+          3,
+          6,
+          103,
+          4
+        ]
+      },
+      {
+        "name": "u2-control-plane-and-perf-suites",
+        "expectedTotal": 20,
+        "expectedSuites": 2,
+        "total": 20,
+        "passed": 20,
+        "suites": [
+          19,
+          1
+        ]
+      },
+      {
+        "name": "u3-self-learning-suites",
+        "expectedTotal": 39,
+        "expectedSuites": 3,
+        "total": 39,
+        "passed": 39,
+        "suites": [
+          1,
+          16,
+          22
+        ]
+      },
+      {
+        "name": "verify-runner",
+        "expectedTotal": 11,
+        "expectedSuites": 1,
+        "total": 11,
+        "passed": 11,
+        "suites": [
+          11
+        ]
+      },
+      {
+        "name": "integration-memory-extraction-b1",
+        "expectedTotal": 27,
+        "expectedSuites": 2,
+        "total": 27,
+        "passed": 27,
+        "suites": [
+          12,
+          15
+        ]
+      }
+    ],
+    "suites": [
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+        "sha256": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe",
+        "expectedTests": 3,
+        "passed": 3,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+        "sha256": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+        "expectedTests": 47,
+        "passed": 47,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+        "sha256": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0",
+        "expectedTests": 9,
+        "passed": 9,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+        "sha256": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f",
+        "expectedTests": 3,
+        "passed": 3,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+        "sha256": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+        "expectedTests": 6,
+        "passed": 6,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+        "sha256": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7",
+        "expectedTests": 103,
+        "passed": 103,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+        "sha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+        "expectedTests": 4,
+        "passed": 4,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+        "sha256": "3fb4133a237b7de87d8cc25ff05fa7e8eaf672181bb628937cbbcc435906192a",
+        "expectedTests": 19,
+        "passed": 19,
+        "group": "u2-control-plane-and-perf-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+        "sha256": "25f58e73e9fac3a45bcc1507bbd11ff747b55174f532e554b59077047078c82f",
+        "expectedTests": 1,
+        "passed": 1,
+        "group": "u2-control-plane-and-perf-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+        "sha256": "28d18e1083f5720c1b071837ac4fdf73f13e61f533b183a410849f8ff52de371",
+        "expectedTests": 1,
+        "passed": 1,
+        "group": "u3-self-learning-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+        "sha256": "d999e1185322aee6111eabceb01e4a4d8ddfeada3a0cb877ca5cbfd8f1beaec0",
+        "expectedTests": 16,
+        "passed": 16,
+        "group": "u3-self-learning-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+        "sha256": "03e54406121becdb3b537ec633eb6199b80e0aa50ef98e0d8d8ad2922eda3582",
+        "expectedTests": 22,
+        "passed": 22,
+        "group": "u3-self-learning-suites"
+      },
+      {
+        "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+        "sha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+        "expectedTests": 12,
+        "passed": 12,
+        "group": "integration-memory-extraction-b1"
+      },
+      {
+        "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+        "sha256": "880212cd3d8d54d57586b75fbcb402af6f7255e7d0bb0ab3e5ec3a682a9ecead",
+        "expectedTests": 15,
+        "passed": 15,
+        "group": "integration-memory-extraction-b1"
+      },
+      {
+        "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+        "sha256": "8b0deb90ee00e5cbf2e5cb0817fccf484b0b881c1b0fa162362f53da6e6f6533",
+        "expectedTests": 11,
+        "passed": 11,
+        "group": "verify-runner"
+      }
+    ]
+  },
+  "perJestSuiteFileSha256AtFrozenTree": {
+    "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe",
+    "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+    "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0",
+    "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f",
+    "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+    "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7",
+    "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+    "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts": "3fb4133a237b7de87d8cc25ff05fa7e8eaf672181bb628937cbbcc435906192a",
+    "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts": "25f58e73e9fac3a45bcc1507bbd11ff747b55174f532e554b59077047078c82f",
+    "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts": "28d18e1083f5720c1b071837ac4fdf73f13e61f533b183a410849f8ff52de371",
+    "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts": "d999e1185322aee6111eabceb01e4a4d8ddfeada3a0cb877ca5cbfd8f1beaec0",
+    "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts": "03e54406121becdb3b537ec633eb6199b80e0aa50ef98e0d8d8ad2922eda3582",
+    "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs": "880212cd3d8d54d57586b75fbcb402af6f7255e7d0bb0ab3e5ec3a682a9ecead",
+    "tests/integration/memory-extraction-b1/verify-runner.test.mjs": "8b0deb90ee00e5cbf2e5cb0817fccf484b0b881c1b0fa162362f53da6e6f6533"
+  },
+  "expectedJestCounts": {
+    "countSemantics": "Expected test counts are the exact executed Jest assertionResults (passed+failed+pending+todo) from a clean --runInBand --json run of the 15 evidence-counted suites; all 15 suites passed with 0 failed/pending/todo. Counts are platform-independent (Linux/macOS/Windows use the same testMatch and source; POSIX mode assertions are platformized per CD-U2-WIN32-POSIX-MODE-20261228 without changing test counts). Raw Jest JSON stays outside the repo. All other repo Jest test files are sha-pinned at the frozen tree but are outside the evidence-counted 272-test universe.",
+    "totalExpectedTests": 272,
+    "totalExpectedSuites": 15,
+    "groups": [
+      {
+        "name": "existing-u1-n1-evidence-7-suites",
+        "expectedTotal": 175,
+        "expectedSuites": 7,
+        "total": 175,
+        "passed": 175,
+        "suites": [
+          3,
+          47,
+          9,
+          3,
+          6,
+          103,
+          4
+        ]
+      },
+      {
+        "name": "u2-control-plane-and-perf-suites",
+        "expectedTotal": 20,
+        "expectedSuites": 2,
+        "total": 20,
+        "passed": 20,
+        "suites": [
+          19,
+          1
+        ]
+      },
+      {
+        "name": "u3-self-learning-suites",
+        "expectedTotal": 39,
+        "expectedSuites": 3,
+        "total": 39,
+        "passed": 39,
+        "suites": [
+          1,
+          16,
+          22
+        ]
+      },
+      {
+        "name": "verify-runner",
+        "expectedTotal": 11,
+        "expectedSuites": 1,
+        "total": 11,
+        "passed": 11,
+        "suites": [
+          11
+        ]
+      },
+      {
+        "name": "integration-memory-extraction-b1",
+        "expectedTotal": 27,
+        "expectedSuites": 2,
+        "total": 27,
+        "passed": 27,
+        "suites": [
+          12,
+          15
+        ]
+      }
+    ],
+    "suites": [
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+        "expectedTests": 3,
+        "passed": 3,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+        "expectedTests": 47,
+        "passed": 47,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+        "expectedTests": 9,
+        "passed": 9,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+        "expectedTests": 3,
+        "passed": 3,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+        "expectedTests": 6,
+        "passed": 6,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+        "expectedTests": 103,
+        "passed": 103,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+        "expectedTests": 4,
+        "passed": 4,
+        "group": "existing-u1-n1-evidence-7-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+        "expectedTests": 19,
+        "passed": 19,
+        "group": "u2-control-plane-and-perf-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+        "expectedTests": 1,
+        "passed": 1,
+        "group": "u2-control-plane-and-perf-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+        "expectedTests": 1,
+        "passed": 1,
+        "group": "u3-self-learning-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+        "expectedTests": 16,
+        "passed": 16,
+        "group": "u3-self-learning-suites"
+      },
+      {
+        "file": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+        "expectedTests": 22,
+        "passed": 22,
+        "group": "u3-self-learning-suites"
+      },
+      {
+        "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+        "expectedTests": 12,
+        "passed": 12,
+        "group": "integration-memory-extraction-b1"
+      },
+      {
+        "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+        "expectedTests": 15,
+        "passed": 15,
+        "group": "integration-memory-extraction-b1"
+      },
+      {
+        "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+        "expectedTests": 11,
+        "passed": 11,
+        "group": "verify-runner"
+      }
+    ]
+  },
+  "allJestTestFilesAtFrozenTree": {
+    "pattern": "**/tests/**/*.test.ts and **/tests/**/*.test.mjs (repo Jest testMatch)",
+    "count": 443,
+    "sha256": "11f74164abd2a8dabd962a04965b2c8d5f0a7a8fccd7543b6ef90e6a507baca0",
+    "files": [
+      {
+        "path": "packages/memory-runtime/tests/inference/detect.test.ts",
+        "sha256": "2466180dace5454db6f93406d547b1486e2a4ff2d7429864ba23d856cdb2d4a9"
+      },
+      {
+        "path": "packages/memory-runtime/tests/inference/engine-assets.test.ts",
+        "sha256": "847b619c13ea590f0156d647cd0443a9f9cae3c99a5d18c0e419dd2d045d74c2"
+      },
+      {
+        "path": "packages/memory-runtime/tests/inference/engine.test.ts",
+        "sha256": "9ca13594aa09a4f1b5f3a34ca619e7937e0a5243334f06e61dfba01a29452213"
+      },
+      {
+        "path": "packages/memory-runtime/tests/inference/gateway.test.ts",
+        "sha256": "312033c69f24925dcd516ecd73230ede02c8c382097486fc89552f644f950b92"
+      },
+      {
+        "path": "packages/memory-runtime/tests/inference/manifest.test.ts",
+        "sha256": "3f70fe5b4d4df08053f2c97626b4145cd95019bf221832a5224eaf81b7ec51b4"
+      },
+      {
+        "path": "packages/memory-runtime/tests/inference/store.test.ts",
+        "sha256": "0de7207cdcda6efdfb64859641df8ea8dc33c2a12b70f5bb079081a39834cbfa"
+      },
+      {
+        "path": "packages/memory-runtime/tests/inference/url.test.ts",
+        "sha256": "14a34794acc57beccd871ee49ab89404e5aee9337a83a4adc01c2d1e4f2b6763"
+      },
+      {
+        "path": "packages/memory-runtime/tests/runtime/detail-types.test.ts",
+        "sha256": "7d6e74bf4ceead78f851ca2b93db5264c215abc94c2b482af32e58faff47ecd7"
+      },
+      {
+        "path": "packages/memory-runtime/tests/runtime/internal-filter.test.ts",
+        "sha256": "fe4a34de07717a98fab2bdca0743964fcce8e784180905994995691241545424"
+      },
+      {
+        "path": "packages/memory-runtime/tests/runtime/local-store.test.ts",
+        "sha256": "6f0593515f1709372658a7c2f9762b3f0c6e6de346bc12c17ad1b65155bd86a0"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/acceptance-performance.test.ts",
+        "sha256": "89f021823a26f6c6f530eb729e4766c21d92ec97be5a53c5023746cede0ec112"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/acceptance-recall-quality.test.ts",
+        "sha256": "0c0890f8c50926c42d2b5e7b8139fb201e3d9867d14c28628abd244542871fe9"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/acceptance-security.test.ts",
+        "sha256": "d3d2fbfb4e357bdaf64e7b40843968099ef2d16a2493757bcbd12d7fbd60ea65"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+        "sha256": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+        "sha256": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+        "sha256": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/boundary.test.ts",
+        "sha256": "446e0839785532a214cdec44b0f18c95f3663605947fef8f38987838bb7cb3c9"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/c2-surface-types.test.ts",
+        "sha256": "a11bf05e267424615cd4c557660903efe0b0c40b2e8522500a1d574385f2f8e7"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/capability-client.test.ts",
+        "sha256": "e79a055e1dbd350f2e1b79c2f7b83ca69e5c24d3beb8abdc4d48c0e6a1e513e7"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/config.test.ts",
+        "sha256": "07fa05ae2b1972892fb77cd72a514f0fabaf3e21c8c9703d357d8ae258d26bfb"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/context-deadline.test.ts",
+        "sha256": "882c77e6f402f76f66bab2bcfe40f39e26c1c9f9a47d3d8eb8d231279bc7204d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/diagnostic-log.test.ts",
+        "sha256": "3a3e8c850ce074a28bea3f95fe0e063da6e0df5faffc58da882d590e0a120f1d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/discovery.test.ts",
+        "sha256": "927675467f0b521cd4f91656cb1ec45b80b8f3c378a730477121ca92905c4abf"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/effective-mode.test.ts",
+        "sha256": "aa3745deca97e822f76cde0acfe7fcfb860670449d8fd514086423699bfb1b79"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/engine-installer.test.ts",
+        "sha256": "e9e1ad81ee8c70a8ce7fbdd1bac41c6f602d17ed371bb6839c1d582b4a7cc5fe"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+        "sha256": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+        "sha256": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+        "sha256": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+        "sha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+        "sha256": "3fb4133a237b7de87d8cc25ff05fa7e8eaf672181bb628937cbbcc435906192a"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+        "sha256": "25f58e73e9fac3a45bcc1507bbd11ff747b55174f532e554b59077047078c82f"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+        "sha256": "28d18e1083f5720c1b071837ac4fdf73f13e61f533b183a410849f8ff52de371"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+        "sha256": "d999e1185322aee6111eabceb01e4a4d8ddfeada3a0cb877ca5cbfd8f1beaec0"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+        "sha256": "03e54406121becdb3b537ec633eb6199b80e0aa50ef98e0d8d8ad2922eda3582"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/host-plan-http.test.ts",
+        "sha256": "cdeedb44e8243725c8a12be00b1f8aaed8c923dae3cff10c7104784dddd4227e"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/host-plan.test.ts",
+        "sha256": "f2d8cdb94e7565e31210d913009834771311dd0a51334e7eb6f050a9fbafccd9"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/inference-engine.test.ts",
+        "sha256": "ff48649712772718ddc89b0bcb4dc2071be48ad32ce0fcf52eaf04c09b7b3127"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/inference-http.test.ts",
+        "sha256": "aeef282d1c65b489dcc86dc5ed9fe2bf94a57e88e432f8bb6f6cc9ec2827d804"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/inference.test.ts",
+        "sha256": "1a381f6e2be4bb0b23561768280788a18c649809b1149862a95ae345f8d757b2"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/ingest-http.test.ts",
+        "sha256": "419db1794bb0e9cf8a1baae8da811ab4e4ec2178fd5225b977f339edb6a4ae0c"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/ingest.test.ts",
+        "sha256": "aebe1fcdf57395b87de1ebb2df1e4d033fcd5291b2753d1f2077c5d9b36e4087"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention-local-http.test.ts",
+        "sha256": "6aa0669e9b9c4871f483b55fad574e204d4556d8e4a5805ce8fd3bdf15c8cb13"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention-model-http.test.ts",
+        "sha256": "af330ae1e578785b042fd68fa1b4db7cd99d7533f0d8d6c51695a1ccd7226105"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention-model.test.ts",
+        "sha256": "eec43329f147570730b4a03c8a733650d56337fafe57bf93e92f715ec08bb63d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention-performance.test.ts",
+        "sha256": "61c72a2cdec3522ba6dd3dee6ab14486b4083309a402478f811b596f868fe66e"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention-prefetch.test.ts",
+        "sha256": "9971c0df2bc3707182d3af5a7ef0cf41655948f8518e3e2a6d98517214d920a3"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention-queue.test.ts",
+        "sha256": "868e8b8c754f2303021dc94a5c2c525df8d1f6a7225195a91fe3b3bee672ffe5"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/intervention.test.ts",
+        "sha256": "88270e8af5450f05d1e71e6b0d2519bfc262d88f44de2dfd6d66949f69530bbe"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/local-layer.test.ts",
+        "sha256": "dc44ca52e247b12e185ab79e33078b2a3a75663dcc6ab7388ffb6cc6e1d344bd"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/main.test.ts",
+        "sha256": "18705ac555376e879271eed430319c34351c5cda309685a746db09d578fac937"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/model-http.test.ts",
+        "sha256": "1a73abba82f606921134dd81c74899d47981c75ef711ebc28709be2ce90fb022"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/model-ingest.test.ts",
+        "sha256": "a6be69f43f9be93659e2708f2f131cfc0573c6cdc2a215dbeb6ade8e4b598b69"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/model-optional.test.ts",
+        "sha256": "1d1176d219da5cb2605b20a5819f1e1de42047ea32dbfb89435b6b93635c0fdd"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/model.test.ts",
+        "sha256": "2c48ef8c0f4a9144be5c44af6021f242b0ac992b5997ae9225d991b8e32efc96"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/objects-http.test.ts",
+        "sha256": "a67acf6f593551e3dd070512e7fb4f6f58b929f9ef33304f073ad29c51325147"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-multiprocess.test.ts",
+        "sha256": "92331138e6873c761a7c3316185937e08ba91f9a986404a73fd775676ef30267"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-performance-regression.test.ts",
+        "sha256": "11575964b1cd9b4dfae3356c7f64c7d4559e8217a5354d00111a0e3dd3d81a60"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-reintent-c2.test.ts",
+        "sha256": "f9d7369296f806003e5693f98577f05fe0a77036cf238071622a752761a1f1e4"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-reintent.test.ts",
+        "sha256": "1b0571aa2e261fe307157820f1bdf9727e0751857c0ef0fd8d2b1b149eb58270"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-replayer.test.ts",
+        "sha256": "65c162c4d4339f1c1f5b97518b8047b2c9276113d9c1b5ab5c8f0a81970d1c07"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-rotation.test.ts",
+        "sha256": "bd8065128a9a15551133a78749c8c69e146861e97e5259c2b414b80eefbec17d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outbox-sigkill-matrix.test.ts",
+        "sha256": "1aea6159498934b29d0ccd9ac85a0db22c610887249a50d5f67a19a50dee920d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/outcome-binding.test.ts",
+        "sha256": "b7fa8b7e237f10ea60df582f1923456047ce8a58b28b209824b19910e6167ad9"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/policy-store.test.ts",
+        "sha256": "f24cb70a4f9de4af56f002210da7d763fba23c444fe6267315361d69ee81c1cd"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/recall-http.test.ts",
+        "sha256": "d81d02fa579f284ac352c7984d9ca38048dab583b73c9b46f66ae8d797dd020d"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/recall.test.ts",
+        "sha256": "c8355ac19136e0288138bcaa4d278701832328c3791229f6aef35b55ad72e60f"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/replay-permanent.test.ts",
+        "sha256": "ae4ba6ead4931c6c3e6aec028614582d0dcbde85e8c95bb7358617c31988d88a"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/runtime-startup-order.test.ts",
+        "sha256": "3f1c7700b2e0fbb36e9fe2df736cff3628b791c9ce5b19ae3ba2c3d8ae21f786"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/server.test.ts",
+        "sha256": "66f6b1deb529f9af68f12c8eefc47e9af2e60469853692a17316f53d3061d7d0"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/start-lock.test.ts",
+        "sha256": "cef8b8d1cd288ffe0a2d15345bdcd4b42fe16772d80a84df3c212c727cc6603c"
+      },
+      {
+        "path": "packages/memory-runtime/tests/sidecar/token.test.ts",
+        "sha256": "b1311daf9dda5f696958f1b7022124bf9f9fe0cc4697e0bd114d381993aeb0a7"
+      },
+      {
+        "path": "tests/acceptance/memory-runtime-offline.test.mjs",
+        "sha256": "3520c1361def09f4938351237cf216dbd2e8f191a92a210bf8d1f4fa892b1024"
+      },
+      {
+        "path": "tests/acceptance/memory-runtime-sync.test.mjs",
+        "sha256": "0a4925947e1b1d9bc1fb84927bf3877c4526c4aa1e20bfba992a3970350ced1f"
+      },
+      {
+        "path": "tests/acceptance/w1a-lexical-score-e2e.test.mjs",
+        "sha256": "6bfb88cf7b90a7354dfd24fb0a40e6dad1bcaca965e6bd8f2aade63c985ec8b4"
+      },
+      {
+        "path": "tests/acceptance/w1b-provenance-merge-e2e.test.mjs",
+        "sha256": "a41a62c1dae0d78e549adc8270a829ee1ba576cc5f680df507bc423d90d47af8"
+      },
+      {
+        "path": "tests/acceptance/w1c-wiring-harness.test.mjs",
+        "sha256": "920bc9fc2237b8ceb3ba8853f081ba55259ea5d1ff172a64d7e06ecf2167f4e8"
+      },
+      {
+        "path": "tests/acceptance/w1d-single-domain-acceptance.test.mjs",
+        "sha256": "be50deaf84ccc77b8102c1faa51604af5203d6c1923ca57b879b862649d94237"
+      },
+      {
+        "path": "tests/architecture/boundaries.test.mjs",
+        "sha256": "c58acb606cb1b6499c77efdd3c3bb57602d096d2629af97723d61c4b98564c48"
+      },
+      {
+        "path": "tests/architecture/c2-modularity.test.mjs",
+        "sha256": "c57fbd57a3ee83956189c61d08d974404e652043085e3802ae8086e810d5c5ff"
+      },
+      {
+        "path": "tests/architecture/effective-mode-parity.test.mjs",
+        "sha256": "263816b6a19fd70b5d85fb55c3f554b466f63eaabb48b1d4d9fcaffe06f69d89"
+      },
+      {
+        "path": "tests/architecture/memory-capability-parity.test.mjs",
+        "sha256": "83d04020588f1b0a063da04642956c99946b8cfa7b9e719341eede31d6cff4b3"
+      },
+      {
+        "path": "tests/architecture/task-surface-parity.test.mjs",
+        "sha256": "b8e22e28ea6a001470a0d27abeebdd809e0f44ebaf682d6312f1a2175892db89"
+      },
+      {
+        "path": "tests/console/assistant-unsupported.test.mjs",
+        "sha256": "7f4f73907ac0f8360332e2a4c956dd5ad6bd731f93c32245815271fe113da1fc"
+      },
+      {
+        "path": "tests/console/csrf-recovery.test.mjs",
+        "sha256": "3a7efa42c4f15cc240ed7ecb30a1bdcf8001fc6ab328c138c431ee2183e7fd7c"
+      },
+      {
+        "path": "tests/console/deep-link.test.mjs",
+        "sha256": "903b5c0f2bfe36d180c76eb5bd2ab6c0c3c710b0e69b0d3fad73dbb1c915cf95"
+      },
+      {
+        "path": "tests/console/first-run-disclosure.test.mjs",
+        "sha256": "ec62f7eb1c016fcc20ee46697b27c797b3b1650102cc3d3e08edf0bad9ed06d0"
+      },
+      {
+        "path": "tests/console/host.test.mjs",
+        "sha256": "7d3425f12ee443cd07212d76ea987015c57b7383142f7017a3c7a61522f2127e"
+      },
+      {
+        "path": "tests/console/i18n-cjk-fallbacks.test.mjs",
+        "sha256": "f305549fc9c5604f25a1a147fa01cccb71c8289de07c37bb856e6d244146943e"
+      },
+      {
+        "path": "tests/console/i18n-first-paint.test.mjs",
+        "sha256": "1da3dad77896c98c315f5e07c2d16289d83a0f4bdfc19f3723e22a4ccc429618"
+      },
+      {
+        "path": "tests/console/i18n.test.mjs",
+        "sha256": "c500730b2769ed851c50328f925eac307a46455457bbb338ba5f9f2bfae5a58c"
+      },
+      {
+        "path": "tests/console/invite-panel.test.mjs",
+        "sha256": "1ecdfcdbfda019d6a7678267f9683ed223959a4c752c18584d8d1b9d19592c93"
+      },
+      {
+        "path": "tests/console/mobile.test.mjs",
+        "sha256": "f44166db34c91c3c44998278eeefc2eac5e0141d4814b5c720b8df6d7092054e"
+      },
+      {
+        "path": "tests/console/namespace-create.test.mjs",
+        "sha256": "d4bc0ef2ac9346f905ea58a1d8813756cbeacaff38f8cea8b979b7eb8902ce7a"
+      },
+      {
+        "path": "tests/console/repair-row.test.mjs",
+        "sha256": "ee60d0f6cc1eec7a8e45bd02d10466bad4fb3f2ff81de760cb52f7c8af014030"
+      },
+      {
+        "path": "tests/console/runtime-ui.test.mjs",
+        "sha256": "746ed665fa07d82c702b3834aeb5678b85e44b5ac2505ab03a4cc363e08bb6e5"
+      },
+      {
+        "path": "tests/console/settings-copy.test.mjs",
+        "sha256": "29d02361a839ca4ecc33b33fe9ca7871538fdd394d970d8ee86175332220dfd1"
+      },
+      {
+        "path": "tests/console/settings-layout.test.mjs",
+        "sha256": "8a83361ade5e3caac78d3a2ae2f4719da42fb87dbb3f73e2195fee6e56a2e95b"
+      },
+      {
+        "path": "tests/console/settings-meta.test.mjs",
+        "sha256": "a01191b10a67609af173fcd5ea81d3b6b77b32b9c01cf32bdb3024c5734dc5d4"
+      },
+      {
+        "path": "tests/console/shell-polish.test.mjs",
+        "sha256": "c29a9ad35a9f14b613f09b35b5c1b96c91524a226e1539ccbf9622e8cac1c349"
+      },
+      {
+        "path": "tests/console/star-map-scene.test.mjs",
+        "sha256": "d07941fc503bd1ff78ccd4e33bbb8c771517162201092d5532efd07d9d31fbfe"
+      },
+      {
+        "path": "tests/console/starfield-pause.test.mjs",
+        "sha256": "e9727ff6b561c52059c10ef898a5dfc5a3ab1c60cb9a8e1a28a927b246659b8f"
+      },
+      {
+        "path": "tests/core/namespace.test.ts",
+        "sha256": "0c3800f00fac0a1a6a9eaf54b0ef989e57c2f670ef0cec67d7514deb76408562"
+      },
+      {
+        "path": "tests/core/stateHash.test.ts",
+        "sha256": "5f1cd6ac4dc5704b6a2ade3a5febb75bf255bbf82476befa6c0ff94e4868278e"
+      },
+      {
+        "path": "tests/crypto/KeyProtector.test.ts",
+        "sha256": "47b32ec132bdd80ba82e56d7d17a2d5b4c1d81b6fcf3c562d213133e069d187d"
+      },
+      {
+        "path": "tests/desktop/adapter-repair.test.mjs",
+        "sha256": "b47eaf84e5157e85f81493d597c8ccdab02f487116438e231247260657868ab2"
+      },
+      {
+        "path": "tests/desktop/cloud-health-real.test.mjs",
+        "sha256": "ba49584d6db770219b482a27ec34e13a294e6ffadafcac5becc036218740f2cd"
+      },
+      {
+        "path": "tests/desktop/clouds.test.mjs",
+        "sha256": "f88d0a0bff0625f1aae5cc00e40ddc89f45f6030071ca9c9fe059031307424f0"
+      },
+      {
+        "path": "tests/desktop/console-nav.test.mjs",
+        "sha256": "7369a46477c8aac07a6c10cad717c0c8f484dd11bdbee367d0af33e316dcb63b"
+      },
+      {
+        "path": "tests/desktop/csrf-real-serve.test.mjs",
+        "sha256": "c5ba128ff721cc9027617a6a3ceefa1641d1674c1b7326672683bdfbc9e0d54b"
+      },
+      {
+        "path": "tests/desktop/d-electron-gate.test.mjs",
+        "sha256": "7dc40469c2f017db8b1dd496099a65a02507b59b6abd21008014fca691bf29b9"
+      },
+      {
+        "path": "tests/desktop/daemon.test.mjs",
+        "sha256": "5250188a51fafa2e4fb67d40cd9d633e5536b72679691e6c649771c53f822b99"
+      },
+      {
+        "path": "tests/desktop/i18n.test.mjs",
+        "sha256": "812deb4d92ed209ed90923eeb17d82d3f5ca40634bb78fa74a344db34ca04e9a"
+      },
+      {
+        "path": "tests/desktop/invite-http.test.mjs",
+        "sha256": "5937c3e74feb265cf1e79f178f230e57e86c085987ef0c6978b78b2799c452bd"
+      },
+      {
+        "path": "tests/desktop/lifecycle.test.mjs",
+        "sha256": "8f726b1f1ae75abcef21f7b47cb28ac5e9765908d0880af94a20421c2b232996"
+      },
+      {
+        "path": "tests/desktop/mobile.test.mjs",
+        "sha256": "cfa2c5f4c1ec48d17ed275a1c15d06449c6801052cd65f71ac48cda5b3230be3"
+      },
+      {
+        "path": "tests/desktop/release-packaging.test.mjs",
+        "sha256": "fb621e2560e70ab2ffbc373b94a4b35b71fcb5c12b7b2ca38d23bef67fa0b503"
+      },
+      {
+        "path": "tests/desktop/runtime-updates.test.mjs",
+        "sha256": "2bdc1d20f7adc1becddc83b2a6610f4248c31c597afae10d72ac096068088fd7"
+      },
+      {
+        "path": "tests/desktop/wizard-ux.test.mjs",
+        "sha256": "090ea0ad01e8944062855e011d4b36fed1ba4ed1cf510376ec91e6eb53632f79"
+      },
+      {
+        "path": "tests/desktop/wizard.test.mjs",
+        "sha256": "a4ec4f4896e986d82b8b7216cb05443799cc47b4ce4bb6d5bf4f79dbeea82925"
+      },
+      {
+        "path": "tests/dsh/client-contract.test.mjs",
+        "sha256": "34ddcf161f3f4bd461a15a0e1a88cf0175fd3890ef83ac1dc17af4c7e394de1c"
+      },
+      {
+        "path": "tests/dsh/client-status.test.mjs",
+        "sha256": "a56665e73145cd082202249ed9101c883149331816a0acaf6a521ff0b833d4c4"
+      },
+      {
+        "path": "tests/dsh/host.test.mjs",
+        "sha256": "78d5fb45b3361c53a26cb0417d103eb9eafc52ddefeb136296aaad771b863bf1"
+      },
+      {
+        "path": "tests/dsh/manifest.test.mjs",
+        "sha256": "210bb90e382d93c31b481b1cba7a13cbeb13e756fb67a6c8452141f764d0139b"
+      },
+      {
+        "path": "tests/dsh/mcp-bridge.test.mjs",
+        "sha256": "3a0d73008dde7c4b81c93649cc4ae207b7c53f4d848f17b10bb5ee6f8684e639"
+      },
+      {
+        "path": "tests/dsh/memory-runtime-e2e.test.mjs",
+        "sha256": "08f982b3e0d77fc9632b965b2acdc97a5cd16ff24b1bdd5c81ede0954f1a9168"
+      },
+      {
+        "path": "tests/dsh/memory-runtime.test.mjs",
+        "sha256": "9f554ca9e41466bde5323faddbd88923ca093a9d1e1ea37a741145947cec89c8"
+      },
+      {
+        "path": "tests/dsh/runtime-install.test.mjs",
+        "sha256": "205a5fbe3fa689af40a5d3ef984534a7c21113506af08504a75f3f49f051d0ec"
+      },
+      {
+        "path": "tests/dsh/runtime-update.test.mjs",
+        "sha256": "321f59cf4e3c4e658c087f9e9baf2192834f395a8946f2c9672ac2fc71864e15"
+      },
+      {
+        "path": "tests/eventlog/EventLog.test.ts",
+        "sha256": "637fedc2b82d1064cc0f733867bf89abaf89df4be09952e4286055663d560c08"
+      },
+      {
+        "path": "tests/exchange/adapter.test.ts",
+        "sha256": "a2fe2b9ea86cc9b328b323c798d17e8c6d138feb6f74d78c394a9d55494d49f7"
+      },
+      {
+        "path": "tests/exchange/cmf-namespace.test.ts",
+        "sha256": "410f960c51779f997f9ff76e6400dfef9981c79bf5d2e531686572b98df23304"
+      },
+      {
+        "path": "tests/exchange/cmf-roundtrip.test.ts",
+        "sha256": "43bbba44dca2242941d0aaa7504e4b61ed2476b38ad3feecdfbd30b8755033d2"
+      },
+      {
+        "path": "tests/exchange/cmf.test.ts",
+        "sha256": "766315a896522049433b50867e907b3d5bf83919712b093940a174d89e7bf22e"
+      },
+      {
+        "path": "tests/exchange/four-end-interop.test.ts",
+        "sha256": "cc7636ebfcb51a7183597174b6c81b235d6a1c0910bdf3622e97976b998ede48"
+      },
+      {
+        "path": "tests/exchange/hermes-json-memo.test.ts",
+        "sha256": "2f73b549b9f191d924aa99d19057058ca94ccc0865ff17c1fa1da07909273710"
+      },
+      {
+        "path": "tests/exchange/import-keys.test.ts",
+        "sha256": "5116f3c99d058a26511c3057b4d668cce7cbcaf012e2d3a3c5b926328768bf4b"
+      },
+      {
+        "path": "tests/exchange/log-journal-adapter.test.ts",
+        "sha256": "8e3ba5a3ab983f0fa638ffa77f129a8a78b49a8d4dad9d0ba2c777d7cbb351be"
+      },
+      {
+        "path": "tests/exchange/obsidian-adapter.test.ts",
+        "sha256": "7ce956171440ccf368a6cc539fed4554fcd07770504cfeb7dc93a750062c3f40"
+      },
+      {
+        "path": "tests/exchange/three-end-interop.test.ts",
+        "sha256": "4afa5ae2af8f76f4e0842efd3c17b3eb492a6ef464a1baf5c60187824ac71e26"
+      },
+      {
+        "path": "tests/export-surface.test.ts",
+        "sha256": "0d2cb329b388a23b87c3e050b3d8f12595959067b10315d1d17c9e869433ee8e"
+      },
+      {
+        "path": "tests/fleet/acceptance-conditions.test.mjs",
+        "sha256": "74dce19fbbb4e13414bbd2094de301c5081778411454c1b275dc5dc1a62c3b3e"
+      },
+      {
+        "path": "tests/fleet/agentdir.test.ts",
+        "sha256": "b301a0226667d0571fbcb24d7b009e8be645122ebb73cee3b72794829b554d50"
+      },
+      {
+        "path": "tests/fleet/agents.test.ts",
+        "sha256": "088ba309b918e88ddf7e984380caa53c72f3e574af6e54ea07f6cb37b195909a"
+      },
+      {
+        "path": "tests/fleet/boundary.test.ts",
+        "sha256": "a80f8dbec67611be938668af2c6ad56dca56aaedf2f2a18cc076fe90b35327fd"
+      },
+      {
+        "path": "tests/fleet/capability-cards-sse.test.mjs",
+        "sha256": "5afb0d34605c98eb771e9aa56def4652869eef65152abf5643dc389443d1bf67"
+      },
+      {
+        "path": "tests/fleet/capability-cards-sync.test.ts",
+        "sha256": "ee53885694c622f775714ddaf65e11e83c058e82b52c907c38698e5bb2d96e36"
+      },
+      {
+        "path": "tests/fleet/capability-cards.test.ts",
+        "sha256": "54438a0571cd6a88b50740ed36d6234441660c7a6910e17686d3bd3d90d925f7"
+      },
+      {
+        "path": "tests/fleet/collab-e2e.test.ts",
+        "sha256": "d0387ebb8f30833aa98dd0907e4a8e839b920ca75dfbc3c64608e9e17573e094"
+      },
+      {
+        "path": "tests/fleet/collab-fixtures.test.ts",
+        "sha256": "0ab5a208e4aa3f306ce29187362711f7f7e9d0944235fa665cb13dea0a09857d"
+      },
+      {
+        "path": "tests/fleet/collab-invariants.test.ts",
+        "sha256": "05d6ee9c966de2fa5204fd319d2f98a6714bb9e498534ac313a4ee1d0461c4c3"
+      },
+      {
+        "path": "tests/fleet/collab.test.ts",
+        "sha256": "fd58b7b4e4aa9236376872e54897b37512ad7447d55a10122d5c418635620969"
+      },
+      {
+        "path": "tests/fleet/controller-grant.test.ts",
+        "sha256": "6009af37edc61b572120384a04353ab081528861f4f8c5027ce769cb386cbb00"
+      },
+      {
+        "path": "tests/fleet/daemon-fixture.test.ts",
+        "sha256": "42121f86a9b8f95c21c062b506da22a5ee3b33fbe1775bcb1dd471415e2eea48"
+      },
+      {
+        "path": "tests/fleet/daemon-store.test.ts",
+        "sha256": "4d878d29888a6be85193dc4a11c843bbe94129cea39624ab0fc781ab3ac24c65"
+      },
+      {
+        "path": "tests/fleet/dag-e2e.test.ts",
+        "sha256": "e0f321269ff85ae89a4848ff0c33124c3171ea6118f8c86101ac87c5729c6d1f"
+      },
+      {
+        "path": "tests/fleet/events.test.ts",
+        "sha256": "e94e1c17adfa5fc5b5403e1a5f3e7dafb569c377168614c287a8a9d504160a47"
+      },
+      {
+        "path": "tests/fleet/executor-contract.test.ts",
+        "sha256": "79914a845f70d258e4b3d65ad348a364be2286c158f787284c0e3148a845a532"
+      },
+      {
+        "path": "tests/fleet/fairness.test.ts",
+        "sha256": "c27e582f04cb1959576c3e1355e647f2effa2117fb9c6223c1f7470977b2a112"
+      },
+      {
+        "path": "tests/fleet/join-daemon.test.ts",
+        "sha256": "2bc6db093465d397ba06a7921d311a26e6888b80fc1a34c128d434a35658988c"
+      },
+      {
+        "path": "tests/fleet/join-helper.test.ts",
+        "sha256": "061cc7aa6b720c20a8faff1397fb3357c2e93a4149a967e1e72cc39f4903f05d"
+      },
+      {
+        "path": "tests/fleet/join-mr.test.ts",
+        "sha256": "ee9d1f4b206b1d460f05c6f1a9889afbb81baae2185c72862df8cf97ed563ccc"
+      },
+      {
+        "path": "tests/fleet/join-token-security.test.ts",
+        "sha256": "ba0b26046ac39e820d75921dfb402690e32598a0c3be5249ce7844ffbe54e20f"
+      },
+      {
+        "path": "tests/fleet/jointoken.test.ts",
+        "sha256": "c31426b710f4c75fe376055b5de1f9c5364af0f088127438fd0f09fd09732cc7"
+      },
+      {
+        "path": "tests/fleet/memory-sync.test.ts",
+        "sha256": "3c070d62c783d883cd730c24a2e3a0dba3f42fd02a02fe9d286981fd80310d5c"
+      },
+      {
+        "path": "tests/fleet/message-store.test.ts",
+        "sha256": "fd39001018abe17dfe1904ed54b6533da555ec1f0c723ff77fe7a7b99e9af7fb"
+      },
+      {
+        "path": "tests/fleet/model.test.ts",
+        "sha256": "39e3b512830eef610488b4825203243686c060b35dd039f3234a9e23877ea870"
+      },
+      {
+        "path": "tests/fleet/onboard.test.ts",
+        "sha256": "5f305918e6a41c34d08cf586d783ce0ebcf0f64560313969ac50b1be7fb9c1a2"
+      },
+      {
+        "path": "tests/fleet/openchamber-runner.test.ts",
+        "sha256": "fc3bc63f98fe738a8e3a63f43a3b07f2a52a954b91f99a79a1d294f544111d97"
+      },
+      {
+        "path": "tests/fleet/p6-hardening.test.ts",
+        "sha256": "d08aa97aec8b8b7a8f0363695f22ec89a5313622ce9f0964748dfcc3dc2a0430"
+      },
+      {
+        "path": "tests/fleet/p6-store-coverage.test.ts",
+        "sha256": "4d9a48b1e232a8df4b19f648f2527ff9cacae14603e9dd2334c800deecf0c8a9"
+      },
+      {
+        "path": "tests/fleet/p7-blockers.test.ts",
+        "sha256": "d280e098f766884b650a502824a092c404b14365ad807278d281a74ff64e2f0b"
+      },
+      {
+        "path": "tests/fleet/plan-runtime.test.ts",
+        "sha256": "3d1b968c9f24f0f787dc5b97c6ca7c71b4f99f53d1575bd9ff0293ad948eedba"
+      },
+      {
+        "path": "tests/fleet/plan-validator.test.ts",
+        "sha256": "6b06e1bd27753dfb368db30039c09f2265af4a743e33ef36b7d087a7a2edb40f"
+      },
+      {
+        "path": "tests/fleet/platform-adapters.test.ts",
+        "sha256": "e164f6c708db32df6723547904010c6ab78ee66ffb73f38395692d505ba539db"
+      },
+      {
+        "path": "tests/fleet/protocol-fixtures.test.ts",
+        "sha256": "d04fc2802390e14298e46348e4d78721d114cf233140a3944a14c5fc39aec493"
+      },
+      {
+        "path": "tests/fleet/protocol-invariants.test.ts",
+        "sha256": "bf37f38f0f3ee4e5efb189149d67ea235368704266d94e26bed1b8671acff015"
+      },
+      {
+        "path": "tests/fleet/qr.test.ts",
+        "sha256": "ce5cbd01b7f097d6712e0b14b702ee0927560762694b2c5866c31876b70c52da"
+      },
+      {
+        "path": "tests/fleet/quickstart-flow.test.ts",
+        "sha256": "1b14de44d74eccbd66d9e04674a3f408c0af794a7b40996695efeff462496814"
+      },
+      {
+        "path": "tests/fleet/quickstart.test.ts",
+        "sha256": "18ec7d35f4b54e2dfd811aef724ca1c483da9808573706df4b840242d2834789"
+      },
+      {
+        "path": "tests/fleet/quota.test.ts",
+        "sha256": "c30932ba1cdee5a7cdc17a6a6500c3bda7e93f4dd7dead8e25edbfc3b0c0b944"
+      },
+      {
+        "path": "tests/fleet/readiness.test.ts",
+        "sha256": "051de2e0f87d64bddb09fa4d32f7c2fd78a4237b2b5f98ba321e4d0438105560"
+      },
+      {
+        "path": "tests/fleet/role-cards.test.ts",
+        "sha256": "47db8902fc7d4a54aa14bed9f1260a9a1a65b8ce3ee3da95f6fef6c421c4c13f"
+      },
+      {
+        "path": "tests/fleet/role-routing.test.ts",
+        "sha256": "85b9a2b29830c2a2f4220f5fdd40fa03bb53bbbd606beb8f2e1f1d45d0321725"
+      },
+      {
+        "path": "tests/fleet/routing-e2e.test.ts",
+        "sha256": "133108e8d64dea986156cc815a7cea20586d6e74f1f6e374b848f9ad56f562a7"
+      },
+      {
+        "path": "tests/fleet/routing-materializer.test.ts",
+        "sha256": "1dc486e8677e7242eeb50a0bd65bd61ac0a40b4a1478444116b6a6192f54479c"
+      },
+      {
+        "path": "tests/fleet/routing.test.ts",
+        "sha256": "d628089ec509867a7afc9697d653d94c191e5e8c4a129d5deea11623553692f1"
+      },
+      {
+        "path": "tests/fleet/runtime.test.ts",
+        "sha256": "5484c1dd053c67918c0d88984630ed6e5a801d6d4b5a872ea71a300ae4829a58"
+      },
+      {
+        "path": "tests/fleet/security-coverage.test.ts",
+        "sha256": "b557dde9ddf10aa7b0a58c7baa3fb7efe450d4feffaf6458f771d31b12ca03bf"
+      },
+      {
+        "path": "tests/fleet/security.test.ts",
+        "sha256": "f3cd24f141bf396da0f374f62f2045d2f1459a3e1db6e050cf5831889a23efbb"
+      },
+      {
+        "path": "tests/fleet/spool-store.test.ts",
+        "sha256": "036769ec8bfdb38c95962f879e633b64b3f2aa2979bbed5b988a1a92aae5d741"
+      },
+      {
+        "path": "tests/fleet/subscription.test.ts",
+        "sha256": "7f05952e8f01364c9ed5fed80aad6c7c14101476a0334a63f620fa7e07502d4d"
+      },
+      {
+        "path": "tests/fleet/surface-live-context.test.ts",
+        "sha256": "9a268bfc158055c4fc371c0b213a8a5e9411b08729fe7e2925a4e0e04eb43070"
+      },
+      {
+        "path": "tests/fleet/surface.test.ts",
+        "sha256": "bf32b33bf5aae305d582d1f66893169752b08069ca36ff2252f74909718b2417"
+      },
+      {
+        "path": "tests/fleet/task-admission.test.ts",
+        "sha256": "3322813b931df96d59c9b88d5e9c91dfaeb85493d9bd7182653591b5c8876fc5"
+      },
+      {
+        "path": "tests/fleet/task-tree.test.ts",
+        "sha256": "8371314adeb967cc3983fab8fa8374fcdaec722618d94ed04bddf4c11e2adc56"
+      },
+      {
+        "path": "tests/fleet/worker-republish.test.ts",
+        "sha256": "5715e6a5d697b4ef81b965b4b5b1ea8910d57f5bb6092389a91089bd30b4eb04"
+      },
+      {
+        "path": "tests/hermes/HermesMemoryProvider.test.ts",
+        "sha256": "a2ea7de9c743f0fe043911dbbe8938ea6197334c745d358d179462ee610d4181"
+      },
+      {
+        "path": "tests/hermes/import.test.ts",
+        "sha256": "df5d5ae84b5c1d2f46b415a09c6174832e76620bd203c3a70946e7eefba640ed"
+      },
+      {
+        "path": "tests/hermes/namespace-provider.test.ts",
+        "sha256": "48929cc157f4a99c3ad7fdf75440a147e2e02944de2a9e1c8b70787325e38c5b"
+      },
+      {
+        "path": "tests/hermes/retrieve-vector-types.test.ts",
+        "sha256": "3fed6a5d4dbafd5bb295bb35a2db7280bab8fa3c8333bd6f25ccba0525714fcd"
+      },
+      {
+        "path": "tests/integration/GraphStore.integration.test.ts",
+        "sha256": "f8661bf2d1833418a18c4060389ef50ddee32536b4d8996acb197d217c812ab0"
+      },
+      {
+        "path": "tests/integration/GraphSync.integration.test.ts",
+        "sha256": "d0df24f70de41a6e30dd9ad947cf1bc70dbacec29eba09bed4ebf8677fd5e528"
+      },
+      {
+        "path": "tests/integration/HermesDay.integration.test.ts",
+        "sha256": "87e1e0f0cc2cc5ebb3533ecffb78a074f9506a800d0dc7189508a108cfd92af2"
+      },
+      {
+        "path": "tests/integration/P2PNetwork.integration.test.ts",
+        "sha256": "727ad2489ab10f5a8c6587401277815d52bd3aa0ec55ee5adfe3532823949698"
+      },
+      {
+        "path": "tests/integration/keying-convergence.test.ts",
+        "sha256": "0dd90db56f06505f15a359cae58049ba2e732f750afc491c8417a2b888edae38"
+      },
+      {
+        "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+        "sha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2"
+      },
+      {
+        "path": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+        "sha256": "880212cd3d8d54d57586b75fbcb402af6f7255e7d0bb0ab3e5ec3a682a9ecead"
+      },
+      {
+        "path": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+        "sha256": "8b0deb90ee00e5cbf2e5cb0817fccf484b0b881c1b0fa162362f53da6e6f6533"
+      },
+      {
+        "path": "tests/integration/model-bench/intervention-coverage-report.test.mjs",
+        "sha256": "0d26e0af59562ac09d8a1eaa7764296396128fae13cc449e98b1dcd66eb1d136"
+      },
+      {
+        "path": "tests/integration/model-bench/rule-coverage-w05c.test.ts",
+        "sha256": "2e1cd44b92b021e09618438be71c685b927058306ee1485e5ec983085b92b754"
+      },
+      {
+        "path": "tests/integration/model-bench/rule-coverage.test.ts",
+        "sha256": "33d8255d443380eaa77f91f5b90522c87329909da17faae88254ef0040e0a1bd"
+      },
+      {
+        "path": "tests/integration/model-smoke/real-model-smoke.test.ts",
+        "sha256": "4775c4014e7963a30eeeec4505de7df6543bcdccf85d497a3d78bf1ee567bb28"
+      },
+      {
+        "path": "tests/mcp/adapter-cli.test.mjs",
+        "sha256": "41c00e19a2d2f5f464d2106dbde42f4dd509973699b0389045cd646827cc7c41"
+      },
+      {
+        "path": "tests/mcp/adapter-dsh.test.mjs",
+        "sha256": "39308cde65886ced496e5ead83a97a0c51e457f2eaa4748277210ea2b487eff2"
+      },
+      {
+        "path": "tests/mcp/adapter-health.test.mjs",
+        "sha256": "e3b89bf6111dd48d0d6264d14fd42587c1b2f6b4716e8db9582d633152cf97fe"
+      },
+      {
+        "path": "tests/mcp/adapter-hermes.test.mjs",
+        "sha256": "9b60ba7a3e6f29c7c148788f52bb4eca579924a143bc25c9bcf9dc0887cb6691"
+      },
+      {
+        "path": "tests/mcp/adapter-provision.test.mjs",
+        "sha256": "b19aad903d4620d24c4a1b1442f859bcf455a572616a751f66d85f3a24bbe154"
+      },
+      {
+        "path": "tests/mcp/admin-devices-self-online.test.mjs",
+        "sha256": "2cea7b79e315ee3004a445ace7bad406e8ec2bf744985ab4f7fcc52f81692285"
+      },
+      {
+        "path": "tests/mcp/admin-internal-filter.test.mjs",
+        "sha256": "4327c91c1a6e31aed0577f7e71cfe93bddf5bf264da621e9dec3a442c8e54a6c"
+      },
+      {
+        "path": "tests/mcp/admin-internal-scope.test.mjs",
+        "sha256": "a261cbd0920dbfdc87503efc6f43e64717b50e53023c989b46e679ad788adc75"
+      },
+      {
+        "path": "tests/mcp/admin-memory-read-surface.test.mjs",
+        "sha256": "a43351904853085d0aaa2600e40c222c9c64cea059f0827c752323c6370ddea0"
+      },
+      {
+        "path": "tests/mcp/asset-roots.test.mjs",
+        "sha256": "c28fc39b5985271910ba1e0d9a546259509b03024359862b9d8e45ca6e050df4"
+      },
+      {
+        "path": "tests/mcp/assistants-async-writer.test.mjs",
+        "sha256": "aba57f8afa732960b5f3516c68dec2d0336e4541d474118903d9bfbe223c4bd8"
+      },
+      {
+        "path": "tests/mcp/assistants-async.test.mjs",
+        "sha256": "ff4b1e2bd9db46b454373d9d7e3ad59775bcfd3fc1845ccccb4372edd2a7bf1f"
+      },
+      {
+        "path": "tests/mcp/assistants-http-entry.test.mjs",
+        "sha256": "e5d35c05e69e2cde718920c5d73f6995099b82c144334756e5184a6a563ce491"
+      },
+      {
+        "path": "tests/mcp/assistants-userhome.test.mjs",
+        "sha256": "760fd83441ad2c131233191602381d4a8a2bb3fcc6ec194689ac7fd3bc459aed"
+      },
+      {
+        "path": "tests/mcp/assistants-yaml-readback.test.mjs",
+        "sha256": "9425191a49cc739015bdb20d087117678fca075cfe56199d31d9cfcb7a3c2956"
+      },
+      {
+        "path": "tests/mcp/assistants.test.mjs",
+        "sha256": "81fce857145faa14b667d60c9e87ca1e43e2e00e3bfcc6f76780a6ee8ff17dd5"
+      },
+      {
+        "path": "tests/mcp/c23-admission-preempt.test.mjs",
+        "sha256": "e26b4409ce6e67b581f32d3e4a2ce6bd5a2049f30c6572c36b205e4da60722a6"
+      },
+      {
+        "path": "tests/mcp/c23-config-http.test.mjs",
+        "sha256": "bef183bc2953b0a9d97a6c99d7c0236fe66ca0ad83bc19a93b6790f0f2040697"
+      },
+      {
+        "path": "tests/mcp/c23-fact-contract.test.mjs",
+        "sha256": "c3dd59b11c05bf93ec33ab49cf475664bc38073d25e2cee0f13c1e04871aa85c"
+      },
+      {
+        "path": "tests/mcp/c23-phase-j.test.mjs",
+        "sha256": "62dca570ac41d78380202e803aa25109ef6b1a7a1c2fcec02a18748f1b5c14a0"
+      },
+      {
+        "path": "tests/mcp/c23-phase-s.test.mjs",
+        "sha256": "3e937f2b11f4361634bbff7fe9668108349f39fa18f8ff752a7ccbd889eb659b"
+      },
+      {
+        "path": "tests/mcp/c23-planner-core.test.mjs",
+        "sha256": "7401dc5d651bffa5f93e9f3dcc8e3599644f364a55603181336d74581c5869a0"
+      },
+      {
+        "path": "tests/mcp/c23-planner-runtime.test.mjs",
+        "sha256": "ad740f5f3608f3c797fc2563c48bcc3002de113cf574a5ea495f78e88685a893"
+      },
+      {
+        "path": "tests/mcp/c23-quiesce.test.mjs",
+        "sha256": "52b96e4957f5c27c59ab94e28bcc724bac0d7e074e7d68ce3e6c64cbf6acea76"
+      },
+      {
+        "path": "tests/mcp/c23-review-fact.test.mjs",
+        "sha256": "ce3bbe158d87d9a949342da1ca6029005128e4c947f17e976816cf04f71b3f73"
+      },
+      {
+        "path": "tests/mcp/c23-review-runtime.test.mjs",
+        "sha256": "b1abde8a4e5813c1c4ce207cbc848a02a3c93916feb428d2c07be6e163405e9a"
+      },
+      {
+        "path": "tests/mcp/c23-supervisor.test.mjs",
+        "sha256": "42e0ce8ef9e22850ab4584d1d7a8b8fceadb47bd8a5b8b486db9f14720dcbb44"
+      },
+      {
+        "path": "tests/mcp/capability-barrier-http.test.mjs",
+        "sha256": "443481bf7a904b92c24633d916861c8a5c79a06c21a2bb7479a19e673876bbd2"
+      },
+      {
+        "path": "tests/mcp/capability-cards-daemon.test.mjs",
+        "sha256": "57a8c3ab0fb9291aad662c56f9beeef841f5a24a1e8c6ecfab96e6245e44294a"
+      },
+      {
+        "path": "tests/mcp/cli-init.test.mjs",
+        "sha256": "8f9d427920d44e648293a11aed909627d3e58921affd5410dc021e01ad0bf066"
+      },
+      {
+        "path": "tests/mcp/clients.test.mjs",
+        "sha256": "eae25825018ae928bbbe9391967123a49e2af645f890f384030191bfa3b01fee"
+      },
+      {
+        "path": "tests/mcp/clouds-api.test.mjs",
+        "sha256": "df77d68d798e49a72988d47f4c3ec29dae10fa0e955d443c851943d9ebd78ddb"
+      },
+      {
+        "path": "tests/mcp/config-apply-lock.test.mjs",
+        "sha256": "5011b01a1f3bbdba2e1a2ba11c81e7f41ad5484f25e8bc0ff497891a8caf5597"
+      },
+      {
+        "path": "tests/mcp/config-apply-recovery.test.mjs",
+        "sha256": "cdf8ae09b0dbdaec564977ac722080b39a91c717e248679bd7d6a6ad555e769b"
+      },
+      {
+        "path": "tests/mcp/config-apply-startup.test.mjs",
+        "sha256": "234217c8bc3c0fd9067b2003ea7272143cc5e4b865f75ea09d640ab27080f83e"
+      },
+      {
+        "path": "tests/mcp/config-schema-memory-runtime.test.mjs",
+        "sha256": "84051a51d428a739d6efda01c1c23a05a3e6b28ce5d7c6dfff7bff5f3901c4c8"
+      },
+      {
+        "path": "tests/mcp/console-embed.test.mjs",
+        "sha256": "dc758be9c553bbda2c8c5d832195447990f6b05c77b70d1c414a0550c1877bda"
+      },
+      {
+        "path": "tests/mcp/controller-grant.test.mjs",
+        "sha256": "2a2451bb77f8eed06c3333d4833b2590c612a98ac4f2e2464111e4e87a934aaa"
+      },
+      {
+        "path": "tests/mcp/detail-maintenance.test.mjs",
+        "sha256": "89a8803a73f70cf3304e73611606ad8fc4b9934b4fc55855aa33f087a9a209ea"
+      },
+      {
+        "path": "tests/mcp/fact-cardinality.test.mjs",
+        "sha256": "6968ba5b638b7ffc290f5c4628286f1915afcabeb9348a2f90ccd099b1c30d9d"
+      },
+      {
+        "path": "tests/mcp/fact-index.test.mjs",
+        "sha256": "c999ecb13f9b264c17566f8c8ebde31080f9d8071c3e09fdd8fd2cc0d59470cc"
+      },
+      {
+        "path": "tests/mcp/fact-reconcile-job.test.mjs",
+        "sha256": "04b9665fe75920eaea437353071449eb2632ee4c4816105fd5b461be5dee3a0a"
+      },
+      {
+        "path": "tests/mcp/facts-resolve.test.mjs",
+        "sha256": "c5c788a9f006b240edd4a89c7581466e7b5ac608a7ccc4b78cd6488085bc4df8"
+      },
+      {
+        "path": "tests/mcp/first-run-flow.test.mjs",
+        "sha256": "f741e0ebb5d9b76582a1d23cf6bbc6b5c931b0970fff962e06fbcb3bcb48abf7"
+      },
+      {
+        "path": "tests/mcp/first-run.test.mjs",
+        "sha256": "14875ac23ae2cecc33544ffd22c5581e4d9172635135179370bcfa21496302ad"
+      },
+      {
+        "path": "tests/mcp/fleet-events-sse.test.mjs",
+        "sha256": "84aaf95d018b56de94bc540bde552cb6bf2385a7ae0bec595a1e51718a8972cb"
+      },
+      {
+        "path": "tests/mcp/fleet-events.test.mjs",
+        "sha256": "664ea461fd89d7d0e9c94b6033290d55aabcfc45396e7597939159df0cc21bdb"
+      },
+      {
+        "path": "tests/mcp/fleet-plans-daemon.test.mjs",
+        "sha256": "4543a05b3889646f32e490fd404092eb28a7853b94db59d3e9b044bda1f5918f"
+      },
+      {
+        "path": "tests/mcp/home-identity.test.mjs",
+        "sha256": "8d5c0089f2921a4cf0106719e268759e6706e465e32abfa45e41377831faff99"
+      },
+      {
+        "path": "tests/mcp/identity-contract.test.mjs",
+        "sha256": "444e6a303e466637d932adf9360f910deba791b5378f113590e37ef4687201c7"
+      },
+      {
+        "path": "tests/mcp/inference-api.test.mjs",
+        "sha256": "2080d9e2c242b71963d65f441a3952334c8a99abded6bce8f3ad35588186928a"
+      },
+      {
+        "path": "tests/mcp/inference-cli.test.mjs",
+        "sha256": "b497194a0ba06e76fd4849ac23dec65c7bc38e81fa08234599f3abad70b3cc9b"
+      },
+      {
+        "path": "tests/mcp/memory-capability-ab.test.mjs",
+        "sha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+      },
+      {
+        "path": "tests/mcp/memory-capability-b1-provenance.test.mjs",
+        "sha256": "463a2098d1619e821f84220cf6ace3386a6fef48e380278edc6bb9689d1850d4"
+      },
+      {
+        "path": "tests/mcp/memory-capability-canonical-entity-batch-scale.test.mjs",
+        "sha256": "3693fda514b2667c2b062d858dd6614970dae1852ceafd08d52b34ca2950ed3e"
+      },
+      {
+        "path": "tests/mcp/memory-capability-canonical-entity-batch.test.mjs",
+        "sha256": "1746e3088a6eec35bd230a33e4e77c6bae4451649b4398e77b80b62a32c265e4"
+      },
+      {
+        "path": "tests/mcp/memory-capability-canonical-entity.test.mjs",
+        "sha256": "5762114f6db5ddbd4adc428949f5e27470efd4b296c525c803c6d9362f90e389"
+      },
+      {
+        "path": "tests/mcp/memory-capability-detail.test.mjs",
+        "sha256": "1684f81f0bf35bec0f1ad2bbdd67196e7d12d38707d5475121d588b144906d31"
+      },
+      {
+        "path": "tests/mcp/memory-capability-http.test.mjs",
+        "sha256": "c8018a07983a905ddb82c7287d3d63d73dd06d048ccd7515e4710105b25aaef2"
+      },
+      {
+        "path": "tests/mcp/memory-capability-l1-reason.test.mjs",
+        "sha256": "06e98e8e0c07c10d6339ba2f6e590c1a398859688d7aa3338a3fe71b9c958cea"
+      },
+      {
+        "path": "tests/mcp/memory-capability-retire.test.mjs",
+        "sha256": "9199eff07d0033e243346cd311dfa0d73fb989a7ac239b77590c0f3c1abe1926"
+      },
+      {
+        "path": "tests/mcp/memory-capability-security.test.mjs",
+        "sha256": "b63bd94e1635c9753c2e5617efbd4aa939c4faeab268d22e2bb5aedb2abc6f41"
+      },
+      {
+        "path": "tests/mcp/memory-capability-token.test.mjs",
+        "sha256": "247bfd576f43994a7a8697f042f0200e15c3a36a85e6cb3bed2ec06d9b35c0dd"
+      },
+      {
+        "path": "tests/mcp/memory-capability-write.test.mjs",
+        "sha256": "eac37ebf6bae56a99c110a90f4a05c3f3886f4c561474ae7d1aaec6a5653669a"
+      },
+      {
+        "path": "tests/mcp/memory-runtime-admin-proxy.test.mjs",
+        "sha256": "72f11c9f0e69f19c76c385d192a1d751b509b65f1a8def4293f5f59978d31c9f"
+      },
+      {
+        "path": "tests/mcp/memory-runtime-cli.test.mjs",
+        "sha256": "718eca3b1e9a9afff2960343a668ef3bafea00c0b8dbbd831d8299d7c5e962dd"
+      },
+      {
+        "path": "tests/mcp/memory-runtime-effective.test.mjs",
+        "sha256": "5b90907ccdea5e4c6535b9fab421d624e8704d0b88bc4cb0328976e8abcda954"
+      },
+      {
+        "path": "tests/mcp/memory-runtime-serve.test.mjs",
+        "sha256": "57c389d0da44a6bb0833ae8d5679eb66338bf6cb370cadd0d867ddbc4b6ebc76"
+      },
+      {
+        "path": "tests/mcp/memory-runtime-supervisor.test.mjs",
+        "sha256": "11a877dcf7b979eef0dcf3ed358e930adc9c2988dab3978f809d05066ac6fa96"
+      },
+      {
+        "path": "tests/mcp/openchamber-coexistence.test.mjs",
+        "sha256": "bedc37371d10b60f1c5e314576ff44af558adc8123c8d3aa9454dd76d958953a"
+      },
+      {
+        "path": "tests/mcp/outbox-surface.test.mjs",
+        "sha256": "f4bc79d1f409be41c3051023c4b56178f1376e0e3adb3fb7767e21f7ac4b2bd1"
+      },
+      {
+        "path": "tests/mcp/p6-regression.test.mjs",
+        "sha256": "771bb8c2eda33cb056f8e6264931f8ca25696bb977ed91e191935a0f7ea8c789"
+      },
+      {
+        "path": "tests/mcp/profiles.test.mjs",
+        "sha256": "cd27775c19793446950dc0545180a43046fca024cdc1f570fa8443ff7721998d"
+      },
+      {
+        "path": "tests/mcp/provision-lifecycle.test.mjs",
+        "sha256": "8fa1f974e89de7f41c6114fd2d2b8b94c499c8846d42a4af2a9254bf28cb3e78"
+      },
+      {
+        "path": "tests/mcp/provision-mcp.test.mjs",
+        "sha256": "486680eab31153bb297bdc074c975c70096b0a493d95d386f7310299bfa89956"
+      },
+      {
+        "path": "tests/mcp/reconcile-barrier.test.mjs",
+        "sha256": "93b554f6a0b1500eabb6cd3d61c7114f089689de487fb73d11073b7ea06a9224"
+      },
+      {
+        "path": "tests/mcp/reconcile-e2e.test.mjs",
+        "sha256": "0bcefc360eac417850122ef44ddcb1567def5b257399de853d447ae7be92941b"
+      },
+      {
+        "path": "tests/mcp/reconcile-fact-e2e.test.mjs",
+        "sha256": "b6d9886554d5ec3a9959c64de8f8f615dcee909853e06721e2f80096232be61d"
+      },
+      {
+        "path": "tests/mcp/reconcile-jobs.test.mjs",
+        "sha256": "291dfce9cab1ce33d55735334c93b184049a11b98219978e0da04d0e814e3139"
+      },
+      {
+        "path": "tests/mcp/reconcile-maintenance.test.mjs",
+        "sha256": "55e41bbd9e57ec83c7956c9953eb167864a2332a56e8473948bf1b46aecbd405"
+      },
+      {
+        "path": "tests/mcp/reconcile-proof-crash.test.mjs",
+        "sha256": "bb05feb77c8a4c1510012020327f03550e9e6bec85541478e8871c38e8c08c71"
+      },
+      {
+        "path": "tests/mcp/reconcile-proof-maintenance.test.mjs",
+        "sha256": "0d72031fc2cf89c34c2264a6e4ae0cf1d5cd6a41c5abbcf70774c35a4197d313"
+      },
+      {
+        "path": "tests/mcp/reconcile-proof-protocol.test.mjs",
+        "sha256": "0a12a644d6144c3c2331ad264258a258ad9db06e14c8e54cfebf202620b47b04"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-fixes.test.mjs",
+        "sha256": "d3febda84200375390f962c4d75b25d916d44608d34695b283bbce7f8c92bd0b"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-round2.test.mjs",
+        "sha256": "5370fa7ba84e46928e6e8048d822d5e7a8ae2fed968ede5fd224d8692a3fedc2"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-round3.test.mjs",
+        "sha256": "037aa94d577c7b354d303da1ac1efe31958a061e1ff148bdfbd5bb1afd123c09"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-round4.test.mjs",
+        "sha256": "5914dbf4a9c0c8af7cef7a4ad6055d5b5e1ef1b548725fbc5d42bf59489ce917"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-round5.test.mjs",
+        "sha256": "06b2af367ed9b70541e92bbbfe4db5caea5405fb1193752d7195adefdcdaab94"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-round6.test.mjs",
+        "sha256": "8fff95b2b53d683aeef49b732dd94784f1e8e0422a72dad597474584b853706a"
+      },
+      {
+        "path": "tests/mcp/reconcile-review-round7.test.mjs",
+        "sha256": "25088ff5da1daa9d39ee31fbae11e328bd35ad8777acefe35bb15063e95f8a16"
+      },
+      {
+        "path": "tests/mcp/reconcile-sidecar-gate.test.mjs",
+        "sha256": "46cb4a42d134a8c1c80d6f608bb9e9eeb849cfc57dbaee99c8f13ea414129417"
+      },
+      {
+        "path": "tests/mcp/reconcile-supervisor.test.mjs",
+        "sha256": "663f7b5663b64d198cfbadd38e55a8008c0446d48c79a1b0d6a0115bde8e0e8b"
+      },
+      {
+        "path": "tests/mcp/reconcile-terminal-archive.test.mjs",
+        "sha256": "d3cb45de5efcd243ffe65fb137a9b1d722d6ab66ea9ce17ce06bc7ae3ebeb356"
+      },
+      {
+        "path": "tests/mcp/repair-api.test.mjs",
+        "sha256": "9ceee2125986d55fae16afcbfd81c5a0f903dd68fd855ee502926aa5fc529225"
+      },
+      {
+        "path": "tests/mcp/role-cards-daemon.test.mjs",
+        "sha256": "d7792061392f23d05c750e760b79356325c54266b98f7f3dcddadc6126a90b8a"
+      },
+      {
+        "path": "tests/mcp/runtime-cli.test.mjs",
+        "sha256": "9c12b83a74d159f2ffddb8c7208e1ef60a43272e2a4fc8c85cdd06ade3b8c91f"
+      },
+      {
+        "path": "tests/mcp/runtime-current.test.mjs",
+        "sha256": "c4115f5e1b7726b560d71632a638df17b343010dc0689bfcdf190c4df9f30b8d"
+      },
+      {
+        "path": "tests/mcp/runtime-file.test.mjs",
+        "sha256": "c8ecbbf087cf5d0512d20bd8421af90d3ae2dd3b7f8e5e0fe88f569c9e69392b"
+      },
+      {
+        "path": "tests/mcp/runtime-installer-cli.test.mjs",
+        "sha256": "44d257fc30a03d43cf1d737b8c439dcdb120d6f94887419fdea133feb70a9a02"
+      },
+      {
+        "path": "tests/mcp/runtime-installer.test.mjs",
+        "sha256": "ecc87407ef7285fed73c5945e9cc35801427b8bb756791b3afe3e4d4b46fa90f"
+      },
+      {
+        "path": "tests/mcp/runtime-providers.test.mjs",
+        "sha256": "8a2c2a47498c1da2b9a9a2a2a251086b3c53b4eccb401ec7ffd1d5f388ed300a"
+      },
+      {
+        "path": "tests/mcp/runtime-service.test.mjs",
+        "sha256": "2e4f7af544530a364d5ef080c2d48a772838801c0c5abda61ee20bf48fe4248f"
+      },
+      {
+        "path": "tests/mcp/runtime-supervisor.test.mjs",
+        "sha256": "269fa6282e92d4f86a30f09eb1ba9c6031c4ed3a168bad7a823b146f3ace5445"
+      },
+      {
+        "path": "tests/mcp/runtime-update-cli.test.mjs",
+        "sha256": "fedd06ff205574cfdc95531c6dae8eb7063b23bd1d93caaf7643ab350179c3ce"
+      },
+      {
+        "path": "tests/mcp/runtime-update.test.mjs",
+        "sha256": "d751d61185c8fb9d5b1c177bfd4aa4bbdfce45c710f203d11f618740c25e0e43"
+      },
+      {
+        "path": "tests/mcp/runtime-upgrade-cli.test.mjs",
+        "sha256": "e91c50835f49095bb97eb7a825d9e4243adb6944fc72019ce794b4231195f6e7"
+      },
+      {
+        "path": "tests/mcp/runtime-upgrade-lock.test.mjs",
+        "sha256": "cd10b71aa9aa6668dbcbf71b7d7529b2d7248bcf606b2af6d4cc18e0f016ef47"
+      },
+      {
+        "path": "tests/mcp/runtime-upgrade.test.mjs",
+        "sha256": "576cc29858e8e54bf48dc10822f4a6205f2cb71ee06330eff6a3b8d75803a9da"
+      },
+      {
+        "path": "tests/mcp/security-gate.test.mjs",
+        "sha256": "fc0054ae2511b9ee44644af4a593bc333c87e74a6d8f4e42f7023cd1d0850a5c"
+      },
+      {
+        "path": "tests/mcp/serve-help.test.mjs",
+        "sha256": "849f826ddec74cc56dd853e3e0206d44556ab347bc00343bb0f96ee4c3bd0ef0"
+      },
+      {
+        "path": "tests/mcp/service-build-sha.test.mjs",
+        "sha256": "253b71e36dbb26536a7183882ff1c5adaea72eae908fc221930941fe7a412c54"
+      },
+      {
+        "path": "tests/mcp/service-control.test.mjs",
+        "sha256": "4a1a5430337d66841a9dd01eff4230e6a582ca47bfe33a55c29faa8a45309713"
+      },
+      {
+        "path": "tests/mcp/service-loader.test.mjs",
+        "sha256": "6f6e736126ab09967168aa5327bdef207f4464c5ef90f1cb230c492413a1c000"
+      },
+      {
+        "path": "tests/mcp/service-status-cache.test.mjs",
+        "sha256": "9f39dd778a9e14a1512f6a127f0a295053c5442cf55deec73d5ede405ed71e37"
+      },
+      {
+        "path": "tests/mcp/shutdown.test.mjs",
+        "sha256": "0dbba87b3fadc622de17008b0c2b625bb79d612ec807608ac10726daa03c2b6b"
+      },
+      {
+        "path": "tests/mcp/skill-autowire-deploy.test.mjs",
+        "sha256": "00453c6a60214469a04a5dd333ac8de9012233fbb818c5c82ee2b20fc8eac65d"
+      },
+      {
+        "path": "tests/mcp/skill-install-fallback.test.mjs",
+        "sha256": "02a6e3c072f0847988b789ec141f83f296163432b9d9d998addefe77e8f36b30"
+      },
+      {
+        "path": "tests/mcp/skill-manifest-security.test.mjs",
+        "sha256": "06f54ac333269ef34341e2562b4d5f5cc55b1fa5ae72d1942401b0df752b4b4d"
+      },
+      {
+        "path": "tests/mcp/skill-targets.test.mjs",
+        "sha256": "ecb22a08daae32e8e2516d5555aff4bc579b799d7b4a96a37ce06b9e1ba72d92"
+      },
+      {
+        "path": "tests/mcp/skills-ensure.test.mjs",
+        "sha256": "5e1cd4662a74b670f392ec4715ded3c40a869495b65b8dbde5bac996106dc144"
+      },
+      {
+        "path": "tests/mcp/task-tools-live-app.test.mjs",
+        "sha256": "b6aaffe3c63821cc47dd4658fe15f5be2b9d071d8ee6826852c2c71a2e68c959"
+      },
+      {
+        "path": "tests/mcp/tool-surface-instructions.test.mjs",
+        "sha256": "29490b0d3810578f545ee122beebca6afdade37ed1f72e13d0e0eeeb04d23163"
+      },
+      {
+        "path": "tests/mcp/windows-runtime-service.test.mjs",
+        "sha256": "99b6f5065af3ad23da6e5a28c6e0340594ffd74dd4a1e13c903ea8263e0e6be3"
+      },
+      {
+        "path": "tests/mcp/windows-service-status.test.mjs",
+        "sha256": "49264e0b8e3fd0d9464ef5dad98fde107d5229958b44bac51114485c0494472a"
+      },
+      {
+        "path": "tests/mebular/IdentityFileEncryption.test.ts",
+        "sha256": "be71bee04f14e2bd202977ffb174f135c9eb52c7e0de923dde3e0a0916306225"
+      },
+      {
+        "path": "tests/mebular/Mebular.test.ts",
+        "sha256": "1b9193a8802f87489a46ebdaa294d78d078da4155b1ec7e8d957476e7a26c812"
+      },
+      {
+        "path": "tests/mebular/cloud-device-names-sync.test.ts",
+        "sha256": "e3fbb3f0f4a3bd79fee6d403c2d80e3901f77f95cb190329acdaf248271e8550"
+      },
+      {
+        "path": "tests/mebular/display-names.test.ts",
+        "sha256": "c973e9c6e0bb91fc329c1f95bd32b88e101898a30f77db73628ad6d0cc847c46"
+      },
+      {
+        "path": "tests/memory/MemoryService.test.ts",
+        "sha256": "7e77d34cee9e3525d5e389f02cae3882d3c411dcc6ffda4b271bb459e68bd27a"
+      },
+      {
+        "path": "tests/memory/MemoryStore.test.ts",
+        "sha256": "456eb297d76b66c872b64a5ba131417841a07ebe48a60bd992eae7e25be32230"
+      },
+      {
+        "path": "tests/memory/conflict-projection.test.ts",
+        "sha256": "bef1eaccbf485a6dd634e9983dcc5cb3d50c3710d05ef7ab5d7aafb6249e7d3b"
+      },
+      {
+        "path": "tests/memory/detail.test.ts",
+        "sha256": "2e7e84743e137abde82eb0614ee5a0dd024f2371dd0ba230354c4cd4b54d79a5"
+      },
+      {
+        "path": "tests/memory/embedding-edge.test.ts",
+        "sha256": "d3445d6e5139c10d89aa06216fcaa71a022830a683f3c2b900c57930fb284c08"
+      },
+      {
+        "path": "tests/memory/entity-filter.test.ts",
+        "sha256": "8facf466916920d59af5e086b82aef1668377114798a1946d1f82e7270f30434"
+      },
+      {
+        "path": "tests/memory/fusion.test.ts",
+        "sha256": "c4af043ca3f9696708e59ccadf60ce0014a37f5a37aa9eef35b831326c02f85d"
+      },
+      {
+        "path": "tests/memory/graph-retrieval.test.ts",
+        "sha256": "a923aaf54a2aca6a172b6a53081c2ca474d58b015a5856c9b4b1907bf2a85c84"
+      },
+      {
+        "path": "tests/memory/lexical-integration.test.ts",
+        "sha256": "a860e846e2407b0c64fa5cffd2eeddc74b4233b32352e2bf4389cd8ad950db23"
+      },
+      {
+        "path": "tests/memory/lexical.test.ts",
+        "sha256": "176856938b7a21c9994eb12b94e8dd50b368fc54938c86959d21602c6b057fff"
+      },
+      {
+        "path": "tests/memory/lifecycle.test.ts",
+        "sha256": "7c77ea7e7c8f60fa015ad59d493d3a36bf4c71b6b75f7bc972e13bca8a65091c"
+      },
+      {
+        "path": "tests/memory/memory-consistency.test.ts",
+        "sha256": "119de23d7f14fe16a19dae2775a1c97ece0c3c9ba24dc8b34ca355f0d13aa469"
+      },
+      {
+        "path": "tests/memory/namespace-isolation.test.ts",
+        "sha256": "029d29dd1f2e522777ef37cf3dd246c76e9e67aa97dfdf4e843e8640e514d9d3"
+      },
+      {
+        "path": "tests/memory/p1b2-lifecycle-closure.test.ts",
+        "sha256": "a34fec6cffff1d9754626a667470971844ad49158c203459a0ec004a431e7b57"
+      },
+      {
+        "path": "tests/memory/recall.test.ts",
+        "sha256": "82da0fca7fdcf3dec6661d4f89b1cbced4e9ff0a5466366607747db9537ce6a2"
+      },
+      {
+        "path": "tests/memory/retrieval-quality/ablation.test.ts",
+        "sha256": "7873045331007e34ac7f57255c6631ac5f2e5dc5910bc9869238b71c8a642821"
+      },
+      {
+        "path": "tests/memory/retrieval-quality/retrieval-quality.test.ts",
+        "sha256": "6b99da96b76a57df57c7852b48dacd5dbe3e62ee5e17c98e1908633eaecdd5fb"
+      },
+      {
+        "path": "tests/memory/semantic.test.ts",
+        "sha256": "f96e4db869f3aa1b62290454eda71111f92d71ceee344fa07ba467265fcba955"
+      },
+      {
+        "path": "tests/memory/vector-scope.test.ts",
+        "sha256": "94d5b21a7028e08d1eb0dc705e6b60c86637be78b475b63d8fc4e40f4cfe00fd"
+      },
+      {
+        "path": "tests/memory/visibility.test.ts",
+        "sha256": "a883e53ab3303c306dd369661f60e0f309b1ca73e1e93a3e8e6615363c50e8c7"
+      },
+      {
+        "path": "tests/memory/write-lifecycle.test.ts",
+        "sha256": "7389e25c0d2e0420bf03f0a56d808ef96fa1899876a5255a36c1c47d1cb42317"
+      },
+      {
+        "path": "tests/opencode-plugin/b1-extraction-mode.test.mjs",
+        "sha256": "833001465fec996da68170967ca1055e9a40dccebb61c60be5bc2f3b07836f8f"
+      },
+      {
+        "path": "tests/opencode-plugin/b1-extraction-spool.test.mjs",
+        "sha256": "b5cf0483a5f14553d53517657d251dd6e56ef9e1592d9cdd7fcf61458522d80b"
+      },
+      {
+        "path": "tests/opencode-plugin/b1-generation-coordinator.test.mjs",
+        "sha256": "858f2275bfb441caa0bd459d00b7a82db1b7a1f5a165a597be5bd1b47ee7931d"
+      },
+      {
+        "path": "tests/opencode-plugin/b1-redaction.test.mjs",
+        "sha256": "8bf6aac076b0f9e3a3bfc8d0bb7d260c3f08af3b4dd969d9dd27822e90557fc3"
+      },
+      {
+        "path": "tests/opencode-plugin/fleet-runner.test.mjs",
+        "sha256": "511ca829d6ef936b66e26feae3ea8eb6753f0ebfb8c234e5371fa1fca0928bc7"
+      },
+      {
+        "path": "tests/opencode-plugin/persisted-surface.test.mjs",
+        "sha256": "c5ec69ff109d63dd3e453971daa0a7daa589ed10dcb090e5bf15b5207c85ff1c"
+      },
+      {
+        "path": "tests/opencode-plugin/plugin.test.mjs",
+        "sha256": "702535ed9dd63d08ad5e689bdfe8d2ddd0fd197af9fb37663c3e0a0c3ec8fdb8"
+      },
+      {
+        "path": "tests/p2p/AuthenticationHandshake.test.ts",
+        "sha256": "7a98def47cad71361cbc7853cd29a0b071688798341448e01c0ec706f65fef61"
+      },
+      {
+        "path": "tests/p2p/ConnectionManager.test.ts",
+        "sha256": "d2d11b6cafb3221dd0c00929a24979687cffddf83198bd08812f76b4f5939560"
+      },
+      {
+        "path": "tests/p2p/DeviceDiscovery.test.ts",
+        "sha256": "514056dcd25d0069ea5ca88ea0fd458691a8dd29ebf59318db84a9e9507bd6b4"
+      },
+      {
+        "path": "tests/p2p/Libp2pProvider.test.ts",
+        "sha256": "7100ad278bff32cb58fe4b64688ecf73a9152ef03ea3d6fb088dedaec1751a87"
+      },
+      {
+        "path": "tests/p2p/NATTraversal.test.ts",
+        "sha256": "83368fd5d85c7826aa8410aa684410beed3f56b4930cf4f5c667ad2e91ad34e7"
+      },
+      {
+        "path": "tests/p2p/SecureChannel.test.ts",
+        "sha256": "60af97cafb74239fa243bf89d77882184d351f61804963d7741bffdc09b5ccc3"
+      },
+      {
+        "path": "tests/p2p/boot-robustness.test.ts",
+        "sha256": "9cd5c702c70d8edd31f8ee02192bd52c226c4fc652db794f1055bafcc21ac7ae"
+      },
+      {
+        "path": "tests/p2p/connection-dial-policy.test.ts",
+        "sha256": "327e6e82b4171a5121412ab8212391b9ba7f6853907c35718fef301916374414"
+      },
+      {
+        "path": "tests/p2p/connection-heartbeat.test.ts",
+        "sha256": "54ea62dee01b988bcb2e200a0ff51dc295c8df6dd94709696d83e007d91b38e4"
+      },
+      {
+        "path": "tests/p2p/discovery-multiaddr.test.ts",
+        "sha256": "30c00a14d6ad4e5c71536200db91cd1518a92e729e91e8149e47ca271acfb654"
+      },
+      {
+        "path": "tests/p2p/endpoint-book.test.ts",
+        "sha256": "6371337c23d85a45f23d4b5e26de3ba80681e2dd663f71eb2f6e10cef691aea8"
+      },
+      {
+        "path": "tests/p2p/handshake-branches.test.ts",
+        "sha256": "6148f63343ce067336406766e7640b96af776db64c31c30680f527504a20bc68"
+      },
+      {
+        "path": "tests/p2p/in-memory-transport.test.ts",
+        "sha256": "13b0248698a3ed2f2c3ce6952fa8b0984971c1d9bc4badd42cbaa62120b2dafa"
+      },
+      {
+        "path": "tests/p2p/keying-canonicalization.test.ts",
+        "sha256": "e58c03e97fb79ee81897a23159e474b9cfd5dfb461538bb4626bc04b6c50593c"
+      },
+      {
+        "path": "tests/p2p/lan-discovery.test.ts",
+        "sha256": "2bf177a3fb69be2f7a09e6758c4e38e9bcfefca471d054688b2ffaa1e68cb1b6"
+      },
+      {
+        "path": "tests/p2p/mebular-relay-unlimited.test.ts",
+        "sha256": "61e3ed767b26580f17347241f0f50622ba13e64c50e2c8a46208931e78840c3e"
+      },
+      {
+        "path": "tests/p2p/nat-holepunching.test.ts",
+        "sha256": "c9e477b66d5720ff0092159c7a83900fa9c72f3e6db718f0c4aa7d2b74c5f2bc"
+      },
+      {
+        "path": "tests/p2p/net-endpoints-broadcast.test.ts",
+        "sha256": "292a6a71c6d37602143350d5ddc3aaa2e2af0861c3624264045f22367073c157"
+      },
+      {
+        "path": "tests/p2p/relay-internalization.test.ts",
+        "sha256": "0b9385cfd820a3c6b5a6e657f5eaa37133c87d6c82d7fa41abee91beaf35b080"
+      },
+      {
+        "path": "tests/p2p/relay-policy.test.ts",
+        "sha256": "7eeac07b221e373eabdb01f4f835956c2e537938d3a63ea31e153e2c2f959c44"
+      },
+      {
+        "path": "tests/p2p/relay-role.test.ts",
+        "sha256": "a376d50d51edd6c47a66e6d76728d0e1959dbd5167a0a57572800a3de0544a2d"
+      },
+      {
+        "path": "tests/release/branches.test.mjs",
+        "sha256": "96a40bf39e5335b466940cac00d38ce2b303f1e82def7689b7f3c901a93c3b26"
+      },
+      {
+        "path": "tests/release/capability-perf-harness.test.mjs",
+        "sha256": "490023a5865ab2f0574bbb67987d58c1d98a4b0ef382bd31a7177952a03becf1"
+      },
+      {
+        "path": "tests/release/version-ssot.test.mjs",
+        "sha256": "ffba5116fbc615f45b104a5f7bd7d8f41ab96856fcf9967dbf156b711036c817"
+      },
+      {
+        "path": "tests/release/visibility.test.mjs",
+        "sha256": "8231d6b15f933f40c073f457f6033ca51d303eb8511d4b374b69030b17b6ff02"
+      },
+      {
+        "path": "tests/service/service.test.ts",
+        "sha256": "79301820f05fbbd75f04848f00f942cff80d9e9232224b8a04664e7f0383933d"
+      },
+      {
+        "path": "tests/service/windows-service.test.ts",
+        "sha256": "90bcfbe46c5a342f90de9cc8d712806f66a3839f91143d3cbd86c20b570bb5cb"
+      },
+      {
+        "path": "tests/service/windows-spawn-options.test.mjs",
+        "sha256": "56feca3ea6561844b47841eb1e8d5ef5932d7f49202587c41c5c4eadabb9f9e8"
+      },
+      {
+        "path": "tests/storage/JsonFileStorage.test.ts",
+        "sha256": "755ae65eeb8017f618e1d9c460b943426e359cc8dc697b44ca412fef86aecdf3"
+      },
+      {
+        "path": "tests/storage/MemoryStorage.test.ts",
+        "sha256": "3f8de4d4c6c443b1e0f405e6cde779102dbc19e8b24ce8f248d687d4e56d12a8"
+      },
+      {
+        "path": "tests/storage/ab-core.test.ts",
+        "sha256": "402a0550fe9ce0b312f82765b7d90a3caca69ad720516a7b4b5d72e5a7c518a0"
+      },
+      {
+        "path": "tests/storage/ab-integration.test.ts",
+        "sha256": "3b44789de09da39a82744d635cd362bfb144d9e61971452f4a64c9d413ef6c7e"
+      },
+      {
+        "path": "tests/storage/ab-multiprocess.test.ts",
+        "sha256": "956b58e7a617d51c2a9d978829f31456a6ba789d06e066e94256857939a11741"
+      },
+      {
+        "path": "tests/storage/ab-persistence.test.ts",
+        "sha256": "5485597dcc128cdc0a6f45b3515a7ec924437b65e9e68b9fad57704363feb357"
+      },
+      {
+        "path": "tests/storage/adapters.test.ts",
+        "sha256": "813925bcbe8269fe6e1c5802cd8da0d788da9068b39391d475721f4948647531"
+      },
+      {
+        "path": "tests/storage/at-rest-encryption.test.ts",
+        "sha256": "a3ca5ccf631a3648e84a66a3a67c6cfcc986a7fb251ad96bb497333b70167c27"
+      },
+      {
+        "path": "tests/storage/memory-storage-filters.test.ts",
+        "sha256": "d012db99b5d5c484e538b37347eb878930730386799248104c8170ba2c99e07d"
+      },
+      {
+        "path": "tests/storage/sqlite-at-rest.test.ts",
+        "sha256": "830e84ea04d49f9e28d59314ae009e10d98ff728f1e1d35dd55e11910834bbf5"
+      },
+      {
+        "path": "tests/storage/sqlite-namespace-index.test.ts",
+        "sha256": "b2751cd74f546553dff59d4fc6f797179f445b41853618ede267b80f81421dfb"
+      },
+      {
+        "path": "tests/storage/sqlite-provider.test.ts",
+        "sha256": "3957f249456ff82ae94f7edb2dfb357de87f6062ea6a3d287c98c556ab27142a"
+      },
+      {
+        "path": "tests/sync/SyncManager.test.ts",
+        "sha256": "1f909264bdfd1ab4a87325ba12c460fec4dd70b99ea33df91b8efc07db6cd104"
+      },
+      {
+        "path": "tests/sync/TrustChain.test.ts",
+        "sha256": "76c8574b45c00d9a50e7606e8cc5788ce80a1518d6edf36a6a932acfad518616"
+      },
+      {
+        "path": "tests/sync/anti-entropy.test.ts",
+        "sha256": "0d34a86e33e565a383da4869792512715f3c7166bdc2f7c926e4dfc7c0d47104"
+      },
+      {
+        "path": "tests/sync/apply-edges.test.ts",
+        "sha256": "1058b813ac9607ddc4c1c341c5658e3d7032e8f338de57a781bb7b01bfcbc2f2"
+      },
+      {
+        "path": "tests/sync/apply.test.ts",
+        "sha256": "fffd713135caabe1006b90ad2f82474ae826485bc1ce7f6d746a8532a2d39109"
+      },
+      {
+        "path": "tests/sync/cert-chain.test.ts",
+        "sha256": "52e2dba3b055ce4fa12fc428444983eff8a5d85907ebd7fc3a91db995c53b2f4"
+      },
+      {
+        "path": "tests/sync/cloud-device-names.test.ts",
+        "sha256": "5d7a852cc9a3325275075388db21b472ebe57b652b0262dfe6704c401d09d079"
+      },
+      {
+        "path": "tests/sync/convergence-fingerprints.test.ts",
+        "sha256": "3d84d73e44fa1b9e22fbe952d7eb8d6b47ce3702730f6e722749fcf42ac1e3fc"
+      },
+      {
+        "path": "tests/sync/convergence-monitor.test.ts",
+        "sha256": "5874a5efc96384183ffd8ecaac96b9130f38fd48d28dd8a26d50844f05692ea8"
+      },
+      {
+        "path": "tests/sync/device-restore.test.ts",
+        "sha256": "89331edd20c41d664bea3d3427a9773bbca74333e7ce0f632543cbd85fa5136e"
+      },
+      {
+        "path": "tests/sync/display-name-parity.test.mjs",
+        "sha256": "d20654b02e6a3e98becc84f5a23eddf99baa5c20d502b47b9edeb45fc7b066cc"
+      },
+      {
+        "path": "tests/sync/drop-counters.test.ts",
+        "sha256": "b0c18abba4c7362e85494ef696db1ecd83af1b87c33c9370c41a1822d229fb7f"
+      },
+      {
+        "path": "tests/sync/event-trust-revocation.test.ts",
+        "sha256": "213ea0943acdb1bfceaad80177541d6cff20b399e97e7a2ae480ba8bb58409a4"
+      },
+      {
+        "path": "tests/sync/fault-injection.test.ts",
+        "sha256": "f0865b94eb1fb123132068098289d22ab6cd20d100dcb054e6e1050defe8dca9"
+      },
+      {
+        "path": "tests/sync/handoff.test.ts",
+        "sha256": "6aaffceaefa81e1310cff174a43d6a4b44ec754ef895630c39539ea9ccf8fc89"
+      },
+      {
+        "path": "tests/sync/namespace-config-wiring.test.ts",
+        "sha256": "9f91004468d8fde1a3700838ac97ac57f66adacf706e4399b91330c768990a0c"
+      },
+      {
+        "path": "tests/sync/namespace-declare.test.ts",
+        "sha256": "0166264f0274a9748d5a255d7440a76ed7500d17b91fbfb168971c71ea0c1ac1"
+      },
+      {
+        "path": "tests/sync/namespace-selective-sync.test.ts",
+        "sha256": "b427f379a37cafcb506e7111c9648bc1d8f95a91e9d7322b19e2cb8b69d566c0"
+      },
+      {
+        "path": "tests/sync/namespace-watermarks.test.ts",
+        "sha256": "0a0ecb65289ebec825841a7a76c2840b3aa21940e850888b84aec861aaf5393c"
+      },
+      {
+        "path": "tests/sync/net-endpoints.test.ts",
+        "sha256": "e85aa67a85545d04d5ab100e5833519d861e47a783723ed86154c4386a69f8a7"
+      },
+      {
+        "path": "tests/sync/peer-frames.test.ts",
+        "sha256": "7c3028cce3826439f3cfb7f6cad3ec573107878a05cdcccac255ca07decfa9d2"
+      },
+      {
+        "path": "tests/sync/policy-invariants.test.ts",
+        "sha256": "fd893b8237f9365003d52575e12b87d9d2ba107f278009fd679bc5d083d5e438"
+      },
+      {
+        "path": "tests/sync/push-on-write.test.ts",
+        "sha256": "ef944ca55a3861b9caa4d70d594830240be2cfe894af9ca176478ccfb2544813"
+      },
+      {
+        "path": "tests/sync/rejoin.test.ts",
+        "sha256": "06788338e65695dbae8904f014d12f139616d44348b2166bebd2750d83288e15"
+      },
+      {
+        "path": "tests/sync/retention-constraint.test.ts",
+        "sha256": "a2e082d159f60bc84d0a35ef14ea7fb6dd843610efc1513356c97e865b4a847c"
+      },
+      {
+        "path": "tests/sync/security-tier.test.ts",
+        "sha256": "1297d8ee593e52e5075f62e86a48d49d9f6ed1efe3a17d13969dddfde59fc6a0"
+      },
+      {
+        "path": "tests/sync/session-queue-isolation.test.ts",
+        "sha256": "9e95ccadedd1f16f204363d5818546dffebf07a4d348ebf2dc0e06adba2781b7"
+      },
+      {
+        "path": "tests/sync/snapshot-sync.test.ts",
+        "sha256": "35d0b59d2f0754a4a6a30c4b6b38adbfba0d620b5c6c96813a8454a1726256a2"
+      },
+      {
+        "path": "tests/sync/subscription-autonomy.test.ts",
+        "sha256": "5bafe20b0cd25de769e0b043dc66f866bb62efc595271e44c4ea5cce8ef77700"
+      },
+      {
+        "path": "tests/sync/subscription-fuzz.test.ts",
+        "sha256": "d33f8f41c836e6471eecd41b53a8096cdcfcbf2880767416564dade069060b8d"
+      },
+      {
+        "path": "tests/sync/subscription-policy.test.ts",
+        "sha256": "5f0b73fe5816e32c69940ffe23fd34ed2f131f3d8113279766842d10fbad31d2"
+      },
+      {
+        "path": "tests/sync/sync-state-persistence.test.ts",
+        "sha256": "18cd4dc9f168befafd717d5a634207caa179cb33822138df8db7e6952eff3643"
+      },
+      {
+        "path": "tests/sync/wan-hardening.test.ts",
+        "sha256": "c488253439233771131f62615a59e64e6852db6d309e6810932f28051fd76720"
+      },
+      {
+        "path": "tests/wan/mcp-cross.test.mjs",
+        "sha256": "14b8d1e51648efedde537cab3955d3c02badf57ea105f34b9a7ebaec3ce13bcd"
+      },
+      {
+        "path": "tests/wan/preflight.test.mjs",
+        "sha256": "da6e8aa1d0485878fcdc14c74ab0aba2b2ef0181b07386678db0e9a01db6b933"
+      }
+    ],
+    "note": "All repo Jest test files are sha-pinned at the frozen tree; expected test counts are signed only for the 15 evidence-counted suites (272 tests) from the real clean run. Other suites are outside this evidence slice."
+  },
+  "zeroChangeProtectedFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "sha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "expectedSha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "expectedSha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "expectedSha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+      "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "expectedSha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "expectedSha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "expectedSha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "expectedSha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "expectedSha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+    },
+    {
+      "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "sha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "expectedSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2"
+    },
+    {
+      "path": "tests/mcp/memory-capability-ab.test.mjs",
+      "sha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "expectedSha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+    }
+  ],
+  "zeroChangeProtectedFilesSha256Array": [
+    "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+    "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+    "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+    "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+    "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+    "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+    "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+    "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+    "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+  ],
+  "zeroChangeProtectedFilesCombinedRootSha256": "b6a8564e68da65dda116e1d7309c7dbbdf78729ff6086c2604ced8e34b2c7e32",
+  "zeroChangeProtectedFilesCombinedRootSha256Semantics": "sha256(canonicalJsonStrict(zeroChangeProtectedFiles sorted by path mapped to {path, sha256}))",
+  "zeroChangeProtectedLedger": {
+    "path": "scripts/evidence/zero-change-protected-files.json",
+    "sha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+    "count": 10,
+    "rolePolicySha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+    "integrationTestSha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+    "integrationTestReverseProjectionSha256": "4545141217799aad441e8a8f6db8420b155206f786f8e6f386b720f9dd48a6e9"
+  },
+  "frozenDocs": [
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+      "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8"
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json",
+      "sha256": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8"
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json",
+      "sha256": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff"
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json",
+      "sha256": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r12-redaction-b1-rules-1.json",
+      "sha256": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c"
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-tuple-allowlist-v1.json",
+      "sha256": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e"
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-normalization-vectors.json",
+      "sha256": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae"
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-hmac-canonical-vectors.json",
+      "sha256": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9"
+    }
+  ],
+  "pins": [
+    {
+      "path": "packages/memory-runtime/package.json",
+      "sha256": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699"
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "sha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7"
+    }
+  ],
+  "pinMigrationLedger": {
+    "path": "docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json",
+    "sha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+    "n1Completed": true,
+    "changedFilesCount": 71,
+    "honestN1BlobMatches": 71,
+    "honestN1BlobTotal": 71,
+    "n1TipCommit": "ca48adbe4a2a6682ba98ed07ca053c680389cdb7",
+    "n1SummaryPath": "docs/design/0.4.0-unified-lexicon/n1/n1-verification-summary.json",
+    "n1SummarySha256": "7f0bf6f0f42adf282fa0c608bebb6861620f3379321802317564ae0c573c95e9",
+    "g0hExternalPinMigrationLedgerSha256FromContractManifest": "7ca04a9801b56a130cd9602f2bde180a3c46d1f3f3a806916f079143140a1421",
+    "n1ProtectedManifestPath": "scripts/evidence/n1-protected-manifest.mjs",
+    "n1ProtectedManifestSha256": "f4cbdd5760ac23fbcf9a064cc00d0bd3ec1a6fbf928fcccd8f50042d1ca52e5f",
+    "note": "In-repo N1-completed pin/naming migration ledger (71 changedFiles, sha256AfterN1 71/71 match N1 tip ca48adbe git blobs, u2Refresh/u3Refresh and historical evidenceCommitSemantics preserved). The external G0-H/pin-migration-ledger.json is recorded by the frozen contract manifest digest 7ca04a98…; it is not a repo file."
+  },
+  "pinMigrationLedgerSha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+  "pinMigrationLedgerPath": "docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json",
+  "namingMappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+  "namingMappingTablePath": "scripts/evidence/n1-naming-mapping-table.json",
+  "namingMappingTableSummary": {
+    "totalDistinctSymbolsInventoried": 215,
+    "symbolsToRenameInN1": 189,
+    "symbolsAlreadyGenericKeepName": 26,
+    "collisionsAmongNewNames": 0
+  },
+  "n1HonestHistory": {
+    "ledgerPath": "docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json",
+    "ledgerSha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+    "summaryPath": "docs/design/0.4.0-unified-lexicon/n1/n1-verification-summary.json",
+    "summarySha256": "7f0bf6f0f42adf282fa0c608bebb6861620f3379321802317564ae0c573c95e9",
+    "changedFilesCount": 71,
+    "honestN1BlobMatches": 71,
+    "n1TipCommit": "ca48adbe4a2a6682ba98ed07ca053c680389cdb7",
+    "historicalEvidenceCommitSemanticsPreserved": true,
+    "u2RefreshPreserved": true,
+    "u3RefreshPreserved": true
+  },
+  "postFreezeRuntimeGuard": {
+    "rule": "After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.",
+    "frozenSidecarTsCount": 111,
+    "frozenSidecarAllTsPathsSha256": "5f0747c48084a801e9654f5dad079f300e6ed8afa8dcde7df7814a8d63cf9200",
+    "frozenSidecarAllTsFiles": [
+      {
+        "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+        "sha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/b1-ingest.ts",
+        "sha256": "f0a08708d635fc17dc70bd7063ba341d888d4d15d2120f907abca7feff5fe5ab"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+        "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/candidates.ts",
+        "sha256": "d93aec0daf55a289171eae2871a325a0cd244fcffa5a1faf7c3e7b46e5b09b6c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/capability-client.ts",
+        "sha256": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/config.ts",
+        "sha256": "aaf786f48a75412278333ac6bd7d86f2302c84f32e107969fcc5062e10c7f8fb"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/cue.ts",
+        "sha256": "d94c72cd2c9b9cd3dd316eb828a2fcc1b0d265249560fe218f85d6e87f2e3374"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/deadline.ts",
+        "sha256": "e8f0ae6654f37dbe50ec1e17b439faf0b068a2079b2d44dd40288647dccb900f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/diagnostic-log.ts",
+        "sha256": "b9ab1f4f652bfbd88d1639400bc7ccfd07dda08c055c1aac0b5394379fab69c5"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/discovery.ts",
+        "sha256": "bf18d836724cc4b88e897b3a9dc7127f21d6d491e5623dbe92905605f77fbd70"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/domains.ts",
+        "sha256": "03d19f2dffc5fa2a5d5f72146c134cc9b88a971e0e2d1064fcd5b9aab53b45af"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/effective.ts",
+        "sha256": "85042b8cd88b572bf56e28a578b9bdcb15820468f5f7cd4884d55965d6403880"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/errors.ts",
+        "sha256": "456f7641986f5a78d91d37f69e094fb0e73f6ea092065d1c2597837162ed41bb"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence.ts",
+        "sha256": "ea72b1486d8e8d3f591b8a2d87a2fc49f3a18b3a349469fa4246211b171f8e49"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/blockers.ts",
+        "sha256": "6f6e97b541b166f9a6fa614c63b1840122f20e11fb55cf62eac6aedfb071de3e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/decision.ts",
+        "sha256": "5bd4f058818f5d9031b3e682cedcfe0f7626854b470104bf7e7b3cbdb374b56c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/grammar.ts",
+        "sha256": "be943558538e0e1740bc6544c411a4d6a76e52212999935bb084c920c74e3485"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+        "sha256": "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+        "sha256": "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+        "sha256": "2f945327ee3ce48f839d3d81a1986105a8943e92047e899550a1ff7d84693a5e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+        "sha256": "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+        "sha256": "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+        "sha256": "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+        "sha256": "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+        "sha256": "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+        "sha256": "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+        "sha256": "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+        "sha256": "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+        "sha256": "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+        "sha256": "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+        "sha256": "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+        "sha256": "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+        "sha256": "864f020f437b869103e36512f19fa5ed67be7bf410ee03bffeb0198850d21bd9"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+        "sha256": "7cc8d958ad5c9f0f42f48e4166f61bd493dc270166a4c3d1444ec168ea9fc143"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+        "sha256": "347e212edcc67d9623475b8394770a1ae243ff064311f8e66c4e1ad6055691d4"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+        "sha256": "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+        "sha256": "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+        "sha256": "d32d04ac3c0e7a35d6a774b42ceab98501dfcfc578480e0833c96ad91d7790b0"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+        "sha256": "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+        "sha256": "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+        "sha256": "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts",
+        "sha256": "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/rules.ts",
+        "sha256": "5f304dfce56c53151e0278e989451077dce710322d2464114d7c7107386ee94f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/structure.ts",
+        "sha256": "8beb85d28a959411d47c11eca64f55352e3533b14242d8451cc5e7d7f698139e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+        "sha256": "771f928141816576b5bae8902bf14a299f4fac705266ee863f6ef57a068f8332"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/evidence/types.ts",
+        "sha256": "799678eb974a957e02feb9e155c006ed1e87c77035e8f4b231e8fe5166fe542e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/heuristic.ts",
+        "sha256": "813f75d5bac2577894808e770464e70f01b66089b3426fad67cb351662c68a0c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/hmac-canonical.ts",
+        "sha256": "4c204599dbdd47cb725282adf7a52b58a8feffa2836cb607492ceb9f6f3b3478"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/host-plan.ts",
+        "sha256": "edb05b4d4632d20aaf7e403497e1dd43dab0a99a31416af7fa32802226d8d5e1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/index.ts",
+        "sha256": "088d792222e6887ad6d7c71329a19b2f3beb32c916b825e2215ef2e771ce3837"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference-provider.ts",
+        "sha256": "1bdfa8a118b56e40deafa0b2a1b662adea5755ef54db2e83acda909556da8461"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/engine-installer.ts",
+        "sha256": "e7b7a8864acf88df31b36d37b3939ae49b4c3111fa8b4febb55aa42670a7bf7f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/engine.ts",
+        "sha256": "c30a0b6498929f56a0851618340606f7300cecf523302d80275b259a1f430d49"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/index.ts",
+        "sha256": "231901d929193bf40d07a41cf3adb884eb5beb05d6e443916498f67c8ea33f55"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/manifest.ts",
+        "sha256": "b6e319b5f7fcd141a9b6a47c29c4c0bda1141c0faa878bc1ce8b9ae0f5009a58"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/model-installer.ts",
+        "sha256": "3391a0aa18d276e5e417d90186715054131a47c66640590dc059437895669a85"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/service.ts",
+        "sha256": "d3166a4de11ff8b186bdb975c25c40e9ee2f45bdc7ac806f1405e13d2c9373c5"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/inference/types.ts",
+        "sha256": "77830fd6ae0c979fe70400866af7cced43ffc64b396e68f9cc5240d5245bb66c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/ingest.ts",
+        "sha256": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/internal-objects.ts",
+        "sha256": "8cc796d2d1f1daa9855c49d3063ce4e63d86a808ef984d4bcb00cd2abe05be62"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/intervention-prefetch.ts",
+        "sha256": "417defe616c6d1f8db838a547b89b5abf623036e9632082dcf4c5a417fb1e89a"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/intervention-queue.ts",
+        "sha256": "71400da29686c3f3136000d8120beceff4f3c359ca1ca676bca7975738b2aeb0"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/intervention.ts",
+        "sha256": "730cd2a54db3e66358ec62e037038a23d84e973345a160f2e580f601b5dc2d80"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/lifecycle-gate.ts",
+        "sha256": "0f539f914af18072a29dd20fb86e55bf9952cc9844436a66ba74b7459bd80ea5"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/local-layer.ts",
+        "sha256": "85caf9752508c94b3dd89678eca2f58dd8d6e1d3fffe6b96f9e478034ede554c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/main.ts",
+        "sha256": "d4c6667c9c4f0275d75557bd49054a31493cae231be4ed4e3df76287ca1c7432"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+        "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+        "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
+        "sha256": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox-rotation.ts",
+        "sha256": "f263dedb7f82a4081cb4dce28dc28e4492e9cf735cb0dd2651fcd42b95d93d9f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/async-utils.ts",
+        "sha256": "f3fecde00e8c7df0a9b9ec057c2c0a19c68bd77a5621f7cba2bedaf589d13345"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/codec.ts",
+        "sha256": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/durable-write.ts",
+        "sha256": "45ca4fc76a9b79ea217614948dfc263d9a26514d9bb8a203f50b71ea245d499e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/host.ts",
+        "sha256": "299371b5dc907d9555c58a2a74dba3d286c3ceec1ac5a134813f4c68929de2af"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts",
+        "sha256": "7e06bc1a83d3b7bcfcb9a440e4258cff74b392a43f62240fab5d90e9d0c8b3a1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/intents-revival.ts",
+        "sha256": "8ca76d7a62530c548307086fea865b7143c54d6b6295867cee6db9411d5c39c5"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/intents-rotation.ts",
+        "sha256": "5082823fecf51aa75d94ba98482719e1913e1601d00afcc4af7ce3933373b09f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/items.ts",
+        "sha256": "a1e283aa48b16c607d6ad94376fa1c8b332f21cc3d5801f21b026f5f906e2e64"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/lineage-ops.ts",
+        "sha256": "eaf42dad2136279f71266037e59032a61773ccc8199ffc2b86c3f08aa34d24e7"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/lineage.ts",
+        "sha256": "e48750674faf01a1b79748dec96f4b51d73c0337ddd211d6b7d5bedba033d2a5"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/locks.ts",
+        "sha256": "a0652c7ad539af7f0f2792ed1b3c9f1b0ea84445030b6a7d1dbd6faf98e5adab"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/mutations.ts",
+        "sha256": "1eb5e3c0f2f785c3251df89977fcfa8c3e05e01ceb59efd14fd8e08170c9915e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/normalize-journal.ts",
+        "sha256": "cba4bbf2d00353599b69e8a08bafd8b4fc9b8f64815770e1ff8e220603ae1392"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/paths.ts",
+        "sha256": "3bed990ae758b22b17740d9ad149ac8c01b0aff7a610d6e9f116fc5bd078b91d"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/quiesce-runner.ts",
+        "sha256": "7e0fd5d08e8a0d37110a7ba33a4f844bc71bdf81b8f88606c12804519b7cbf9f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/readers.ts",
+        "sha256": "a930e31eb736bf36fd50ab5c24892c960f3d9fa40319ab1b1e54dd37314e6a5c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/reconcile-hold.ts",
+        "sha256": "5c1125b90f4a40aad9552bccead6630809078251eb90ec4beb8c90c76c4f661b"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/reintent.ts",
+        "sha256": "90f5be71eb6a1cadc708c9a8aafb775d98ba58a7769b8b816af654c10dc23ed3"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/replay.ts",
+        "sha256": "79058eb49bcfea5a95f4a034cef40bfd112062d2bd2a5fc7d92b05ee980bce26"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/state-index.ts",
+        "sha256": "0b4c8bca781324aa8e1fe15463f99da115584a9b7396eeab4dbd025b0f6b84bb"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/types.ts",
+        "sha256": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outbox/worker-host.ts",
+        "sha256": "7c9cbe39201721eb1d3436d0636502db825f742d8993f2373c0976fc063afe33"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/outcome-token.ts",
+        "sha256": "f541a4e2dacdecf9aed813d6b83daf9c2211f9932be8616ac11f020381878c1f"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/policy-store.ts",
+        "sha256": "92a4d85f294fb6180e71ec1c062e466cdf04b7f130f35f5d5510cdd6ca6b54ee"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+        "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/recall.ts",
+        "sha256": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/redaction.ts",
+        "sha256": "337acdcb037943109f3b7ebc67d81666b6679afe6ba78c75e96b181b447c6354"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+        "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/runtime/capability-probe.ts",
+        "sha256": "8298752b5e1db5ba4150e3bfb79b02e0fd6190e98c1c31b774c0169253327565"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/runtime/discovery.ts",
+        "sha256": "5e0502eb88665a50080fc163d8909d32814c7f17d4cb81db2614db23d5515d1a"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/runtime/errors.ts",
+        "sha256": "d392494a526608bc1d73250af54fe83fc1aadff6593f0476352af82be501d8ea"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/runtime/startup.ts",
+        "sha256": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/runtime/types.ts",
+        "sha256": "6f57721eff052ae4e42309488a5da1add88fea52cdeb85910514d48351849a57"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/safe-lock.ts",
+        "sha256": "7cf040060f0b191e5687646fe31e873d2980ac993d01031128f5afc46cd5c733"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/server.ts",
+        "sha256": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/settlement.ts",
+        "sha256": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/start-lock.ts",
+        "sha256": "4019d9f55875a042477d805e15d74fba374fc2c0b1af8cf77082514a5ae8e002"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+        "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/text.ts",
+        "sha256": "bdafd78125c85b34e5f07313ccdedbbc761852d0ce78a5f9dc43aef9c806e823"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/token.ts",
+        "sha256": "5cfda818d87101fe9e60627a640afa2acc89c27c9ca87652fb41038343e4ad6c"
+      },
+      {
+        "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+        "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+      }
+    ],
+    "frozenModuleManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json"
+  },
+  "historicalNote": "scripts/evidence/frozen-module-manifest.preview.json remains a historical U3/pre-freeze input (temporary K=25 recorded before FREEZE-LAYOUT); it is NOT the final layout authority. This formal manifest supersedes it for layout/counts freeze; historical U1/U2/U3 reports keep their temporary-phase descriptions and are reconciled in freeze-layout-verification.json.",
+  "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+  "w2Rev8ResignInputs": {
+    "schemaVersion": "w2-rev8-resign-inputs-v1",
+    "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+    "item1_finalFrozenCommitAndTree": {
+      "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+      "gitTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+      "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+      "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+      "evidenceCommitSemantics": {
+        "runtimeTreeFrozenAtCommit": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+        "runtimeTreeFrozenAtTree": "16406bed283286c311e04d8c60c6ba330c39af3a",
+        "finalEvidenceCommit": "reported separately by Chief session.send; cannot self-embed; W2 rev8 must verify runtime slice unchanged vs frozenRuntimeTreeSha"
+      }
+    },
+    "item2_frozenModulePathsAndHashes": {
+      "frozenModulePathsSorted": [
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+        "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
+      ],
+      "frozenModuleFileSha256Array": [
+        "416e4bb76927ac9e88a0e348dedf4fed0b6541f68674ed2e8ddbed9be3919a40",
+        "5628316a75df730dcd7ac4869c7657810b431f156184163e10876fff903dc3c1",
+        "2f945327ee3ce48f839d3d81a1986105a8943e92047e899550a1ff7d84693a5e",
+        "26de235fe1c71c323aca6d4f891a037672a54469ca42ce0c29fe45b61acdb645",
+        "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb",
+        "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7",
+        "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8",
+        "bf176a939bc4bc6038f6e60c0c3ee7d16154a9c98d8515d502063604e9e8c566",
+        "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563",
+        "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866",
+        "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87",
+        "36e4952df24016dbdefa1913e922ee7f9f2e3ac431e86131f4170019bfac36a3",
+        "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1",
+        "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869",
+        "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc",
+        "864f020f437b869103e36512f19fa5ed67be7bf410ee03bffeb0198850d21bd9",
+        "7cc8d958ad5c9f0f42f48e4166f61bd493dc270166a4c3d1444ec168ea9fc143",
+        "347e212edcc67d9623475b8394770a1ae243ff064311f8e66c4e1ad6055691d4",
+        "1f48f4bccdc0e563ac88bcd0835668418b031f8d8c3cde285a1bd6e827c2da24",
+        "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572",
+        "d32d04ac3c0e7a35d6a774b42ceab98501dfcfc578480e0833c96ad91d7790b0",
+        "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd",
+        "4aa18354ba0160906854cab8efbb1c0ffa4ee1be6c10aad571431714daea0bad",
+        "707b048173afe680a637cac4c164f240960365f1a78e864825b5d4cd82159601",
+        "a86dc4cbb631faf078df6ae699c29675f550237fdfba8fec65e97a6a11e84266"
+      ],
+      "frozenModulePathsSha256": "1b87e8dbf3bc7dc2e4bd013f02ace11d9d76fb27b0ea77c79e50adb3fce4940f",
+      "frozenModuleFilesSha256": "169d8f243cd4316ec6d5f8e0afbd69157cee85169b0fb32d4f85b55b13fc2f68",
+      "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d"
+    },
+    "item3_sidecarRootProof": {
+      "sidecarRootNewTsFilesCount": 0,
+      "sidecarRootTsCount": 45,
+      "sidecarRootTsNamesSorted": [
+        "atomic-json.ts",
+        "b1-ingest.ts",
+        "b1-release-gate.ts",
+        "candidates.ts",
+        "capability-client.ts",
+        "config.ts",
+        "cue.ts",
+        "deadline.ts",
+        "diagnostic-log.ts",
+        "discovery.ts",
+        "domains.ts",
+        "effective.ts",
+        "errors.ts",
+        "evidence.ts",
+        "heuristic.ts",
+        "hmac-canonical.ts",
+        "host-plan.ts",
+        "index.ts",
+        "inference-provider.ts",
+        "ingest.ts",
+        "internal-objects.ts",
+        "intervention-prefetch.ts",
+        "intervention-queue.ts",
+        "intervention.ts",
+        "lifecycle-gate.ts",
+        "local-layer.ts",
+        "main.ts",
+        "model-tuple.ts",
+        "normalization.ts",
+        "outbox-replayer.ts",
+        "outbox-rotation.ts",
+        "outcome-token.ts",
+        "policy-store.ts",
+        "provenance-attestation.ts",
+        "recall.ts",
+        "redaction.ts",
+        "role-policy.ts",
+        "safe-lock.ts",
+        "server.ts",
+        "settlement.ts",
+        "start-lock.ts",
+        "supersede-policy.ts",
+        "text.ts",
+        "token.ts",
+        "trust-score.ts"
+      ],
+      "sidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+      "baselineSidecarRootTsCount": 45
+    },
+    "item4_computedCounts": {
+      "K": 25,
+      "sourceCount86PlusK": 111,
+      "derivedCount4Times86PlusK": 444,
+      "actualSidecarTsCount": 111,
+      "distSidecarJsCount": 111,
+      "distAllFiles": 444,
+      "baseSidecarTsCountWithoutLexicon": 86,
+      "sidecarRootTsCount": 45,
+      "sidecarRootNewTsFilesCount": 0,
+      "sourceFormulaMatchesActual": true,
+      "derivedFormulaMatchesActual": true,
+      "formulaFamilyEvolution": [
+        {
+          "stage": "G0-H preview K=17 historical formula point",
+          "K": 17,
+          "sourceCount86PlusK": 103,
+          "derivedCount4Times86PlusK": 412,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U1 preview K=13 historical formula point",
+          "K": 13,
+          "sourceCount86PlusK": 99,
+          "derivedCount4Times86PlusK": 396,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U2 temporary K=18",
+          "K": 18,
+          "sourceCount86PlusK": 104,
+          "derivedCount4Times86PlusK": 416,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "U3 temporary K=25",
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "sourceMatches": true,
+          "derivedMatches": true
+        },
+        {
+          "stage": "FREEZE-LAYOUT final K=25",
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "sourceMatches": true,
+          "derivedMatches": true
+        }
+      ],
+      "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+    },
+    "item5_jestSuiteHashesAndExpectedCounts": {
+      "perJestSuiteFileSha256AtFrozenTree": {
+        "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts": "372d3a5ea9bc4f4f85fc777ff94dbc06f9938e0ab15e7cc0e370dffbeeccc1fe",
+        "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts": "b342cf6cffd0a10c25260e944119199e130c4995ae686f169c957fa442a2895a",
+        "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts": "f5d13d7bc3fbc28ff5954450d0178989d3fc8a7ba2316b9da7d6b77ad26b08f0",
+        "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts": "e9f309f29b3109f4a6e5d41acec7aa9e2cbb27e2bc34f04e1badcf5a8223095f",
+        "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts": "80e47d7152333eebbbd64f58c541fbe9f146721aadda14aaad7d7b36ec4c459d",
+        "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts": "c0f1896e7ad5bd82fcb773b4aba8acace225370945c83d4dcfe41cac8b46a5d7",
+        "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+        "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts": "3fb4133a237b7de87d8cc25ff05fa7e8eaf672181bb628937cbbcc435906192a",
+        "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts": "25f58e73e9fac3a45bcc1507bbd11ff747b55174f532e554b59077047078c82f",
+        "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts": "28d18e1083f5720c1b071837ac4fdf73f13e61f533b183a410849f8ff52de371",
+        "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts": "d999e1185322aee6111eabceb01e4a4d8ddfeada3a0cb877ca5cbfd8f1beaec0",
+        "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts": "03e54406121becdb3b537ec633eb6199b80e0aa50ef98e0d8d8ad2922eda3582",
+        "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+        "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs": "880212cd3d8d54d57586b75fbcb402af6f7255e7d0bb0ab3e5ec3a682a9ecead",
+        "tests/integration/memory-extraction-b1/verify-runner.test.mjs": "8b0deb90ee00e5cbf2e5cb0817fccf484b0b881c1b0fa162362f53da6e6f6533"
+      },
+      "expectedJestCounts": {
+        "totalExpectedTests": 272,
+        "totalExpectedSuites": 15,
+        "countSemantics": "Expected test counts are the exact executed Jest assertionResults (passed+failed+pending+todo) from a clean --runInBand --json run of the 15 evidence-counted suites; all 15 suites passed with 0 failed/pending/todo. Counts are platform-independent (Linux/macOS/Windows use the same testMatch and source; POSIX mode assertions are platformized per CD-U2-WIN32-POSIX-MODE-20261228 without changing test counts). Raw Jest JSON stays outside the repo. All other repo Jest test files are sha-pinned at the frozen tree but are outside the evidence-counted 272-test universe.",
+        "groups": [
+          {
+            "name": "existing-u1-n1-evidence-7-suites",
+            "expectedTotal": 175,
+            "expectedSuites": 7,
+            "total": 175,
+            "passed": 175,
+            "suites": [
+              3,
+              47,
+              9,
+              3,
+              6,
+              103,
+              4
+            ]
+          },
+          {
+            "name": "u2-control-plane-and-perf-suites",
+            "expectedTotal": 20,
+            "expectedSuites": 2,
+            "total": 20,
+            "passed": 20,
+            "suites": [
+              19,
+              1
+            ]
+          },
+          {
+            "name": "u3-self-learning-suites",
+            "expectedTotal": 39,
+            "expectedSuites": 3,
+            "total": 39,
+            "passed": 39,
+            "suites": [
+              1,
+              16,
+              22
+            ]
+          },
+          {
+            "name": "verify-runner",
+            "expectedTotal": 11,
+            "expectedSuites": 1,
+            "total": 11,
+            "passed": 11,
+            "suites": [
+              11
+            ]
+          },
+          {
+            "name": "integration-memory-extraction-b1",
+            "expectedTotal": 27,
+            "expectedSuites": 2,
+            "total": 27,
+            "passed": 27,
+            "suites": [
+              12,
+              15
+            ]
+          }
+        ],
+        "suites": [
+          {
+            "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+            "expectedTests": 3,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+            "expectedTests": 47,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+            "expectedTests": 9,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-datasheet.test.ts",
+            "expectedTests": 3,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-perf.test.ts",
+            "expectedTests": 6,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
+            "expectedTests": 103,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+            "expectedTests": 4,
+            "group": "existing-u1-n1-evidence-7-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+            "expectedTests": 19,
+            "group": "u2-control-plane-and-perf-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+            "expectedTests": 1,
+            "group": "u2-control-plane-and-perf-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+            "expectedTests": 1,
+            "group": "u3-self-learning-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+            "expectedTests": 16,
+            "group": "u3-self-learning-suites"
+          },
+          {
+            "file": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+            "expectedTests": 22,
+            "group": "u3-self-learning-suites"
+          },
+          {
+            "file": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+            "expectedTests": 12,
+            "group": "integration-memory-extraction-b1"
+          },
+          {
+            "file": "tests/integration/memory-extraction-b1/sidecar-b1-contract.test.mjs",
+            "expectedTests": 15,
+            "group": "integration-memory-extraction-b1"
+          },
+          {
+            "file": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
+            "expectedTests": 11,
+            "group": "verify-runner"
+          }
+        ]
+      },
+      "allJestTestFilesAtFrozenTreeCount": 443,
+      "allJestTestFilesAtFrozenTreeSha256": "11f74164abd2a8dabd962a04965b2c8d5f0a7a8fccd7543b6ef90e6a507baca0"
+    },
+    "item6_zeroChangeProtectedFiles": {
+      "zeroChangeProtectedFilesSha256Array": [
+        "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+        "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+        "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+        "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+        "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+        "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+        "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+        "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+        "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+        "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+      ],
+      "zeroChangeProtectedFilesCombinedRootSha256": "b6a8564e68da65dda116e1d7309c7dbbdf78729ff6086c2604ced8e34b2c7e32",
+      "zeroChangeProtectedFiles": [
+        {
+          "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+          "sha256": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+          "sha256": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+          "sha256": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+          "sha256": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+          "sha256": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+          "sha256": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+          "sha256": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6"
+        },
+        {
+          "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+          "sha256": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22"
+        },
+        {
+          "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+          "sha256": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2"
+        },
+        {
+          "path": "tests/mcp/memory-capability-ab.test.mjs",
+          "sha256": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a"
+        }
+      ]
+    },
+    "item7_contractV4": {
+      "contractV4Sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "contractV4Path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+      "contractV4Bytes": 188621
+    },
+    "item8_n1PinMigrationLedgerAndMappingTable": {
+      "pinMigrationLedgerSha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+      "pinMigrationLedgerPath": "docs/design/0.4.0-unified-lexicon/n1/naming-migration-ledger.json",
+      "namingMappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+      "namingMappingTablePath": "scripts/evidence/n1-naming-mapping-table.json"
+    }
+  }
+}

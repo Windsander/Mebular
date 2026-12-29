@@ -1,0 +1,402 @@
+{
+  "schemaVersion": "freeze-layout-verification-v1",
+  "generatedAt": "2026-12-29T08:29:22.713Z",
+  "status": "final-frozen-layout-v1",
+  "pass": true,
+  "totalChecks": 11,
+  "passedChecks": 11,
+  "failedChecks": [],
+  "errors": [],
+  "frozenModuleManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+  "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+  "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+  "w2Rev8ResignInputsPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json",
+  "w2Rev8ResignInputsFileSha256": "8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba",
+  "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+  "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+  "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+  "gitTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+  "computedCounts": {
+    "K": 25,
+    "sourceCount86PlusK": 111,
+    "derivedCount4Times86PlusK": 444,
+    "actualSidecarTsCount": 111,
+    "distSidecarJsCount": 111,
+    "distAllFiles": 444,
+    "baseSidecarTsCountWithoutLexicon": 86,
+    "sidecarRootTsCount": 45,
+    "sidecarRootNewTsFilesCount": 0,
+    "sourceFormulaMatchesActual": true,
+    "derivedFormulaMatchesActual": true,
+    "formulaFamilyEvolution": [
+      {
+        "stage": "G0-H preview K=17 historical formula point",
+        "K": 17,
+        "sourceCount86PlusK": 103,
+        "derivedCount4Times86PlusK": 412,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U1 preview K=13 historical formula point",
+        "K": 13,
+        "sourceCount86PlusK": 99,
+        "derivedCount4Times86PlusK": 396,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U2 temporary K=18",
+        "K": 18,
+        "sourceCount86PlusK": 104,
+        "derivedCount4Times86PlusK": 416,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "U3 temporary K=25",
+        "K": 25,
+        "sourceCount86PlusK": 111,
+        "derivedCount4Times86PlusK": 444,
+        "sourceMatches": true,
+        "derivedMatches": true
+      },
+      {
+        "stage": "FREEZE-LAYOUT final K=25",
+        "K": 25,
+        "sourceCount86PlusK": 111,
+        "derivedCount4Times86PlusK": 444,
+        "sourceMatches": true,
+        "derivedMatches": true
+      }
+    ],
+    "formulaFamilyEvolutionNote": "Formula family: source = 86 + K; derived = 4 * (86 + K) emitted dist files (js + d.ts + d.ts.map + js.map). Historical checkpoints 99/396 (K=13), 103/412 (K=17), 104/416 (K=18) are preserved; final freeze is K=25 => 111/444."
+  },
+  "frozenModulePathsSorted": [
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/lexicon-view.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts",
+    "packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts"
+  ],
+  "sidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+  "contractV4Sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+  "pinMigrationLedgerSha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+  "namingMappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+  "zeroChangeProtectedFilesCombinedRootSha256": "b6a8564e68da65dda116e1d7309c7dbbdf78729ff6086c2604ced8e34b2c7e32",
+  "expectedJestCounts": {
+    "totalExpectedTests": 272,
+    "totalExpectedSuites": 15,
+    "groups": [
+      {
+        "name": "existing-u1-n1-evidence-7-suites",
+        "expectedTotal": 175,
+        "expectedSuites": 7,
+        "total": 175,
+        "passed": 175,
+        "suites": [
+          3,
+          47,
+          9,
+          3,
+          6,
+          103,
+          4
+        ]
+      },
+      {
+        "name": "u2-control-plane-and-perf-suites",
+        "expectedTotal": 20,
+        "expectedSuites": 2,
+        "total": 20,
+        "passed": 20,
+        "suites": [
+          19,
+          1
+        ]
+      },
+      {
+        "name": "u3-self-learning-suites",
+        "expectedTotal": 39,
+        "expectedSuites": 3,
+        "total": 39,
+        "passed": 39,
+        "suites": [
+          1,
+          16,
+          22
+        ]
+      },
+      {
+        "name": "verify-runner",
+        "expectedTotal": 11,
+        "expectedSuites": 1,
+        "total": 11,
+        "passed": 11,
+        "suites": [
+          11
+        ]
+      },
+      {
+        "name": "integration-memory-extraction-b1",
+        "expectedTotal": 27,
+        "expectedSuites": 2,
+        "total": 27,
+        "passed": 27,
+        "suites": [
+          12,
+          15
+        ]
+      }
+    ]
+  },
+  "u3LayoutCountsConsistency": {
+    "u3LayoutCountsOk": true,
+    "u2LayoutHistoricalOk": true,
+    "u3SummaryCountsOk": true,
+    "u3JestOk": true,
+    "u3LayoutHasFormalRef": true,
+    "formalK": 25,
+    "formalSidecarAllTsCount": 111,
+    "formalDistAllFiles": 444,
+    "u3JestTotal": 272,
+    "u3SummaryNotFinalFreezeHistorical": true
+  },
+  "previewManifestHistoricalOnly": true,
+  "previewManifestPath": "scripts/evidence/frozen-module-manifest.preview.json",
+  "gitHistoryAvailable": true,
+  "n1HonestHistoryOracle": "verified-71-of-71-vs-git-blobs-ca48adbe",
+  "evidenceCommitSemantics": {
+    "status": "runtime-tree-frozen-evidence-commit-reported-separately",
+    "summary": "FREEZE-LAYOUT freezes the runtime code tree at frozenRuntimeCommitSha/frozenRuntimeTreeSha (74d09bc7/16406bed = U3 PR #430 merge main). This manifest and its verification evidence are committed in a later non-runtime evidence commit that adds only manifest/scripts/docs/whitelist/evidence; a commit can never embed its own SHA, so the final evidence commit/tree SHA is reported separately by the FREEZE-LAYOUT author in the Chief session.send report. W2 rev8 must re-sign against that reported final freeze commit/tree while verifying that the runtime/test slice remains byte-identical to frozenRuntimeTreeSha and that sidecar .ts module count stays frozen (K=25, 86+K=111, 4*(86+K)=444, root new .ts=0). PR-4/B1b MUST modify existing frozen .ts modules in-place; adding any new runtime .ts module invalidates this freeze.",
+    "runtimeSliceRule": "packages/memory-runtime/src/**, packages/memory-runtime/tests/**, tests/integration/memory-extraction-b1/**, packages/opencode-plugin/** are unchanged relative to frozenRuntimeCommitSha; FREEZE-LAYOUT changes are limited to manifest/scripts/docs/whitelist/evidence.",
+    "finalEvidenceCommitSha": "reported separately in Chief session.send (cannot self-embed)",
+    "finalEvidenceCommitTreeSha": "reported separately in Chief session.send (cannot self-embed)"
+  },
+  "checks": [
+    {
+      "id": "manifest-status-final-self-hash-and-contract-sha",
+      "pass": true,
+      "detail": {
+        "status": "final-frozen-layout-v1",
+        "freezeDate": "2026-12-29",
+        "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "recomputedManifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+        "contractV4Sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8"
+      }
+    },
+    {
+      "id": "frozen-runtime-commit-tree-and-evidence-semantics",
+      "pass": true,
+      "detail": {
+        "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+        "gitTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+        "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
+        "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
+        "gitHistoryAvailable": true,
+        "gitTreeMatches": true,
+        "evidenceCommitSemantics": {
+          "status": "runtime-tree-frozen-evidence-commit-reported-separately",
+          "summary": "FREEZE-LAYOUT freezes the runtime code tree at frozenRuntimeCommitSha/frozenRuntimeTreeSha (74d09bc7/16406bed = U3 PR #430 merge main). This manifest and its verification evidence are committed in a later non-runtime evidence commit that adds only manifest/scripts/docs/whitelist/evidence; a commit can never embed its own SHA, so the final evidence commit/tree SHA is reported separately by the FREEZE-LAYOUT author in the Chief session.send report. W2 rev8 must re-sign against that reported final freeze commit/tree while verifying that the runtime/test slice remains byte-identical to frozenRuntimeTreeSha and that sidecar .ts module count stays frozen (K=25, 86+K=111, 4*(86+K)=444, root new .ts=0). PR-4/B1b MUST modify existing frozen .ts modules in-place; adding any new runtime .ts module invalidates this freeze.",
+          "runtimeSliceRule": "packages/memory-runtime/src/**, packages/memory-runtime/tests/**, tests/integration/memory-extraction-b1/**, packages/opencode-plugin/** are unchanged relative to frozenRuntimeCommitSha; FREEZE-LAYOUT changes are limited to manifest/scripts/docs/whitelist/evidence.",
+          "finalEvidenceCommitSha": "reported separately in Chief session.send (cannot self-embed)",
+          "finalEvidenceCommitTreeSha": "reported separately in Chief session.send (cannot self-embed)"
+        }
+      }
+    },
+    {
+      "id": "frozen-lexicon-k25-paths-strict-utf8-sort-and-sha256",
+      "pass": true,
+      "detail": {
+        "K": 25,
+        "strictSortedPaths": true,
+        "allUnderLexicon": true,
+        "exactSetMatchesFilesystem": true,
+        "filesShaOk": true,
+        "gitShaOk": true,
+        "frozenModulePathsSha256": "1b87e8dbf3bc7dc2e4bd013f02ace11d9d76fb27b0ea77c79e50adb3fce4940f",
+        "recomputedPathsSha256": "1b87e8dbf3bc7dc2e4bd013f02ace11d9d76fb27b0ea77c79e50adb3fce4940f",
+        "frozenModuleFilesSha256": "169d8f243cd4316ec6d5f8e0afbd69157cee85169b0fb32d4f85b55b13fc2f68",
+        "recomputedFilesSha256": "169d8f243cd4316ec6d5f8e0afbd69157cee85169b0fb32d4f85b55b13fc2f68",
+        "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d"
+      }
+    },
+    {
+      "id": "sidecar-root-45-zero-new-ts-and-all-111-sidecar-ts-unchanged",
+      "pass": true,
+      "detail": {
+        "sidecarRootTsCount": 45,
+        "sidecarRootNewTsFilesCount": 0,
+        "sidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+        "rootEntrySetOk": true,
+        "rootEntryShaOk": true,
+        "rootEntryPathsUniqueCount": 45,
+        "baselineNoNew": true,
+        "sidecarAllTsCount": 111,
+        "sidecarAllTsPathsSha256": "5f0747c48084a801e9654f5dad079f300e6ed8afa8dcde7df7814a8d63cf9200",
+        "sidecarAllTsSetMatchesRuntimeCommit": true,
+        "gitHistoryAvailable": true
+      }
+    },
+    {
+      "id": "computed-counts-k25-111-444-dist-444-root45-and-formula-family",
+      "pass": true,
+      "detail": {
+        "computedCounts": {
+          "K": 25,
+          "sourceCount86PlusK": 111,
+          "derivedCount4Times86PlusK": 444,
+          "actualSidecarTsCount": 111,
+          "distSidecarJsCount": 111,
+          "distAllFiles": 444,
+          "sidecarRootTsCount": 45,
+          "sidecarRootNewTsFilesCount": 0
+        },
+        "actualDistJsCount": 111,
+        "actualDistAllCount": 444,
+        "distSetOk": true,
+        "formulaFamilyOk": true
+      }
+    },
+    {
+      "id": "jest-15-evidence-suites-272-tests-sha-and-cross-platform-counts",
+      "pass": true,
+      "detail": {
+        "totalExpectedTests": 272,
+        "totalExpectedSuites": 15,
+        "groupTotals": {
+          "existing-u1-n1-evidence-7-suites": 175,
+          "u2-control-plane-and-perf-suites": 20,
+          "u3-self-learning-suites": 39,
+          "integration-memory-extraction-b1": 27,
+          "verify-runner": 11
+        },
+        "fileShasOk": true,
+        "allJestTestFilesCount": 443,
+        "allJestTestFilesSha256": "11f74164abd2a8dabd962a04965b2c8d5f0a7a8fccd7543b6ef90e6a507baca0",
+        "allJestGitCount": true,
+        "countSemantics": "Expected test counts are the exact executed Jest assertionResults (passed+failed+pending+todo) from a clean --runInBand --json run of the 15 evidence-counted suites; all 15 suites passed with 0 failed/pending/todo. Counts are platform-independent (Linux/macOS/Windows use the same testMatch and source; POSIX mode assertions are platformized per CD-U2-WIN32-POSIX-MODE-20261228 without changing test counts). Raw Jest JSON stays outside the repo. All other repo Jest test files are sha-pinned at the frozen tree but are outside the evidence-counted 272-test universe."
+      }
+    },
+    {
+      "id": "protected-10-files-sha-root-contract-docs-fixtures-pins-unchanged",
+      "pass": true,
+      "detail": {
+        "protectedCount": 10,
+        "protectedFilesShaOk": true,
+        "protectedLedgerSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+        "protectedLedgerOk": true,
+        "protectedCombinedRootSha256": "b6a8564e68da65dda116e1d7309c7dbbdf78729ff6086c2604ced8e34b2c7e32",
+        "protectedCombinedRootMatchesManifest": true,
+        "frozenDocsOk": true,
+        "fixturesOk": true,
+        "packageAndCiPinsOk": true,
+        "releaseGateStillFalse": true
+      }
+    },
+    {
+      "id": "n1-honest-history-71-of-71-mapping-table-historical-semantics-preserved",
+      "pass": true,
+      "detail": {
+        "n1TipCommit": "ca48adbe4a2a6682ba98ed07ca053c680389cdb7",
+        "n1TipObjectAvailable": true,
+        "changedFiles": 71,
+        "n1BlobMatches": 71,
+        "n1MissingPaths": [],
+        "n1OracleOk": true,
+        "ledgerSha256": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+        "summarySha256": "7f0bf6f0f42adf282fa0c608bebb6861620f3379321802317564ae0c573c95e9",
+        "mappingTableSha256": "32d95a704a1aa5ed6da6c72db54c6f2c344d0d03e58146ebbadc6ac654ec38c6",
+        "n1ProtectedManifestSha256": "f4cbdd5760ac23fbcf9a064cc00d0bd3ec1a6fbf928fcccd8f50042d1ca52e5f",
+        "historicalOk": true,
+        "shasOk": true,
+        "mappingOk": true,
+        "g0hPinLedgerDigestOk": true
+      }
+    },
+    {
+      "id": "post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged",
+      "pass": true,
+      "detail": {
+        "gitHistoryAvailable": true,
+        "runtimeSliceDiffEmpty": true,
+        "runtimeTsSetUnchanged": true,
+        "frozenSidecarTsCount": 111,
+        "frozenModuleManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+        "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+        "frozenManifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+        "pr4InPlaceRule": "After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8."
+      }
+    },
+    {
+      "id": "w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file",
+      "pass": true,
+      "detail": {
+        "itemChecks": {
+          "item1": true,
+          "item2": true,
+          "item3": true,
+          "item4": true,
+          "item5": true,
+          "item6": true,
+          "item7": true,
+          "item8": true
+        },
+        "allItemsPresent": true,
+        "manifestItemsOk": true,
+        "externalDetail": {
+          "path": "docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json",
+          "fileSha256": "8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba",
+          "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+          "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+          "canonicalDeepEqual": true,
+          "itemDeepEqual": true,
+          "extraKeys": [],
+          "missingKeys": [],
+          "externalOk": true
+        },
+        "frozenModuleManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
+        "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+        "frozenModuleManifestSelfSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d"
+      }
+    },
+    {
+      "id": "u3-layout-counts-consistent-with-final-manifest-historical-temporary-descriptions-preserved",
+      "pass": true,
+      "detail": {
+        "u3LayoutCountsOk": true,
+        "u2LayoutHistoricalOk": true,
+        "u3SummaryCountsOk": true,
+        "u3JestOk": true,
+        "u3LayoutHasFormalRef": true,
+        "formalK": 25,
+        "formalSidecarAllTsCount": 111,
+        "formalDistAllFiles": 444,
+        "u3JestTotal": 272,
+        "u3SummaryNotFinalFreezeHistorical": true
+      }
+    }
+  ],
+  "note": "Independent FREEZE-LAYOUT verification from git objects/real tree; requires full git history (74d09bc7/5f55d1d3/ca48adbe) and fails closed when objects are missing. Formal manifest is the sole final layout authority (preview manifest remains historical input). Evidence commit SHA is reported separately because a commit cannot embed its own SHA. Default verify mode is read-only and fails closed on any mismatch with the committed verification JSON (except generatedAt); --write is the explicit author refresh mode."
+}

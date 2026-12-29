@@ -1,0 +1,389 @@
+{
+  "schemaVersion": "freeze-layout-negative-cases-v1",
+  "status": "final-frozen-layout-v1",
+  "pass": true,
+  "totalCases": 15,
+  "passedCases": 15,
+  "failedCases": [],
+  "runnerScript": "scripts/release/verify-memory-extraction-b1.mjs",
+  "verifierScript": "scripts/evidence/freeze-layout-verify.mjs",
+  "verifierMode": "default-read-only-fail-closed (no --write; committed verification file must stay byte-unchanged under tamper)",
+  "note": "Reproducible G1 negative-case evidence run in temporary shared clone; original tree is untouched except writing this evidence JSON. Covers P1-1 external w2 item2/3/5/6/8 + top-level tamper, P1-2 committed verification JSON pass/checks/K/manifest-sha/check-pass tamper (runner + default verifier fail-closed, no overwrite), P2-2 missing git history and sidecarRootTsFiles duplicate path with recomputed self hash.",
+  "cases": [
+    {
+      "id": "positive-control-clean-tree",
+      "target": "control",
+      "mutation": "none",
+      "expected": {
+        "verifierZero": true,
+        "verifierFileUnchanged": true,
+        "runnerZero": true,
+        "runnerManifestWritten": true
+      },
+      "verifier": {
+        "exitCode": 0,
+        "verificationFileUnchanged": true
+      },
+      "runner": {
+        "exitCode": 0,
+        "manifestWritten": true,
+        "pinManifestPathPresent": true
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-item2-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-item2-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"939d2b6a43db7eb0c103bacd673b2656b84fb251a1c9f9c785896934839353cb\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=939d2b6a43db7eb0c103bacd673b2656b84fb251a1c9f9c785896934839353cb\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-item3-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-item3-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"aa5059785b231b0e93a4649b1f95fd36a520851ebbad0434b3d5fd579db4436a\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=aa5059785b231b0e93a4649b1f95fd36a520851ebbad0434b3d5fd579db4436a\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-item5-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-item5-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"9e3521e6632415a780e38fc63559042043ccbc8d9972b95a3987c450c6049330\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=9e3521e6632415a780e38fc63559042043ccbc8d9972b95a3987c450c6049330\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-item6-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-item6-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"cb13927dbb22326ff392e56de79647ada784bf44b137acd60cc433cd9b6f27c3\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=cb13927dbb22326ff392e56de79647ada784bf44b137acd60cc433cd9b6f27c3\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-item8-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-item8-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"ff67823fa113673460b3a738fa6b1faa87eecef43bc935f7267fae447b2cd1b1\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=ff67823fa113673460b3a738fa6b1faa87eecef43bc935f7267fae447b2cd1b1\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-top-level-freeze-date-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-top-level-freeze-date-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"7ee5d04f07a910d867483f25cc910d7f76786c26daee1571f8a237c5888ed830\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": true,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=7ee5d04f07a910d867483f25cc910d7f76786c26daee1571f8a237c5888ed830\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "w2-external-top-level-manifest-file-sha-tamper",
+      "target": "w2-external",
+      "mutation": "w2-external-top-level-manifest-file-sha-tamper: external w2 item/top-level field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"79bd4de81b9f435954b62eb13e47eb4b2a7da4cb1558b5aad3199be8ff2158e1\",\n          \"manifestFileSha256\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": true,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba actual=79bd4de81b9f435954b62eb13e47eb4b2a7da4cb1558b5aad3199be8ff2158e1\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "verification-tamper-pass-false-and-truncated",
+      "target": "verification",
+      "mutation": "verification-tamper-pass-false-and-truncated: committed verification JSON field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_NOT_PASS"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"d2c68531e585f09b0b758165e30a37708aa71d15c2a1ad6f678970cafabcbb37\",\n  \"recomputedVerificationContentSha256\": \"81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989\",\n  \"differingTopLevelKeys\": [\n    \"failedChecks\",\n    \"pass\",\n    \"passedChecks\",\n    \"totalChecks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "74119347ae7d48b7002e4453609a31c43c29a118744b51042b43a1d2397b85ab",
+        "verificationFileShaAfter": "74119347ae7d48b7002e4453609a31c43c29a118744b51042b43a1d2397b85ab"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_VERIFICATION_NOT_PASS\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "verification-tamper-total-checks-and-passed-checks",
+      "target": "verification",
+      "mutation": "verification-tamper-total-checks-and-passed-checks: committed verification JSON field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_COUNTS_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"a0f47db1bafa85054b2aa74ad14818a865b04a9b6444b2d348b4711cbc89d53f\",\n  \"recomputedVerificationContentSha256\": \"81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989\",\n  \"differingTopLevelKeys\": [\n    \"passedChecks\",\n    \"totalChecks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "cf09aef701983c0c1123a34e6880365619ce6dd737a8e8cf3e77567775bba29e",
+        "verificationFileShaAfter": "cf09aef701983c0c1123a34e6880365619ce6dd737a8e8cf3e77567775bba29e"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_VERIFICATION_COUNTS_MISMATCH: total=1 passed=0\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "verification-tamper-computed-counts-k99",
+      "target": "verification",
+      "mutation": "verification-tamper-computed-counts-k99: committed verification JSON field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_COMPUTED_COUNTS_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"b511838b0a7f71cb0646a52c5bddf7ee0632b4aef8993c17fbea12ee0f9695d2\",\n  \"recomputedVerificationContentSha256\": \"81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989\",\n  \"differingTopLevelKeys\": [\n    \"computedCounts\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "20d4079d42704b4b06dc05b69b73b87beda195645a253aaae02bff79eb6f6ac0",
+        "verificationFileShaAfter": "20d4079d42704b4b06dc05b69b73b87beda195645a253aaae02bff79eb6f6ac0"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_VERIFICATION_COMPUTED_COUNTS_MISMATCH\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "verification-tamper-manifest-sha",
+      "target": "verification",
+      "mutation": "verification-tamper-manifest-sha: committed verification JSON field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_MANIFEST_SHA_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"809d1b5724a7495441f8ddc05ec0059e4bd4ba9d80fc7ebb12f7891c9d286bbf\",\n  \"recomputedVerificationContentSha256\": \"81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989\",\n  \"differingTopLevelKeys\": [\n    \"frozenModuleManifestFileSha256\",\n    \"manifestSha256\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "6ca9dcb382b934be64bd98ac32c48cae2f118ff721b358be1c6a6559ca4acd88",
+        "verificationFileShaAfter": "6ca9dcb382b934be64bd98ac32c48cae2f118ff721b358be1c6a6559ca4acd88"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_VERIFICATION_MANIFEST_SHA_MISMATCH\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "verification-tamper-check-failed",
+      "target": "verification",
+      "mutation": "verification-tamper-check-failed: committed verification JSON field tampered",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_VERIFICATION_CHECK_IDS_OR_PASS_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"896c2186b8a4c3b5825f2632e493197dbe5812a78770f726ecc1343b5b601739\",\n  \"recomputedVerificationContentSha256\": \"81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989\",\n  \"differingTopLevelKeys\": [\n    \"checks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "0324d269001055e8bf0a824c80da4abc88e2e423beda810bda020bf9cc898313",
+        "verificationFileShaAfter": "0324d269001055e8bf0a824c80da4abc88e2e423beda810bda020bf9cc898313"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_VERIFICATION_CHECK_IDS_OR_PASS_MISMATCH\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "manifest-sidecar-root-ts-files-duplicate-with-recomputed-self-hash",
+      "target": "manifest",
+      "mutation": "sidecarRootTsFiles duplicate path + recomputed manifest self hash (P2-2 root set check)",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierFileUnchanged": true,
+        "runnerNonZero": true,
+        "runnerManifestWritten": false,
+        "verifierStderrIncludes": "sidecar-root-45-zero-new-ts-and-all-111-sidecar-ts-unchanged",
+        "runnerStderrIncludes": "FREEZE_LAYOUT_MANIFEST_SHA256_MISMATCH"
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"manifest-status-final-self-hash-and-contract-sha\",\n      \"pass\": false,\n      \"detail\": {\n        \"status\": \"final-frozen-layout-v1\",\n        \"freezeDate\": \"2026-12-29\",\n        \"manifestSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\",\n        \"recomputedManifestSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\",\n        \"manifestFileSha256\": \"c31a3954ef6a6b8ffc409440da2386807748ffad2bfef677eee492ea8586d4f3\",\n        \"contractV4Sha256\": \"9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8\"\n      }\n    },\n    {\n      \"id\": \"sidecar-root-45-zero-new-ts-and-all-111-sidecar-ts-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"sidecarRootTsCount\": 45,\n        \"sidecarRootNewTsFilesCount\": 0,\n        \"sidecarRootTsNamesSha256\": \"76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8\",\n        \"rootEntrySetOk\": false,\n        \"rootEntryShaOk\": false,\n        \"rootEntryPathsUniqueCount\": 44,\n        \"baselineNoNew\": true,\n        \"sidecarAllTsCount\": 111,\n        \"sidecarAllTsPathsSha256\": \"5f0747c48084a801e9654f5dad079f300e6ed8afa8dcde7df7814a8d63cf9200\",\n        \"sidecarAllTsSetMatchesRuntimeCommit\": true,\n        \"gitHistoryAvailable\": true\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": false,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": false,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": true,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"c31a3954ef6a6b8ffc409440da2386807748ffad2bfef677eee492ea8586d4f3\",\n        \"frozenModuleManifestSelfSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\"\n      }\n    },\n    {\n      \"id\": \"u3-layout-counts-consistent-with-final-manifest-historical-temporary-descriptions-preserved\",\n      \"pass\": false,\n      \"detail\": {\n        \"u3LayoutCountsOk\": true,\n        \"u2LayoutHistoricalOk\": true,\n        \"u3SummaryCountsOk\": true,\n        \"u3JestOk\": true,\n        \"u3LayoutHasFormalRef\": false,\n        \"formalK\": 25,\n        \"formalSidecarAllTsCount\": 111,\n        \"formalDistAllFiles\": 444,\n        \"u3JestTotal\": 272,\n        \"u3SummaryNotFinalFreezeHistorical\": true\n      }\n    }\n  ],\n  \"errors\": [\n    \"manifest self-hash/status/contract check failed\",\n    \"sidecar root 45 / 111 sidecar ts check failed\",\n    \"w2Rev8ResignInputs completeness check failed\",\n    \"U3 consistency / historical temporary preservation check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
+        "verificationFileUnchanged": true,
+        "verificationFileShaBefore": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43",
+        "verificationFileShaAfter": "88836de5c1992b14ddf518149aff911b7785067783306d41026a4aa28feadc43"
+      },
+      "runner": {
+        "exitCode": 1,
+        "manifestWritten": false,
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: FREEZE_LAYOUT_MANIFEST_SHA256_MISMATCH: expected=6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d actual=c31a3954ef6a6b8ffc409440da2386807748ffad2bfef677eee492ea8586d4f3\n"
+      },
+      "pass": true
+    },
+    {
+      "id": "missing-git-history-fail-closed",
+      "target": "git-history",
+      "mutation": "fresh git init repo without 74d09bc7/5f55d1d3/ca48adbe objects",
+      "expected": {
+        "verifierNonZero": true,
+        "verifierStderrIncludes": "REQUIRED_GIT_HISTORY_OBJECTS_MISSING",
+        "verificationFileUnchanged": true
+      },
+      "verifier": {
+        "exitCode": 1,
+        "stderrHead": "file:///private<temp>/no-history/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: REQUIRED_GIT_HISTORY_OBJECTS_MISSING: frozenRuntimeCommit=false baseline5f55d1d3=false n1TipCa48adbe=false (run freeze-layout-verify with full git history; fail-closed)\n    at fail (file:///private<temp>/no-history/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at file:///private<temp>/no-history/scripts/evidence/freeze-layout-verify.mjs:147:3\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
+        "verificationFileUnchanged": true
+      },
+      "pass": true
+    }
+  ]
+}

@@ -312,7 +312,7 @@ export function validateDeletionLedgerRow(row, previous, index) {
   if (safeStr(row.operationId, 160) === undefined) errors.push('operationId_invalid');
   if (safeStr(row.tombstoneId, 160) === undefined) errors.push('tombstoneId_invalid');
   if (normalizeDomainValue(row.domain) === undefined) errors.push('domain_invalid');
-  if (row.scope !== undefined && !SCOPES.includes(row.scope)) errors.push('scope_invalid');
+  if (!SCOPES.includes(row.scope)) errors.push('scope_invalid');
   if (row.reason !== undefined && !REASONS.includes(row.reason)) errors.push('reason_invalid');
   if (row.event === 'committed') {
     if (!isSafeTime(row.deletedAt)) errors.push('committed_deletedAt_invalid');
@@ -320,6 +320,9 @@ export function validateDeletionLedgerRow(row, previous, index) {
   } else if (row.event === 'delete_intent') {
     if (!isSafeTime(row.requestedAt)) errors.push('intent_requestedAt_invalid');
     if (row.deletedAt !== undefined) errors.push('intent_deletedAt_forbidden');
+  } else if (row.event === 'aborted') {
+    if (row.requestedAt !== undefined) errors.push('requestedAt_only_intent');
+    if (row.deletedAt !== undefined) errors.push('aborted_deletedAt_forbidden');
   }
   if (row.threadId !== undefined && safeStr(row.threadId, 160) === undefined) errors.push('threadId_invalid');
   if (row.actor !== undefined && !_localValidateActor(row.actor)) errors.push('actor_invalid');
@@ -346,6 +349,7 @@ export function validateDeletionLedgerRows(rows) {
   const errors = [];
   let previous = null;
   const opStates = new Map();
+  const opTombstones = new Map();
   for (let i = 0; i < rows.length; i += 1) {
     const result = validateDeletionLedgerRow(rows[i], previous, i);
     if (!result.ok) for (const err of result.errors) errors.push(`row${i}:${err}`);
@@ -353,9 +357,16 @@ export function validateDeletionLedgerRows(rows) {
     if (i > 0 && isPlainObject(row)) {
       const op = row.operationId;
       const state = opStates.get(op) ?? new Set();
+      const isTerminal = row.event === 'committed' || row.event === 'aborted';
+      if (isTerminal && state.has(row.event)) errors.push(`row${i}:duplicate_terminal_event`);
       state.add(row.event);
       opStates.set(op, state);
       if (state.has('committed') && state.has('aborted')) errors.push(`row${i}:operation_committed_and_aborted`);
+      if (isTerminal) {
+        const prevTomb = opTombstones.get(op);
+        if (prevTomb !== undefined && prevTomb !== row.tombstoneId) errors.push(`row${i}:op_tombstone_mismatch`);
+        if (prevTomb === undefined) opTombstones.set(op, row.tombstoneId);
+      }
     }
     previous = row;
   }

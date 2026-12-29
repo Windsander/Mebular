@@ -298,6 +298,9 @@ export function createCapabilityReceiptLedger(options = {}) {
 
   ledger.addPin = function addPin(pin) {
     const p = isPlainObject(pin) ? pin : {};
+    if (!isSafeTime(p.until)) {
+      throw Object.assign(new Error('addPin requires safe integer until'), { code: 'deletion_ledger_unavailable' });
+    }
     const createdAt = isSafeTime(p.createdAt) ? p.createdAt : _localNow(nowFn);
     const payload = omitUndefinedKeys({
       event: 'pin',
@@ -308,7 +311,7 @@ export function createCapabilityReceiptLedger(options = {}) {
       owner: safeStr(p.owner, 160),
       note: safeStr(p.note, 512),
       createdAt,
-      until: isSafeTime(p.until) ? p.until : undefined,
+      until: p.until,
     });
     return ledger.appendRecord(payload);
   };

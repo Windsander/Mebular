@@ -8,7 +8,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox/types.ts",
       "baseSha256AtFrozenRuntime": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579",
-      "approvedSha256": "e2f5837288a5148e8e273386f77aa9ebed161fd6580fbed359b17b9a625c2e6e",
+      "approvedSha256": "a0de27ed89cac3125f3c61fd1200111f0f2bb2668041d1a4bf33eb7bcd6b99bc",
       "slice": "S0",
       "sliceOrder": 1,
       "scopeKind": "sidecar-ts"
@@ -17,31 +17,31 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-receipt-ledger.mjs",
-      "sha256": "bd4541e00ddd0812c3ed24c27f6aa033fa1caedfeeb64dec0ad9459878f6b460",
+      "sha256": "0b8f77c8c53ac760d225156451a66fabebb5df3d23f93143b7f45ef3fba20093",
       "slice": "S0",
       "sliceOrder": 1
     },
     {
       "path": "packages/mcp/src/deletion-ledger.mjs",
-      "sha256": "555f305e5ac4fe148bf6c56d3ba880a685570f32bbc2d3e83b93483ee774e905",
+      "sha256": "082ffae0e61d8f3fdd7bd8315dba3c5900c8ad7c8d295921877131667a16de35",
       "slice": "S0",
       "sliceOrder": 1
     },
     {
       "path": "packages/mcp/src/deletion-origin-v2.mjs",
-      "sha256": "41293deef538958529cd08e3bb34a3abe556e405c8dc855309106141041642a3",
+      "sha256": "c511537392ffce966b830908d366d7d2059116079cba5d26a50dd4578d2db490",
       "slice": "S0",
       "sliceOrder": 1
     },
     {
       "path": "packages/mcp/src/ledger-jsonl.mjs",
-      "sha256": "ea5f069536e61945dcf93ec4ae886a9c6f1a4205ee2cb55f91eb1ae175ea5931",
+      "sha256": "e905bd5204f60c74ae51e1096c0e60c76206d93914d6a7c3aeae325a0a72b1a9",
       "slice": "S0",
       "sliceOrder": 1
     },
     {
       "path": "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs",
-      "sha256": "a244826f83479a8114c70085cb504b395c056b40de410e8c2e2fab4c4a4ce65d",
+      "sha256": "bca98fd48e794999ca3580d13139e53f1ca9e2654210e419fb47a39e8cc63a90",
       "slice": "S0",
       "sliceOrder": 1
     },
@@ -53,13 +53,13 @@
     },
     {
       "path": "tests/mcp/deletion-ledger-core.test.mjs",
-      "sha256": "c885a671dcccba8c802262f43a6a94b4c14c270851dd0599624120fffbad1a4a",
+      "sha256": "47cef967e011851d55781c99ecae12ef179f472d8e137c8d2c3c1f3fce25fbbe",
       "slice": "S0",
       "sliceOrder": 1
     },
     {
       "path": "tests/mcp/deletion-origin-v2-conformance.test.mjs",
-      "sha256": "5fbc9154318212176f45a8e582eb2140b9393cd1f7a75982da5ea7a028976f5d",
+      "sha256": "bd29a28f768cf83e45f3cb5e103667aa225c6ce8f48ad691f7dfb8b1afae133f",
       "slice": "S0",
       "sliceOrder": 1
     }

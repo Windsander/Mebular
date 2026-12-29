@@ -3,6 +3,8 @@ import { describe, it, expect } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import {
   canonicalJsonStrict, encodeLedgerLine, parseLedgerLine, parseLedgerBytes, validateDeletionLedgerRows,
   readLedgerFile, MAX_LEDGER_LINE_BYTES,
@@ -15,7 +17,7 @@ import {
   scopeWatermarkCoversEvent,
 } from '../../packages/mcp/src/deletion-ledger.mjs';
 import {
-  parseV1ScopePlaceholder, parseMalScopeItem,
+  parseV1ScopePlaceholder, parseMalScopeItem, trustedFreshInIncomplete,
 } from '../../packages/mcp/src/deletion-origin-v2.mjs';
 import {
   createCapabilityReceiptLedger, validateReceiptRecord, createReceiptKey, summarizeReceiptRecords,
@@ -104,6 +106,38 @@ describe('ledger-jsonl canonical line / chain primitives', () => {
       const corrupt = readLedgerFile(file, { strictTail: false });
       expect(corrupt.available).toBe(false);
       expect(corrupt.reason).toMatch(/checksum_mismatch|validation_failed/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('rejects missing scope and requestedAt on non-intent rows and duplicate terminals (P1-3)', () => {
+    const meta = encodeLedgerLine({ event: 'meta', recordType: 'deletion', ledgerVersion: 1, schema: 2 }, 0, '0'.repeat(64)).row;
+    const base = { recordType: 'deletion', ledgerVersion: 1, operationId: 'opX', tombstoneId: 'tX', domain: 'user' };
+    const goodIntent = encodeLedgerLine({ ...base, event: 'delete_intent', scope: 'record', requestedAt: 10 }, 1, meta.checksum).row;
+    const noScopeIntent = encodeLedgerLine({ recordType: 'deletion', ledgerVersion: 1, operationId: 'opY', tombstoneId: 'tY', domain: 'user', event: 'delete_intent', requestedAt: 10 }, 1, meta.checksum).row;
+    const noScopeCommitted = encodeLedgerLine({ recordType: 'deletion', ledgerVersion: 1, operationId: 'opZ', tombstoneId: 'tZ', domain: 'user', event: 'committed', deletedAt: 20 }, 1, meta.checksum).row;
+    const abortedWithRequested = encodeLedgerLine({ ...base, event: 'aborted', scope: 'record', requestedAt: 10 }, 2, goodIntent.checksum).row;
+    const abortedWithDeleted = encodeLedgerLine({ ...base, event: 'aborted', scope: 'record', deletedAt: 10 }, 2, goodIntent.checksum).row;
+    const dir = tempDir();
+    try {
+      const write = (name, rows) => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, rows.map((row) => canonicalJsonStrict(row)).join('\n') + '\n', 'utf8');
+        return file;
+      };
+      expect(validateDeletionLedgerRows([meta, goodIntent]).ok).toBe(true);
+      expect(validateDeletionLedgerRows([meta, noScopeIntent]).ok).toBe(false);
+      expect(validateDeletionLedgerRows([meta, noScopeCommitted]).ok).toBe(false);
+      expect(validateDeletionLedgerRows([meta, goodIntent, abortedWithRequested]).ok).toBe(false);
+      expect(validateDeletionLedgerRows([meta, goodIntent, abortedWithDeleted]).ok).toBe(false);
+      expect(readLedgerFile(write('missing-scope-intent.jsonl', [meta, noScopeIntent])).available).toBe(false);
+      expect(readLedgerFile(write('missing-scope-committed.jsonl', [meta, noScopeCommitted])).available).toBe(false);
+      expect(readLedgerFile(write('aborted-requested.jsonl', [meta, goodIntent, abortedWithRequested])).available).toBe(false);
+      // duplicate committed terminal for the same operationId
+      const committedA = encodeLedgerLine({ ...base, event: 'committed', scope: 'record', deletedAt: 20 }, 2, goodIntent.checksum).row;
+      const committedB = encodeLedgerLine({ ...base, tombstoneId: 'tX2', event: 'committed', scope: 'record', deletedAt: 21 }, 3, committedA.checksum).row;
+      expect(validateDeletionLedgerRows([meta, goodIntent, committedA, committedB]).ok).toBe(false);
+      expect(validateDeletionLedgerRows([meta, goodIntent, committedA, { ...committedB, tombstoneId: 'tX' }]).ok).toBe(false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -362,7 +396,54 @@ describe('guard-state CRDT accumulator, incomplete rules, migration, rebuild, co
     expect(() => recordSignedNodeDeletedToGuardState(createEmptyGuardState(0), { id: 'e', type: 'node_deleted', namespace: 'user', vectorClock: { A: -1 }, data: { nodeId: 'n', deletionTime: 1 } }, { bogus: true }, () => 123)).toThrow();
   });
 
-  it('compact() is zero-arg and enforces collector/observation/epoch/window/pending/retention gates', () => {
+  it('interleaved event/mark folds are order-independent including acc and fresh decisions (P1-4)', () => {
+    const m1 = { domain: 'user', reasonCode: 'scope_evidence_lost', now: 100, markedClock: { a: 1 }, unresolvedTombstoneIds: ['t1'], unresolvedScopeIds: [] };
+    const m2 = { domain: 'user', reasonCode: 'scope_evidence_lost', now: 101, markedClock: { b: 2 }, unresolvedTombstoneIds: ['t2'], unresolvedScopeIds: [] };
+    const e = { id: 'ev_settle_t1', type: 'node_deleted', namespace: 'user', author: 'u', data: { nodeId: 't1', deletionTime: 200 } };
+    const foldInterleaved = (ops) => {
+      let gs = createEmptyGuardState(0);
+      for (const op of ops) {
+        gs = op.kind === 'event'
+          ? recordSignedNodeDeletedToGuardState(gs, op.value, null, null)
+          : markNamespaceIncomplete(gs, op.value);
+      }
+      return gs;
+    };
+    const g1 = foldInterleaved([{ kind: 'event', value: e }, { kind: 'mark', value: m1 }, { kind: 'mark', value: m2 }]);
+    const g2 = foldInterleaved([{ kind: 'mark', value: m1 }, { kind: 'mark', value: m2 }, { kind: 'event', value: e }]);
+    const gDup = foldInterleaved([{ kind: 'mark', value: m1 }, { kind: 'mark', value: m2 }, { kind: 'event', value: e }, { kind: 'mark', value: m2 }, { kind: 'event', value: e }]);
+    expect(g2).toStrictEqual(g1);
+    expect(gDup).toStrictEqual(g1);
+    expect(g1.incompleteNamespaces.user.markedClock).toEqual({ b: 2 });
+    expect(g1.incompleteNamespaces.user.unresolvedTombstoneIds).toEqual(['t2']);
+    expect(Object.keys(g1.acc).sort()).toEqual(Object.keys(g2.acc).sort());
+    expect(g1.acc).toStrictEqual(g2.acc);
+    const origin = { v: 1, targetType: 'record', domain: 'user', clientItemId: 'ci_fresh_1', operationId: 'op_fresh_1' };
+    const proof = {
+      mode: 'sync_event', signatureVerified: true, eventAlreadyHeld: false, eventAuthor: 'b', eventVectorClock: { b: 3 },
+      eventKind: 'node_created', targetExistedLocally: false, clientItemSeenBefore: false, targetLocalDeleted: false,
+      causalNewerThanLocal: false, clientItemMatchesLocalLive: false, isDetail: false, allParentsLive: true,
+    };
+    expect(trustedFreshInIncomplete(origin, g1.incompleteNamespaces.user, { proof })).toBe(true);
+    expect(trustedFreshInIncomplete(origin, g2.incompleteNamespaces.user, { proof })).toBe(true);
+    // direct fold permutations with duplicate deliveries must equal shared applyGuardInputs (incl. acc)
+    const evA = { id: 'eA', type: 'node_deleted', namespace: 'user', author: 'u', data: { nodeId: 'nA', deletionTime: 1 } };
+    const evB = { id: 'eB', type: 'node_deleted', namespace: 'user', author: 'u', data: { nodeId: 'nB', deletionTime: 2 } };
+    const refEvents = applyGuardInputs(createEmptyGuardState(0), [evB, evA, evA], [m2, m1, m1], { verifyEventFn: () => true });
+    let inc = createEmptyGuardState(0);
+    inc = markNamespaceIncomplete(inc, m2);
+    inc = recordSignedNodeDeletedToGuardState(inc, evB, null, null);
+    inc = markNamespaceIncomplete(inc, m1);
+    inc = recordSignedNodeDeletedToGuardState(inc, evA, null, null);
+    inc = recordSignedNodeDeletedToGuardState(inc, evB, null, null);
+    inc = markNamespaceIncomplete(inc, m2);
+    expect(inc).toStrictEqual(refEvents);
+    expect(inc.acc.nonMalNodes.user).toEqual(['nA', 'nB']);
+    expect(Array.isArray(inc.acc.tombCands.user)).toBe(true);
+    expect(inc.acc.tombCands.user).toEqual([...inc.acc.tombCands.user].sort());
+  });
+
+  it('compact() is zero-arg and enforces collector/observation/epoch/window/pending/retention gates', async () => {
     const dir = tempDir();
     try {
       let observation = null;
@@ -376,22 +457,22 @@ describe('guard-state CRDT accumulator, incomplete rules, migration, rebuild, co
       ledger.appendIntent({ operationId: 'opOld', tombstoneId: 'tOld', scope: 'record', domain: 'user', reason: 'user_requested', requestedAt: 1 });
       ledger.appendCommitted({ operationId: 'opOld', tombstoneId: 'tOld', scope: 'record', targetType: 'record', recordId: 'rOld', domain: 'user', reason: 'user_requested', deletedAt: 10, origin: { source: 'local' } });
       const collectorMissing = createDeletionLedger({ dataDir: tempDir(), now: () => 1000 });
-      expect(collectorMissing.compact()).toEqual({ purged: 0, blockedReason: 'collector_missing' });
+      expect(await collectorMissing.compact()).toEqual({ purged: 0, blockedReason: 'collector_missing' });
       const baseObs = { nonTerminalBatch: 0, activeOutbox: 0, activeStagingRefs: 0, inFlightWrites: 0, reconcileQueue: 0, activeOrUnreclaimedPins: 0, knownPeerCount: 3, unclosedPeerCount: 0, daemonEpoch: ledger.daemonEpoch };
       observation = null;
-      expect(ledger.compact({ forged: true })).toEqual({ purged: 0, blockedReason: 'observation_invalid' });
+      expect(await ledger.compact({ forged: true })).toEqual({ purged: 0, blockedReason: 'observation_invalid' });
       observation = { ...baseObs, unclosedPeerCount: -1 };
-      expect(ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'observation_invalid' });
+      expect(await ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'observation_invalid' });
       observation = { ...baseObs, daemonEpoch: 99 };
-      expect(ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'epoch_mismatch' });
+      expect(await ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'epoch_mismatch' });
       observation = { ...baseObs, activeOutbox: 1, knownPeerCount: 0 };
-      expect(ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'window_open' });
+      expect(await ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'window_open' });
       observation = { ...baseObs, knownPeerCount: 99 };
-      const early = ledger.compact();
+      const early = await ledger.compact();
       expect(early).toEqual({ purged: 0, blockedReason: 'none_expired' });
       ledger.appendIntent({ operationId: 'opPend', tombstoneId: 'tPend', scope: 'record', domain: 'user', reason: 'user_requested', requestedAt: 2 });
       observation = { ...baseObs };
-      expect(ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'pending_intent' });
+      expect(await ledger.compact()).toMatchObject({ purged: 0, blockedReason: 'pending_intent' });
       // fresh ledger with expired row and closed window purges
       const dir2 = tempDir();
       const nowMs = 1000 + 31 * 24 * 3600 * 1000;
@@ -399,7 +480,7 @@ describe('guard-state CRDT accumulator, incomplete rules, migration, rebuild, co
       l2.initialize(2);
       l2.appendIntent({ operationId: 'opOld2', tombstoneId: 'tOld2', scope: 'record', domain: 'user', reason: 'user_requested', requestedAt: 1 });
       l2.appendCommitted({ operationId: 'opOld2', tombstoneId: 'tOld2', scope: 'record', targetType: 'record', recordId: 'rOld2', domain: 'user', reason: 'user_requested', deletedAt: 10, origin: { source: 'local' } });
-      const purged = l2.compact();
+      const purged = await l2.compact();
       expect(purged.purged).toBe(1);
       const after = readLedgerFile(l2.ledgerPath);
       expect(after.available).toBe(true);
@@ -409,7 +490,55 @@ describe('guard-state CRDT accumulator, incomplete rules, migration, rebuild, co
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  
   });
+
+  it('compact() awaits async collectors; resolve purges and reject yields collector_error without crashing (P1-2)', async () => {
+    const nowMs = 1000 + 31 * 24 * 3600 * 1000;
+    const baseObs = { nonTerminalBatch: 0, activeOutbox: 0, activeStagingRefs: 0, inFlightWrites: 0, reconcileQueue: 0, activeOrUnreclaimedPins: 0, knownPeerCount: 7, unclosedPeerCount: 0, daemonEpoch: 3 };
+    const makeExpired = (dir) => {
+      const l = createDeletionLedger({ dataDir: dir, now: () => nowMs, daemonEpoch: 3, externalWindowCollector: async () => baseObs });
+      l.initialize(2);
+      l.appendIntent({ operationId: 'opA', tombstoneId: 'tA', scope: 'record', domain: 'user', reason: 'user_requested', requestedAt: 1 });
+      l.appendCommitted({ operationId: 'opA', tombstoneId: 'tA', scope: 'record', targetType: 'record', recordId: 'rA', domain: 'user', reason: 'user_requested', deletedAt: 10, origin: { source: 'local' } });
+      return l;
+    };
+    const dir1 = tempDir();
+    const dir2 = tempDir();
+    try {
+      const resolvedLedger = makeExpired(dir1);
+      expect(resolvedLedger.compact.length).toBe(0);
+      expect(await resolvedLedger.compact()).toEqual({ purged: 1, remaining: 1 });
+      expect(readLedgerFile(resolvedLedger.ledgerPath).rows).toHaveLength(1);
+      const rejectedLedger = createDeletionLedger({
+        dataDir: dir2, now: () => nowMs, daemonEpoch: 3,
+        externalWindowCollector: async () => { throw new Error('collector network failed'); },
+      });
+      rejectedLedger.initialize(2);
+      rejectedLedger.appendIntent({ operationId: 'opB', tombstoneId: 'tB', scope: 'record', domain: 'user', reason: 'user_requested', requestedAt: 1 });
+      rejectedLedger.appendCommitted({ operationId: 'opB', tombstoneId: 'tB', scope: 'record', targetType: 'record', recordId: 'rB', domain: 'user', reason: 'user_requested', deletedAt: 10, origin: { source: 'local' } });
+      expect(await rejectedLedger.compact()).toEqual({ purged: 0, blockedReason: 'collector_error' });
+      expect(readLedgerFile(rejectedLedger.ledgerPath).rows).toHaveLength(3);
+      const moduleUrl = pathToFileURL(path.join(process.cwd(), 'packages', 'mcp', 'src', 'deletion-ledger.mjs')).href;
+      const childScript = `
+        import { createDeletionLedger } from ${JSON.stringify(moduleUrl)};
+        import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2-compact-child-'));
+        const l = createDeletionLedger({ dataDir: dir, now: () => 1000, externalWindowCollector: async () => { throw new Error('collector network failed'); } });
+        l.initialize(2);
+        const out = await l.compact();
+        console.log(JSON.stringify(out));
+        fs.rmSync(dir, { recursive: true, force: true });
+      `;
+      const child = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], { encoding: 'utf8', timeout: 30000 });
+      expect(child.status).toBe(0);
+      expect(child.stdout.trim()).toBe('{"purged":0,"blockedReason":"collector_error"}');
+    } finally {
+      fs.rmSync(dir1, { recursive: true, force: true });
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
 });
 
 describe('capability receipt ledger', () => {
@@ -433,6 +562,8 @@ describe('capability receipt ledger', () => {
       expect(ledger.receiptsFor({ clientItemId: 'ci2' })[0]).toMatchObject({ receiptKind: 'internal_object', serverFirstSeenAt: 180 });
       expect(createReceiptKey({ targetKey: 'record:r1', requestId: 'q1' })).toMatch(/^[0-9a-f]{64}$/);
       expect(createReceiptKey({})).toBeUndefined();
+      expect(() => ledger.addPin({ pinId: 'badPin' })).toThrow(/until/);
+      expect(ledger.summary().pinCount).toBe(0);
       ledger.addPin({ pinId: 'pin1', targetKey: 'record:r1', owner: 'cap', createdAt: 100, until: 200 });
       ledger.addPin({ pinId: 'pin2', targetKey: 'record:r2', createdAt: 100, until: 150 });
       expect(ledger.activePins(120).map((p) => p.pinId)).toEqual(['pin1', 'pin2']);

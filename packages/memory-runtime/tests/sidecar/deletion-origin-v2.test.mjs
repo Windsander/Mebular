@@ -526,4 +526,54 @@ describe('deletion-origin-v2 sidecar host (outbox/types.ts) — D1/D2/D3/D4', ()
     expect(host.normalizeEntryView({ scope: 'record', recordId: 'r1', domain: 'user', event: 'committed' }).cls).toBe('narrow');
     expect(host.normalizeEntryView({ scope: 'domain', operationId: 'op', domain: 'user', event: 'delete_intent', requestedAt: 7 }).state).toBe('pending_intent');
   });
+
+  it('prototype injection and custom prototypes are rejected (P1-1 regression)', () => {
+    expect(host.isPlainObject(Object.create({ v: 1 }))).toBe(false);
+    expect(host.isPlainObject(Promise.resolve({}))).toBe(false);
+    expect(host.isPlainObject(new Date())).toBe(false);
+    expect(host.isPlainObject(Object.create(null))).toBe(true);
+    const malicious = JSON.parse('{"__proto__":{"v":1,"targetType":"record","domain":"user","operationId":"evil_proto_op"}}');
+    expect(Object.keys(malicious)).toEqual(['__proto__']);
+    expect(Object.getPrototypeOf(malicious)).toBe(Object.prototype);
+    const cleaned = host.omitUndefinedKeys(malicious);
+    expect(Object.prototype.hasOwnProperty.call(cleaned, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(cleaned)).toBe(Object.prototype);
+    expect(host.buildDeletionOriginV1(malicious)).toBeUndefined();
+    expect(host.buildDeletionScopeV1(malicious)).toBeUndefined();
+    const inheritedOrigin = Object.create({ v: 1, targetType: 'record', domain: 'user' });
+    const parsed = host.parseAdditiveDeletion({ deletionOriginV1: inheritedOrigin }, 'user', 1000);
+    expect(parsed.state).toBe('ignored_version');
+    expect(parsed.malformedOrigin).toBe(false);
+    expect(parsed.deletionOriginV1).toBeUndefined();
+    expect(host.normalizeOrigin(Object.create({ domain: 'user', operationId: 'inherited' })).domain).toBeUndefined();
+    expect(mjsHost.isPlainObject(Object.create({ v: 1 }))).toBe(false);
+    expect(mjsHost.buildDeletionOriginV1(malicious)).toBeUndefined();
+  });
+
+  it('queryDeletionService stays within the <=80-line contract bound in both hosts (P2-1)', async () => {
+    const fs = await import('node:fs');
+    const src = fs.readFileSync('packages/mcp/src/deletion-origin-v2.mjs', 'utf8');
+    const tsSrc = fs.readFileSync('packages/memory-runtime/src/sidecar/outbox/types.ts', 'utf8');
+    const span = (text, marker) => {
+      const lines = text.split('\n');
+      const start = lines.findIndex((line) => line.includes(marker));
+      expect(start).toBeGreaterThanOrEqual(0);
+      let depth = 0;
+      let seen = false;
+      for (let i = start; i < lines.length; i += 1) {
+        for (const ch of lines[i]) {
+          if (ch === '{') { depth += 1; seen = true; }
+          else if (ch === '}') depth -= 1;
+        }
+        if (seen && depth === 0) return i - start + 1;
+      }
+      return -1;
+    };
+    expect(span(src, 'export function queryDeletionService(')).toBeLessThanOrEqual(80);
+    expect(span(tsSrc, 'export function queryDeletionService(')).toBeLessThanOrEqual(80);
+    expect(span(src, 'function _localQueryGuardCheck(')).toBeLessThanOrEqual(80);
+    expect(span(src, 'function _localQueryList(')).toBeLessThanOrEqual(80);
+    expect(span(tsSrc, 'function _localQueryGuardCheck(')).toBeLessThanOrEqual(80);
+    expect(span(tsSrc, 'function _localQueryList(')).toBeLessThanOrEqual(80);
+  });
 });

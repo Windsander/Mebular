@@ -47,8 +47,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"939d2b6a43db7eb0c103bacd673b2656b84fb251a1c9f9c785896934839353cb\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -73,8 +73,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"aa5059785b231b0e93a4649b1f95fd36a520851ebbad0434b3d5fd579db4436a\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -99,8 +99,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"9e3521e6632415a780e38fc63559042043ccbc8d9972b95a3987c450c6049330\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -125,8 +125,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"cb13927dbb22326ff392e56de79647ada784bf44b137acd60cc433cd9b6f27c3\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -151,8 +151,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"ff67823fa113673460b3a738fa6b1faa87eecef43bc935f7267fae447b2cd1b1\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": false,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -177,8 +177,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"7ee5d04f07a910d867483f25cc910d7f76786c26daee1571f8a237c5888ed830\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": true,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -203,8 +203,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": true,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": true,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"79bd4de81b9f435954b62eb13e47eb4b2a7da4cb1558b5aad3199be8ff2158e1\",\n          \"manifestFileSha256\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": true,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenModuleManifestSelfSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -227,10 +227,10 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"3dfcdc807fd122916c3f061a2eb2d7d0ed1fb29d4600091bb955a90af44385bb\",\n  \"recomputedVerificationContentSha256\": \"ea5e7f879d0998c92b3c1bc85cd39b72479cdcea4d1118e4929d83ada6ef9806\",\n  \"differingTopLevelKeys\": [\n    \"failedChecks\",\n    \"pass\",\n    \"passedChecks\",\n    \"totalChecks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"3ce0d65a886f461fdaaacec206a095acfa393c1601dd73cab5fe89ff003ef55b\",\n  \"recomputedVerificationContentSha256\": \"dfa2881c36075db9a32b474ac87a3d7d6d0055cb55f95111361a2c4198188b95\",\n  \"differingTopLevelKeys\": [\n    \"failedChecks\",\n    \"pass\",\n    \"passedChecks\",\n    \"totalChecks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "15c3213f8cae6fb735017756908ab1b14389fa6141a1c7e70301d7feefc92b76",
-        "verificationFileShaAfter": "15c3213f8cae6fb735017756908ab1b14389fa6141a1c7e70301d7feefc92b76"
+        "verificationFileShaBefore": "e0ea36e9310fae6d8f65d0182833d2e00fd83a91b4c1ca54b50bd7aca00fd897",
+        "verificationFileShaAfter": "e0ea36e9310fae6d8f65d0182833d2e00fd83a91b4c1ca54b50bd7aca00fd897"
       },
       "runner": {
         "exitCode": 1,
@@ -253,10 +253,10 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"df484397b70ca6bcd60e20bbe11508c96d455064273b8e8b9d08a39ea2e05ee1\",\n  \"recomputedVerificationContentSha256\": \"ea5e7f879d0998c92b3c1bc85cd39b72479cdcea4d1118e4929d83ada6ef9806\",\n  \"differingTopLevelKeys\": [\n    \"passedChecks\",\n    \"totalChecks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"5c7943c16601879afdb8f3d0a1cac49fb08e2a96c42911f4b71df1c0f684c92b\",\n  \"recomputedVerificationContentSha256\": \"dfa2881c36075db9a32b474ac87a3d7d6d0055cb55f95111361a2c4198188b95\",\n  \"differingTopLevelKeys\": [\n    \"passedChecks\",\n    \"totalChecks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "b5b33dfa64fc5a8790b01c14de3afae924da59d80015e0667aeb925642b6230b",
-        "verificationFileShaAfter": "b5b33dfa64fc5a8790b01c14de3afae924da59d80015e0667aeb925642b6230b"
+        "verificationFileShaBefore": "f31befa712de8a317353458624dc577ffaa075bdc7e6f5e69f945f79dd648b3d",
+        "verificationFileShaAfter": "f31befa712de8a317353458624dc577ffaa075bdc7e6f5e69f945f79dd648b3d"
       },
       "runner": {
         "exitCode": 1,
@@ -279,10 +279,10 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"167d2832eb18d640d3b6805a192e125b1c63dee6fa241b5e138a5528f74e983f\",\n  \"recomputedVerificationContentSha256\": \"ea5e7f879d0998c92b3c1bc85cd39b72479cdcea4d1118e4929d83ada6ef9806\",\n  \"differingTopLevelKeys\": [\n    \"computedCounts\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"a0b19005e804d4dbd7edf0edd12034b25ff9af2315201eee408194f31245c694\",\n  \"recomputedVerificationContentSha256\": \"dfa2881c36075db9a32b474ac87a3d7d6d0055cb55f95111361a2c4198188b95\",\n  \"differingTopLevelKeys\": [\n    \"computedCounts\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "acfde2eb7e2847825825ad8d1dd70bb4a243e63e6bb18273cfe3856437cfc52c",
-        "verificationFileShaAfter": "acfde2eb7e2847825825ad8d1dd70bb4a243e63e6bb18273cfe3856437cfc52c"
+        "verificationFileShaBefore": "f466c952de1c2989eaddc018f613eb81bee6db44acc5ae274b879dd0a9d89cbd",
+        "verificationFileShaAfter": "f466c952de1c2989eaddc018f613eb81bee6db44acc5ae274b879dd0a9d89cbd"
       },
       "runner": {
         "exitCode": 1,
@@ -305,10 +305,10 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"2dd94b792bc3be921e01c3d325a43d2175063530c4ef52d3081d2e4e3a827338\",\n  \"recomputedVerificationContentSha256\": \"ea5e7f879d0998c92b3c1bc85cd39b72479cdcea4d1118e4929d83ada6ef9806\",\n  \"differingTopLevelKeys\": [\n    \"frozenModuleManifestFileSha256\",\n    \"manifestSha256\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"2d922755cfd05f360e016ccd4e306e16200111982f8537182b73ec9b35da56be\",\n  \"recomputedVerificationContentSha256\": \"dfa2881c36075db9a32b474ac87a3d7d6d0055cb55f95111361a2c4198188b95\",\n  \"differingTopLevelKeys\": [\n    \"frozenModuleManifestFileSha256\",\n    \"manifestSha256\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "83d64b1b3441a8279d6e54779596e92b3302a660efd09860053c2fc138315f7f",
-        "verificationFileShaAfter": "83d64b1b3441a8279d6e54779596e92b3302a660efd09860053c2fc138315f7f"
+        "verificationFileShaBefore": "4dbc122dcb38273298cfa8d54fc76467e987ede1012326b300f5c2fa8aa209ab",
+        "verificationFileShaAfter": "4dbc122dcb38273298cfa8d54fc76467e987ede1012326b300f5c2fa8aa209ab"
       },
       "runner": {
         "exitCode": 1,
@@ -331,10 +331,10 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"fe9cff68ea0fca5a02b18790ede28bd28dca60143865d2cb0d54167fb981b556\",\n  \"recomputedVerificationContentSha256\": \"ea5e7f879d0998c92b3c1bc85cd39b72479cdcea4d1118e4929d83ada6ef9806\",\n  \"differingTopLevelKeys\": [\n    \"checks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
+        "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE\",\n  \"committedVerificationFileUnchanged\": true,\n  \"committedVerificationContentSha256\": \"a8e469c2995637312cf8819646f68ab43818a5449e24e2e5b4e59b9c6a5e9cb4\",\n  \"recomputedVerificationContentSha256\": \"dfa2881c36075db9a32b474ac87a3d7d6d0055cb55f95111361a2c4198188b95\",\n  \"differingTopLevelKeys\": [\n    \"checks\"\n  ],\n  \"detail\": \"Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.\"\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "9700bcb57811287bc014052846bb5f13e2136092abf5e4466a75695422166eba",
-        "verificationFileShaAfter": "9700bcb57811287bc014052846bb5f13e2136092abf5e4466a75695422166eba"
+        "verificationFileShaBefore": "193bfd92a19cd0eb097216e06c02b8fdcb40c3533b521afc7ab934c7dabe9d36",
+        "verificationFileShaAfter": "193bfd92a19cd0eb097216e06c02b8fdcb40c3533b521afc7ab934c7dabe9d36"
       },
       "runner": {
         "exitCode": 1,
@@ -359,8 +359,8 @@
         "exitCode": 1,
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"manifest-status-final-self-hash-and-contract-sha\",\n      \"pass\": false,\n      \"detail\": {\n        \"status\": \"final-frozen-layout-v1\",\n        \"freezeDate\": \"2026-12-29\",\n        \"manifestSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\",\n        \"recomputedManifestSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\",\n        \"manifestFileSha256\": \"c31a3954ef6a6b8ffc409440da2386807748ffad2bfef677eee492ea8586d4f3\",\n        \"manifestFileShaPinOk\": false,\n        \"contractV4Sha256\": \"9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8\"\n      }\n    },\n    {\n      \"id\": \"sidecar-root-45-zero-new-ts-and-all-111-sidecar-ts-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"sidecarRootTsCount\": 45,\n        \"sidecarRootNewTsFilesCount\": 0,\n        \"sidecarRootTsNamesSha256\": \"76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8\",\n        \"rootEntrySetOk\": false,\n        \"rootEntryShaOk\": false,\n        \"sidecarDeviationIdentityOk\": true,\n        \"ledgerSidecarApprovedCount\": 1,\n        \"rootEntryPathsUniqueCount\": 44,\n        \"baselineNoNew\": true,\n        \"sidecarAllTsCount\": 111,\n        \"sidecarAllTsPathsSha256\": \"5f0747c48084a801e9654f5dad079f300e6ed8afa8dcde7df7814a8d63cf9200\",\n        \"sidecarAllTsSetMatchesRuntimeCommit\": true,\n        \"gitHistoryAvailable\": true\n      }\n    },\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"c31a3954ef6a6b8ffc409440da2386807748ffad2bfef677eee492ea8586d4f3\",\n        \"frozenManifestSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    },\n    {\n      \"id\": \"w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file\",\n      \"pass\": false,\n      \"detail\": {\n        \"itemChecks\": {\n          \"item1\": true,\n          \"item2\": false,\n          \"item3\": true,\n          \"item4\": true,\n          \"item5\": true,\n          \"item6\": true,\n          \"item7\": true,\n          \"item8\": true\n        },\n        \"allItemsPresent\": true,\n        \"manifestItemsOk\": false,\n        \"externalDetail\": {\n          \"path\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json\",\n          \"fileSha256\": \"8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba\",\n          \"manifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n          \"manifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n          \"canonicalDeepEqual\": false,\n          \"itemDeepEqual\": true,\n          \"extraKeys\": [],\n          \"missingKeys\": [],\n          \"externalOk\": false\n        },\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"c31a3954ef6a6b8ffc409440da2386807748ffad2bfef677eee492ea8586d4f3\",\n        \"frozenModuleManifestSelfSha256\": \"f32ce64ba09bc43801fbcab9af8924c99ce73088a59d6bef85545a5c2243fa56\"\n      }\n    },\n    {\n      \"id\": \"u3-layout-counts-consistent-with-final-manifest-historical-temporary-descriptions-preserved\",\n      \"pass\": false,\n      \"detail\": {\n        \"u3LayoutCountsOk\": true,\n        \"u2LayoutHistoricalOk\": true,\n        \"u3SummaryCountsOk\": true,\n        \"u3JestOk\": true,\n        \"u3LayoutHasFormalRef\": false,\n        \"formalK\": 25,\n        \"formalSidecarAllTsCount\": 111,\n        \"formalDistAllFiles\": 444,\n        \"u3JestTotal\": 272,\n        \"u3SummaryNotFinalFreezeHistorical\": true\n      }\n    }\n  ],\n  \"errors\": [\n    \"manifest self-hash/status/contract check failed\",\n    \"sidecar root 45 / 111 sidecar ts check failed\",\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n    \"post-freeze runtime guard failed\",\n    \"w2Rev8ResignInputs completeness check failed\",\n    \"U3 consistency / historical temporary preservation check failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -399,16 +399,16 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3 actual=dc168af15b3913bcf90d14a955a08cdeee94e61112fc3f91b34d7f1dca0098e1\n    at fail (file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
+        "stderrHead": "file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=76700e476a346d1f5b6cd39cc54ade77327d0bb17754b61505a414924d5835a2 actual=e8a3e63613b0ac6949f12f2016de6ef94487623d812e224a4a8da195144029bf\n    at fail (file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/01-n01/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
         "manifestWritten": false,
-        "stderrHead": "verify-memory-extraction-b1: assertion failed: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3 actual=dc168af15b3913bcf90d14a955a08cdeee94e61112fc3f91b34d7f1dca0098e1\n"
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=76700e476a346d1f5b6cd39cc54ade77327d0bb17754b61505a414924d5835a2 actual=e8a3e63613b0ac6949f12f2016de6ef94487623d812e224a4a8da195144029bf\n"
       },
       "pass": true
     },
@@ -426,16 +426,16 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3 actual=c2f104132d44630d51fdde4862b410f687249fbd8f832914718d41f3a311f9f1\n    at fail (file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
+        "stderrHead": "file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=76700e476a346d1f5b6cd39cc54ade77327d0bb17754b61505a414924d5835a2 actual=ec776ac2bb5535db391230f5f8261840bf21d50c4f29221b1fd4045fe69e196e\n    at fail (file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/02-n02/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
         "manifestWritten": false,
-        "stderrHead": "verify-memory-extraction-b1: assertion failed: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3 actual=c2f104132d44630d51fdde4862b410f687249fbd8f832914718d41f3a311f9f1\n"
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=76700e476a346d1f5b6cd39cc54ade77327d0bb17754b61505a414924d5835a2 actual=ec776ac2bb5535db391230f5f8261840bf21d50c4f29221b1fd4045fe69e196e\n"
       },
       "pass": true
     },
@@ -456,8 +456,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/03-protected10/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_FORBIDDEN_PATH:tests/mcp/memory-capability-ab.test.mjs\n    at fail (file:///private<temp>/new-ledger-cases/03-protected10/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfCheckOrderingAndUniqueness (file:///private<temp>/new-ledger-cases/03-protected10/repo/scripts/evidence/freeze-layout-verify.mjs:1031:31)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/03-protected10/repo/scripts/evidence/freeze-layout-verify.mjs:1148:3)\n    at file:///private<temp>/new-ledger-cases/03-protected10/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -483,8 +483,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/04-k25/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_FORBIDDEN_PATH:packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts\n    at fail (file:///private<temp>/new-ledger-cases/04-k25/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfCheckOrderingAndUniqueness (file:///private<temp>/new-ledger-cases/04-k25/repo/scripts/evidence/freeze-layout-verify.mjs:1031:31)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/04-k25/repo/scripts/evidence/freeze-layout-verify.mjs:1148:3)\n    at file:///private<temp>/new-ledger-cases/04-k25/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -510,8 +510,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/05-local-layer/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH:packages/memory-runtime/src/sidecar/local-layer.ts\n    at fail (file:///private<temp>/new-ledger-cases/05-local-layer/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerSliceAndScope (file:///private<temp>/new-ledger-cases/05-local-layer/repo/scripts/evidence/freeze-layout-verify.mjs:1041:7)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/05-local-layer/repo/scripts/evidence/freeze-layout-verify.mjs:1149:3)\n    at file:///private<temp>/new-ledger-cases/05-local-layer/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -537,8 +537,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/06-sync-third/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH:src/sync/namespacePolicy.ts\n    at fail (file:///private<temp>/new-ledger-cases/06-sync-third/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerSliceAndScope (file:///private<temp>/new-ledger-cases/06-sync-third/repo/scripts/evidence/freeze-layout-verify.mjs:1041:7)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/06-sync-third/repo/scripts/evidence/freeze-layout-verify.mjs:1149:3)\n    at file:///private<temp>/new-ledger-cases/06-sync-third/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -564,8 +564,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/07-scopekind-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH:packages/memory-runtime/src/sidecar/outbox/types.ts\n    at fail (file:///private<temp>/new-ledger-cases/07-scopekind-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerSliceAndScope (file:///private<temp>/new-ledger-cases/07-scopekind-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:1041:7)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/07-scopekind-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:1149:3)\n    at file:///private<temp>/new-ledger-cases/07-scopekind-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -591,8 +591,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/08-sliceorder-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_SLICE_MISMATCH:order-exceeds-highest:packages/memory-runtime/src/sidecar/outbox/types.ts\n    at fail (file:///private<temp>/new-ledger-cases/08-sliceorder-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerSliceAndScope (file:///private<temp>/new-ledger-cases/08-sliceorder-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:1063:37)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/08-sliceorder-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:1149:3)\n    at file:///private<temp>/new-ledger-cases/08-sliceorder-mismatch/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -618,8 +618,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/09-duplicate/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_DUPLICATE_PATH:modifiedFiles\n    at fail (file:///private<temp>/new-ledger-cases/09-duplicate/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfCheckOrderingAndUniqueness (file:///private<temp>/new-ledger-cases/09-duplicate/repo/scripts/evidence/freeze-layout-verify.mjs:1021:47)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/09-duplicate/repo/scripts/evidence/freeze-layout-verify.mjs:1148:3)\n    at file:///private<temp>/new-ledger-cases/09-duplicate/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -645,8 +645,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/10-unsorted/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_UNSORTED:addedNonTsFiles:tests/mcp/deletion-ledger-core.test.mjs\n    at fail (file:///private<temp>/new-ledger-cases/10-unsorted/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfCheckOrderingAndUniqueness (file:///private<temp>/new-ledger-cases/10-unsorted/repo/scripts/evidence/freeze-layout-verify.mjs:1025:20)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/10-unsorted/repo/scripts/evidence/freeze-layout-verify.mjs:1148:3)\n    at file:///private<temp>/new-ledger-cases/10-unsorted/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -672,8 +672,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/11-dotdot/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_PATH_INVALID:packages/../evil.mjs\n    at fail (file:///private<temp>/new-ledger-cases/11-dotdot/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerStructure (file:///private<temp>/new-ledger-cases/11-dotdot/repo/scripts/evidence/freeze-layout-verify.mjs:1011:41)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/11-dotdot/repo/scripts/evidence/freeze-layout-verify.mjs:1146:3)\n    at file:///private<temp>/new-ledger-cases/11-dotdot/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -699,8 +699,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/12-backslash/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_PATH_INVALID:packages\\mcp\\src\\evil.mjs\n    at fail (file:///private<temp>/new-ledger-cases/12-backslash/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerStructure (file:///private<temp>/new-ledger-cases/12-backslash/repo/scripts/evidence/freeze-layout-verify.mjs:1011:41)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/12-backslash/repo/scripts/evidence/freeze-layout-verify.mjs:1146:3)\n    at file:///private<temp>/new-ledger-cases/12-backslash/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -726,8 +726,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/13-ts-suffix/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_ADDED_SUFFIX_INVALID:tests/mcp/evil.TS\n    at fail (file:///private<temp>/new-ledger-cases/13-ts-suffix/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfCheckOrderingAndUniqueness (file:///private<temp>/new-ledger-cases/13-ts-suffix/repo/scripts/evidence/freeze-layout-verify.mjs:1034:56)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/13-ts-suffix/repo/scripts/evidence/freeze-layout-verify.mjs:1148:3)\n    at file:///private<temp>/new-ledger-cases/13-ts-suffix/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -753,8 +753,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/17-added-future/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_SLICE_MISMATCH:order-exceeds-highest:packages/mcp/src/capability-ledgers.mjs\n    at fail (file:///private<temp>/new-ledger-cases/17-added-future/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerSliceAndScope (file:///private<temp>/new-ledger-cases/17-added-future/repo/scripts/evidence/freeze-layout-verify.mjs:1063:37)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/17-added-future/repo/scripts/evidence/freeze-layout-verify.mjs:1149:3)\n    at file:///private<temp>/new-ledger-cases/17-added-future/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -780,8 +780,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/20-stale-modified/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_SLICE_MISMATCH:order-exceeds-highest:packages/memory-runtime/src/sidecar/outbox/types.ts\n    at fail (file:///private<temp>/new-ledger-cases/20-stale-modified/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerSliceAndScope (file:///private<temp>/new-ledger-cases/20-stale-modified/repo/scripts/evidence/freeze-layout-verify.mjs:1063:37)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/20-stale-modified/repo/scripts/evidence/freeze-layout-verify.mjs:1149:3)\n    at file:///private<temp>/new-ledger-cases/20-stale-modified/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -807,8 +807,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/21-n16/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH\n    at fail (file:///private<temp>/new-ledger-cases/21-n16/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerDiskIdentity (file:///private<temp>/new-ledger-cases/21-n16/repo/scripts/evidence/freeze-layout-verify.mjs:1098:56)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/21-n16/repo/scripts/evidence/freeze-layout-verify.mjs:1150:3)\n    at file:///private<temp>/new-ledger-cases/21-n16/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -834,8 +834,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/23-n17-hist/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH\n    at fail (file:///private<temp>/new-ledger-cases/23-n17-hist/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerDiskIdentity (file:///private<temp>/new-ledger-cases/23-n17-hist/repo/scripts/evidence/freeze-layout-verify.mjs:1098:56)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/23-n17-hist/repo/scripts/evidence/freeze-layout-verify.mjs:1150:3)\n    at file:///private<temp>/new-ledger-cases/23-n17-hist/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -861,8 +861,8 @@
         "stderrHead": "file:///private<temp>/new-ledger-cases/25-n18-hist/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_LEDGER_ADDED_SHA_MISMATCH:packages/mcp/src/deletion-origin-v2.mjs\n    at fail (file:///private<temp>/new-ledger-cases/25-n18-hist/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at pfValidateLedgerDiskIdentity (file:///private<temp>/new-ledger-cases/25-n18-hist/repo/scripts/evidence/freeze-layout-verify.mjs:1129:34)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/25-n18-hist/repo/scripts/evidence/freeze-layout-verify.mjs:1150:3)\n    at file:///private<temp>/new-ledger-cases/25-n18-hist/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -888,8 +888,8 @@
         "stderrHead": "{\n  \"error\": \"FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED\",\n  \"pass\": false,\n  \"failedChecks\": [\n    {\n      \"id\": \"post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged\",\n      \"pass\": false,\n      \"detail\": {\n        \"gitHistoryAvailable\": true,\n        \"runtimeDiffWithinApprovedResign\": true,\n        \"fullRepoDiffCovered\": false,\n        \"ledgerModifiedEntryCount\": 1,\n        \"ledgerAddedEntryCount\": 8,\n        \"runtimeSliceDiffEmpty\": true,\n        \"runtimeTsSetUnchanged\": true,\n        \"frozenSidecarTsCount\": 111,\n        \"frozenModuleManifestPath\": \"docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json\",\n        \"frozenModuleManifestFileSha256\": \"6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d\",\n        \"frozenManifestSha256\": \"e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d\",\n        \"pr4InPlaceRule\": \"After FREEZE-LAYOUT: new runtime .ts modules = 0. PR-4/B1b EvidenceSegmenterPort and default adapter MUST be placed in-place inside already-frozen existing .ts modules. K=25, 86+K=111, 4*(86+K)=444, sidecar root .ts=45 and sidecarRootNewTsFilesCount=0 are frozen for W2 rev8.\"\n      }\n    }\n  ],\n  \"errors\": [\n    \"POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:packages/mcp/src/evil-new-unlisted.ts\",\n    \"post-freeze runtime guard failed\"\n  ],\n  \"committedVerificationFileUnchanged\": true\n}\n",
         "stdoutHead": "",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
@@ -914,19 +914,19 @@
       },
       "verifier": {
         "exitCode": 1,
-        "stderrHead": "file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=0000000000000000000000000000000000000000000000000000000000000000 actual=69bc03e547d5e9ae0d6e53cbd479ee2ab3ce5994723fa5e76dedddb2a2383d17\n    at fail (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
+        "stderrHead": "file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=0000000000000000000000000000000000000000000000000000000000000000 actual=bf65eb7b0dfd2d199dd8080d045a00162df15a1be5eb7bf143c5cbd6728cca69\n    at fail (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "verificationFileUnchanged": true,
-        "verificationFileShaBefore": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e",
-        "verificationFileShaAfter": "c7f982ca9bdabe44de3c4d0eeb86cff193ce1534d47ed73d3719e1d32b4bc11e"
+        "verificationFileShaBefore": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45",
+        "verificationFileShaAfter": "7644b981574610a711291b2d1a8341edf935cc5bfa0897a278aff823d36eed45"
       },
       "runner": {
         "exitCode": 1,
         "manifestWritten": false,
-        "stderrHead": "verify-memory-extraction-b1: assertion failed: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3 actual=69bc03e547d5e9ae0d6e53cbd479ee2ab3ce5994723fa5e76dedddb2a2383d17\n"
+        "stderrHead": "verify-memory-extraction-b1: assertion failed: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=76700e476a346d1f5b6cd39cc54ade77327d0bb17754b61505a414924d5835a2 actual=bf65eb7b0dfd2d199dd8080d045a00162df15a1be5eb7bf143c5cbd6728cca69\n"
       },
       "stage1": {
         "verifierExitCode": 1,
-        "verifierStderrHead": "file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=0000000000000000000000000000000000000000000000000000000000000000 actual=fc4d2d67069e6c7c3e31d8a765a179102b5d4668298cf3df0b3eaf340931e4f3\n    at fail (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
+        "verifierStderrHead": "file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69\nfunction fail(msg) { throw new Error(`freeze-layout-verify: ${msg}`); }\n                           ^\n\nError: freeze-layout-verify: POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256_MISMATCH: expected=0000000000000000000000000000000000000000000000000000000000000000 actual=76700e476a346d1f5b6cd39cc54ade77327d0bb17754b61505a414924d5835a2\n    at fail (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:69:28)\n    at loadAndValidatePostFreezeLedger (file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1138:5)\n    at file:///private<temp>/new-ledger-cases/28-n20/repo/scripts/evidence/freeze-layout-verify.mjs:1196:26\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v26.8.1\n",
         "verificationFileUnchanged": true
       },
       "pass": true

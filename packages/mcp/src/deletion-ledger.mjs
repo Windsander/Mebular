@@ -110,11 +110,28 @@ export function createEmptyGuardState(initializedAt = 0) {
   };
 }
 
-function _localSeedAccFromState(state) {
-  const acc = isPlainObject(state.acc) ? _localClone(state.acc) : _localEmptyAcc();
-  for (const field of Object.keys(_localEmptyAcc())) {
-    if (!isPlainObject(acc[field])) acc[field] = {};
+function _localCanonicalizeAccValue(value) {
+  if (Array.isArray(value)) {
+    if (value.every((entry) => typeof entry === 'string')) return _localUniqueSortedStrings(value);
+    return value.map((entry) => _localCanonicalizeAccValue(entry));
   }
+  if (!isPlainObject(value)) return value;
+  const out = {};
+  for (const key of Object.keys(value).sort(_localUtf8Compare)) {
+    out[key] = _localCanonicalizeAccValue(value[key]);
+  }
+  return out;
+}
+
+function _localSeedAccFromState(state) {
+  if (isPlainObject(state.acc)) {
+    const cloned = _localClone(state.acc);
+    for (const field of Object.keys(_localEmptyAcc())) {
+      if (!isPlainObject(cloned[field])) cloned[field] = {};
+    }
+    return _localCanonicalizeAccValue(cloned);
+  }
+  const acc = _localEmptyAcc();
   const incomplete = isPlainObject(state.incompleteNamespaces) ? state.incompleteNamespaces : {};
   for (const [domain, ns] of Object.entries(incomplete)) {
     if (!isPlainObject(ns)) continue;
@@ -147,9 +164,8 @@ function _localSeedAccFromState(state) {
     if (!isPlainObject(clock)) continue;
     acc.validScopeVc[domain] = maxClock(acc.validScopeVc[domain], clock);
   }
-  return acc;
+  return _localCanonicalizeAccValue(acc);
 }
-
 export function ensureAcc(state) {
   const next = _localClone(state);
   if (!isPlainObject(next)) return createEmptyGuardState(0);
@@ -252,7 +268,7 @@ function _localDeriveDomainIncomplete(acc, domain) {
   return {
     domain,
     since,
-    markedClock,
+    markedClock: _localCanonicalizeAccValue(markedClock),
     unresolvedTombstoneIds: uT,
     unresolvedScopeIds: uS,
     reasonCodes,
@@ -282,11 +298,11 @@ export function deriveGuardStateView(state) {
     const wmBase = isPlainObject(acc.wmBase?.[domain]) ? acc.wmBase[domain] : {};
     const validVc = isPlainObject(acc.validScopeVc?.[domain]) ? acc.validScopeVc[domain] : {};
     if (incompleteNamespaces[domain]) {
-      if (Object.keys(wmBase).length > 0) scopeGuardWatermark[domain] = wmBase;
-      if (Object.keys(validVc).length > 0) deferredScopeClocks[domain] = validVc;
+      if (Object.keys(wmBase).length > 0) scopeGuardWatermark[domain] = _localCanonicalizeAccValue(wmBase);
+      if (Object.keys(validVc).length > 0) deferredScopeClocks[domain] = _localCanonicalizeAccValue(validVc);
     } else {
       const merged = maxClock(wmBase, validVc);
-      if (Object.keys(merged).length > 0) scopeGuardWatermark[domain] = merged;
+      if (Object.keys(merged).length > 0) scopeGuardWatermark[domain] = _localCanonicalizeAccValue(merged);
     }
   }
   const out = {
@@ -296,7 +312,7 @@ export function deriveGuardStateView(state) {
     scopeGuardWatermark,
   };
   if (Object.keys(deferredScopeClocks).length > 0) out.deferredScopeClocks = deferredScopeClocks;
-  out.acc = acc;
+  out.acc = _localCanonicalizeAccValue(acc);
   return out;
 }
 
@@ -1225,17 +1241,21 @@ export function createDeletionLedger(options = {}) {
     });
   };
 
-  ledger.compact = function compact() {
+  // Async zero-arg compact: callers (S1 capability-ledgers coordinator) must await this while holding
+  // the shared ledger/coordinator write lock. Awaited collector errors/timeouts resolve to purged:0.
+  ledger.compact = async function compact() {
     if (externalWindowCollector === null) return { purged: 0, blockedReason: 'collector_missing' };
     ledger.refreshIfFileChanged();
     if (!ledger.available) return { purged: 0, blockedReason: 'ledger_unavailable' };
     const epochBefore = ledger.daemonEpoch;
     let observation;
     try {
-      observation = externalWindowCollector();
+      observation = await externalWindowCollector();
     } catch {
       return { purged: 0, blockedReason: 'collector_error' };
     }
+    ledger.refreshIfFileChanged();
+    if (!ledger.available) return { purged: 0, blockedReason: 'ledger_unavailable' };
     if (!isPlainObject(observation)) return { purged: 0, blockedReason: 'observation_invalid' };
     const validation = validateWindowObservation(observation, epochBefore);
     if (!validation.ok) {

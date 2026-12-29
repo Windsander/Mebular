@@ -82,7 +82,9 @@ function _localHasLoneSurrogate(text) {
 }
 
 export function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 export function isSafeInt(value) {
@@ -137,7 +139,12 @@ export function omitUndefinedKeys(value) {
   for (const key of Object.keys(value)) {
     const entry = value[key];
     if (entry === undefined) continue;
-    out[key] = omitUndefinedKeys(entry);
+    Object.defineProperty(out, key, {
+      value: omitUndefinedKeys(entry),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -1270,38 +1277,34 @@ function _localStateOut(ledgerState) {
   return 'healthy';
 }
 
-export function queryDeletionService(query, ctx = {}) {
-  const q = isPlainObject(query) ? query : {};
-  const c = isPlainObject(ctx) ? ctx : {};
-  const rawState = typeof c.ledgerState === 'string' ? c.ledgerState : 'healthy';
-  const stateOut = _localStateOut(rawState);
-  const hasItems = Object.prototype.hasOwnProperty.call(q, 'items');
-  if (hasItems) {
-    if (!Array.isArray(q.items) || q.items.length > 100 || q.items.some((item) => !isPlainObject(item))) {
-      throw _localValidationError('items invalid');
-    }
-    if (stateOut === 'unavailable') {
-      return {
-        httpStatus: 503, status: 'unavailable', code: 'deletion_ledger_unavailable', mode: 'guard_check',
-        ledgerState: 'unavailable', decisions: [], matches: [], committed: [], pendingIntents: [],
-        blocked: true, retryable: true,
-      };
-    }
-    const index = c.index && c.index.all ? c.index : indexViews(c.views ?? []);
-    const guardCtx = { ...(isPlainObject(c.guardCtx) ? c.guardCtx : {}), ledgerState: stateOut };
-    const decisions = q.items.map((item) => {
-      const evaluation = evaluateDeletion(index, item, guardCtx);
-      return {
-        allow: evaluation.action === 'allow',
-        code: evaluation.code ?? 'none',
-        state: evaluation.state ?? evaluation.action,
-      };
-    });
+function _localQueryGuardCheck(q, c, stateOut) {
+  if (!Array.isArray(q.items) || q.items.length > 100 || q.items.some((item) => !isPlainObject(item))) {
+    throw _localValidationError('items invalid');
+  }
+  if (stateOut === 'unavailable') {
     return {
-      httpStatus: 200, status: 'ok', mode: 'guard_check', ledgerState: stateOut,
-      decisions, matches: [], committed: [], pendingIntents: [],
+      httpStatus: 503, status: 'unavailable', code: 'deletion_ledger_unavailable', mode: 'guard_check',
+      ledgerState: 'unavailable', decisions: [], matches: [], committed: [], pendingIntents: [],
+      blocked: true, retryable: true,
     };
   }
+  const index = c.index && c.index.all ? c.index : indexViews(c.views ?? []);
+  const guardCtx = { ...(isPlainObject(c.guardCtx) ? c.guardCtx : {}), ledgerState: stateOut };
+  const decisions = q.items.map((item) => {
+    const evaluation = evaluateDeletion(index, item, guardCtx);
+    return {
+      allow: evaluation.action === 'allow',
+      code: evaluation.code ?? 'none',
+      state: evaluation.state ?? evaluation.action,
+    };
+  });
+  return {
+    httpStatus: 200, status: 'ok', mode: 'guard_check', ledgerState: stateOut,
+    decisions, matches: [], committed: [], pendingIntents: [],
+  };
+}
+
+function _localQueryList(q, c, stateOut) {
   if (q.limit !== undefined && (!isSafeInt(q.limit) || q.limit < 1)) throw _localValidationError('limit invalid');
   let limit = q.limit === undefined ? 50 : q.limit;
   if (limit > 200) limit = 200;
@@ -1353,6 +1356,15 @@ export function queryDeletionService(query, ctx = {}) {
     nextOffset: hasMore ? offset + limit : null,
     nextCursor: hasMore ? encodeCursor(offset + limit) : null,
   };
+}
+
+export function queryDeletionService(query, ctx = {}) {
+  const q = isPlainObject(query) ? query : {};
+  const c = isPlainObject(ctx) ? ctx : {};
+  const rawState = typeof c.ledgerState === 'string' ? c.ledgerState : 'healthy';
+  const stateOut = _localStateOut(rawState);
+  if (Object.prototype.hasOwnProperty.call(q, 'items')) return _localQueryGuardCheck(q, c, stateOut);
+  return _localQueryList(q, c, stateOut);
 }
 
 export function validateWindowObservation(obs, expectedEpoch) {

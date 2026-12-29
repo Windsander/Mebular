@@ -2,13 +2,14 @@
 // sidecar outbox/types.ts host (Jest moduleNameMapper resolves .js to .ts source).
 import { describe, it, expect } from '@jest/globals';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import fs from 'node:fs';
+import { join, relative } from 'node:path';
+import ts from 'typescript';
 import * as mjsHost from '../../packages/mcp/src/deletion-origin-v2.mjs';
 import * as tsHost from '../../packages/memory-runtime/src/sidecar/outbox/types.js';
 
 const VECTORS_PATH = join(process.cwd(), 'tests', 'deletion-conformance', 'deletion-origin-v2-vectors.json');
-const vectorsFile = JSON.parse(readFileSync(VECTORS_PATH, 'utf8'));
+const vectorsFile = JSON.parse(fs.readFileSync(VECTORS_PATH, 'utf8'));
 
 function callOutcome(fn) {
   try {
@@ -309,5 +310,70 @@ describe('deletion-origin-v2 D2/D3 conformance (MCP .mjs vs sidecar outbox/types
       // S0 baseline: src/sync/apply.ts is 0 diff and does not yet host the S1 sync collector.
       expect(Object.prototype.hasOwnProperty.call(applyModule, 'collectSyncNodeOrigin')).toBe(false);
     }
+  });
+
+  it('D4 AST unique-host gate: dual-host declarations only in the two approved hosts (+ sync/sanitizer uniqueness)', () => {
+    const repoRoot = process.cwd();
+    const dualNames = new Set([
+      'ADDITIVE_SCHEMA_V1', 'omitUndefinedKeys', 'buildDeletionScopeV1', 'buildDeletionOriginV1',
+      'parseAdditiveDeletion', 'collectNodeOrigin', 'entryClassOf', 'matchEntryView', 'evaluateDeletion',
+      'trustedFreshInIncomplete', 'routeDecision', 'queryDeletionService', 'validateWindowObservation',
+      'classifyBatchMatch', 'pendingViewsForIntent', 'isB1AttestationPayload',
+    ]);
+    const hosts = new Set([
+      'packages/mcp/src/deletion-origin-v2.mjs',
+      'packages/memory-runtime/src/sidecar/outbox/types.ts',
+    ]);
+    const syncNames = new Set(['collectSyncNodeOrigin', 'buildSyncOriginAndNodeFromEvent', 'buildSyncEventGuardProof']);
+    const walk = (dir, extFilter) => {
+      const out = [];
+      if (!fs.existsSync(dir)) return out;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(abs, extFilter));
+        else if (entry.isFile() && extFilter(entry.name)) out.push(abs);
+      }
+      return out;
+    };
+    const files = [
+      ...walk(join(repoRoot, 'packages', 'mcp', 'src'), (name) => name.endsWith('.mjs')),
+      ...walk(join(repoRoot, 'packages', 'memory-runtime', 'src', 'sidecar'), (name) => name.endsWith('.ts')),
+      ...walk(join(repoRoot, 'src'), (name) => name.endsWith('.ts')),
+    ];
+    const declarations = new Map();
+    for (const abs of files) {
+      const rel = relative(repoRoot, abs).split('\\').join('/');
+      const text = fs.readFileSync(abs, 'utf8');
+      const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, rel.endsWith('.mjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS);
+      for (const st of sf.statements) {
+        const record = (name) => {
+          if (!declarations.has(name)) declarations.set(name, []);
+          declarations.get(name).push(rel);
+        };
+        if (ts.isFunctionDeclaration(st) && st.name) record(st.name.text);
+        if (ts.isVariableStatement(st)) {
+          for (const decl of st.declarationList.declarations) {
+            if (!ts.isIdentifier(decl.name)) continue;
+            const init = decl.initializer;
+            if (dualNames.has(decl.name.text) && decl.name.text === 'ADDITIVE_SCHEMA_V1') record(decl.name.text);
+            else if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) record(decl.name.text);
+          }
+        }
+      }
+    }
+    for (const name of dualNames) {
+      const defs = declarations.get(name) ?? [];
+      expect(new Set(defs)).toEqual(hosts);
+      expect(defs.length).toBe(2);
+    }
+    for (const name of syncNames) {
+      const defs = declarations.get(name) ?? [];
+      for (const rel of defs) expect(rel).toBe('src/sync/apply.ts');
+    }
+    const sanitizerDefs = declarations.get('sanitizeNodeForSyncOrigin') ?? [];
+    expect(sanitizerDefs.length).toBeGreaterThanOrEqual(1);
+    for (const rel of sanitizerDefs) expect(rel).toBe('src/memory/provenance.ts');
+    const pkg = JSON.parse(fs.readFileSync(join(repoRoot, 'packages', 'memory-runtime', 'package.json'), 'utf8'));
+    expect(JSON.stringify(pkg.exports ?? {})).not.toContain('deletion-origin-v2');
   });
 });

@@ -649,7 +649,9 @@ function _localHasLoneSurrogate(text: any): any {
 }
 
 export function isPlainObject(value: any): any {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 export function isSafeInt(value: any): any {
@@ -704,7 +706,12 @@ export function omitUndefinedKeys(value: any): any {
   for (const key of Object.keys(value)) {
     const entry = value[key];
     if (entry === undefined) continue;
-    out[key] = omitUndefinedKeys(entry);
+    Object.defineProperty(out, key, {
+      value: omitUndefinedKeys(entry),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -1837,38 +1844,34 @@ function _localStateOut(ledgerState: any): any {
   return 'healthy';
 }
 
-export function queryDeletionService(query: any, ctx: any = {}): any {
-  const q = isPlainObject(query) ? query : {};
-  const c = isPlainObject(ctx) ? ctx : {};
-  const rawState = typeof c.ledgerState === 'string' ? c.ledgerState : 'healthy';
-  const stateOut = _localStateOut(rawState);
-  const hasItems = Object.prototype.hasOwnProperty.call(q, 'items');
-  if (hasItems) {
-    if (!Array.isArray(q.items) || q.items.length > 100 || q.items.some((item: any) => !isPlainObject(item))) {
-      throw _localValidationError('items invalid');
-    }
-    if (stateOut === 'unavailable') {
-      return {
-        httpStatus: 503, status: 'unavailable', code: 'deletion_ledger_unavailable', mode: 'guard_check',
-        ledgerState: 'unavailable', decisions: [], matches: [], committed: [], pendingIntents: [],
-        blocked: true, retryable: true,
-      };
-    }
-    const index = c.index && c.index.all ? c.index : indexViews(c.views ?? []);
-    const guardCtx: any = { ...(isPlainObject(c.guardCtx) ? c.guardCtx : {}), ledgerState: stateOut };
-    const decisions = q.items.map((item: any) => {
-      const evaluation = evaluateDeletion(index, item, guardCtx);
-      return {
-        allow: evaluation.action === 'allow',
-        code: evaluation.code ?? 'none',
-        state: evaluation.state ?? evaluation.action,
-      };
-    });
+function _localQueryGuardCheck(q: any, c: any, stateOut: any): any {
+  if (!Array.isArray(q.items) || q.items.length > 100 || q.items.some((item: any) => !isPlainObject(item))) {
+    throw _localValidationError('items invalid');
+  }
+  if (stateOut === 'unavailable') {
     return {
-      httpStatus: 200, status: 'ok', mode: 'guard_check', ledgerState: stateOut,
-      decisions, matches: [], committed: [], pendingIntents: [],
+      httpStatus: 503, status: 'unavailable', code: 'deletion_ledger_unavailable', mode: 'guard_check',
+      ledgerState: 'unavailable', decisions: [], matches: [], committed: [], pendingIntents: [],
+      blocked: true, retryable: true,
     };
   }
+  const index = c.index && c.index.all ? c.index : indexViews(c.views ?? []);
+  const guardCtx = { ...(isPlainObject(c.guardCtx) ? c.guardCtx : {}), ledgerState: stateOut };
+  const decisions = q.items.map((item: any) => {
+    const evaluation = evaluateDeletion(index, item, guardCtx);
+    return {
+      allow: evaluation.action === 'allow',
+      code: evaluation.code ?? 'none',
+      state: evaluation.state ?? evaluation.action,
+    };
+  });
+  return {
+    httpStatus: 200, status: 'ok', mode: 'guard_check', ledgerState: stateOut,
+    decisions, matches: [], committed: [], pendingIntents: [],
+  };
+}
+
+function _localQueryList(q: any, c: any, stateOut: any): any {
   if (q.limit !== undefined && (!isSafeInt(q.limit) || q.limit < 1)) throw _localValidationError('limit invalid');
   let limit = q.limit === undefined ? 50 : q.limit;
   if (limit > 200) limit = 200;
@@ -1896,7 +1899,7 @@ export function queryDeletionService(query: any, ctx: any = {}): any {
     ? c.pendingIntents.map((v: any) => (isPlainObject(v) && typeof v.cls === 'string' ? v : normalizeEntryView(v)))
     : [];
   const seenPending = new Set(pendingFromViews.map((v: any) => `${v.operationId ?? ''}|${v.tombstoneId ?? ''}`));
-  const pendingIntents: any[] = [
+  const pendingIntents = [
     ...pendingFromViews,
     ...pendingExtra.filter((v: any) => !seenPending.has(`${v.operationId ?? ''}|${v.tombstoneId ?? ''}`)),
   ];
@@ -1920,6 +1923,15 @@ export function queryDeletionService(query: any, ctx: any = {}): any {
     nextOffset: hasMore ? offset + limit : null,
     nextCursor: hasMore ? encodeCursor(offset + limit) : null,
   };
+}
+
+export function queryDeletionService(query: any, ctx: any = {}): any {
+  const q = isPlainObject(query) ? query : {};
+  const c = isPlainObject(ctx) ? ctx : {};
+  const rawState = typeof c.ledgerState === 'string' ? c.ledgerState : 'healthy';
+  const stateOut = _localStateOut(rawState);
+  if (Object.prototype.hasOwnProperty.call(q, 'items')) return _localQueryGuardCheck(q, c, stateOut);
+  return _localQueryList(q, c, stateOut);
 }
 
 export function validateWindowObservation(obs: any, expectedEpoch: any): any {

@@ -12,15 +12,6 @@
       "todo": 0,
       "suites": [
         {
-          "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
-          "total": 47,
-          "passed": 47,
-          "failed": 0,
-          "pending": 0,
-          "todo": 0,
-          "suiteStatus": "passed"
-        },
-        {
           "file": "packages/memory-runtime/tests/sidecar/evidence-properties.test.ts",
           "total": 103,
           "passed": 103,
@@ -30,9 +21,9 @@
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
-          "total": 9,
-          "passed": 9,
+          "file": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
+          "total": 47,
+          "passed": 47,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -57,18 +48,27 @@
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
-          "total": 3,
-          "passed": 3,
+          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
+          "total": 4,
+          "passed": 4,
           "failed": 0,
           "pending": 0,
           "todo": 0,
           "suiteStatus": "passed"
         },
         {
-          "file": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
-          "total": 4,
-          "passed": 4,
+          "file": "packages/memory-runtime/tests/sidecar/b1-recall-projection.test.ts",
+          "total": 9,
+          "passed": 9,
+          "failed": 0,
+          "pending": 0,
+          "todo": 0,
+          "suiteStatus": "passed"
+        },
+        {
+          "file": "packages/memory-runtime/tests/sidecar/b1-attestation.test.ts",
+          "total": 3,
+          "passed": 3,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -110,18 +110,18 @@
     },
     {
       "name": "u3-self-learning-suites",
-      "expectedTotal": 27,
+      "expectedTotal": 35,
       "expectedSuites": 3,
-      "total": 27,
-      "passed": 27,
+      "total": 35,
+      "passed": 35,
       "failed": 0,
       "pending": 0,
       "todo": 0,
       "suites": [
         {
           "file": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
-          "total": 14,
-          "passed": 14,
+          "total": 16,
+          "passed": 16,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -129,8 +129,8 @@
         },
         {
           "file": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
-          "total": 12,
-          "passed": 12,
+          "total": 18,
+          "passed": 18,
           "failed": 0,
           "pending": 0,
           "todo": 0,
@@ -206,11 +206,11 @@
   "existingU1N1Passed": 213,
   "u2Total": 20,
   "u2Passed": 20,
-  "u3Total": 27,
-  "u3Passed": 27,
-  "totalTests": 260,
-  "totalPassed": 260,
+  "u3Total": 35,
+  "u3Passed": 35,
+  "totalTests": 268,
+  "totalPassed": 268,
   "totalFailed": 0,
   "pass": true,
-  "note": "Existing U1/N1 213 Jest tests (175 evidence + 11 verify-runner + 27 integration) + U2 20 + U3 27 new tests all pass on the U3 temporary K=25 tree; raw --json outputs kept outside repo."
+  "note": "Existing U1/N1 213 Jest tests (175 evidence + 11 verify-runner + 27 integration) + U2 20 + U3 35 new tests all pass on the U3 temporary K=25 tree; raw --json outputs kept outside repo."
 }

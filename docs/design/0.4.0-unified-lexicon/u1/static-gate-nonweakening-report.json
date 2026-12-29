@@ -12,7 +12,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 5293,
+      "durationMs": 6115,
       "failedMessageSample": ""
     },
     "cleanControlU1": {
@@ -21,7 +21,7 @@
       "numTotalTests": 4,
       "numPassedTests": 1,
       "numFailedTests": 0,
-      "durationMs": 5100,
+      "durationMs": 5222,
       "failedMessageSample": ""
     },
     "mutAOnBaseline": {
@@ -30,7 +30,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4280,
+      "durationMs": 3873,
       "failedMessageSample": "Error: expect(received).toMatchObject(expected)\n\n- Expected  - 1\n+ Received  + 3\n\n  Object {\n-   \"unexpected\": Array [],\n+   \"unexpected\": Array [\n+     \"./model-tuple.js\",\n+   ],\n  }"
     },
     "mutAOnU1": {
@@ -39,7 +39,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 5133,
+      "durationMs": 6303,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 8\n\n- Array []\n+ Array [\n+   Object {\n+     \"file\": \"evidence.ts\",\n+     \"unexpected\": Array [\n+       \"./model-tuple.js\",\n+     ],\n+   },\n+ ]"
     },
     "mutBOnBaseline": {
@@ -48,7 +48,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4817,
+      "durationMs": 4732,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     },
     "mutBOnU1": {
@@ -57,7 +57,7 @@
       "numTotalTests": 4,
       "numPassedTests": 0,
       "numFailedTests": 1,
-      "durationMs": 4825,
+      "durationMs": 5653,
       "failedMessageSample": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 3\n\n- Array []\n+ Array [\n+   \"evidence/tokenizer.ts:/the|and/\",\n+ ]"
     }
   },

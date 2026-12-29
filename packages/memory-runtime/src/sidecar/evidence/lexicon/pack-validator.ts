@@ -945,10 +945,28 @@ export function validateBudgetPolicy(policy: unknown, options: { ajv?: boolean }
     if (ap.grayWritesMemoryEntities !== false) errors.push('BUDGET_POLICY_GRAY_WRITES_MEMORY_ENTITIES_MUST_BE_FALSE');
   }
   const ps = policy.proposalStoreLimits;
-  if (isRecord(ps)) {
-    if (ps.maxUncompressedSegmentBytes !== 1048576) errors.push('BUDGET_POLICY_MAX_UNCOMPRESSED_SEGMENT_BYTES_INVALID');
-    if (ps.gunzipChunkHighWaterMarkBytes !== 16384) errors.push('BUDGET_POLICY_GUNZIP_CHUNK_HIGH_WATER_MARK_INVALID');
-    if (ps.maxProposalSurfaceCodePoints !== 16) errors.push('BUDGET_POLICY_MAX_PROPOSAL_SURFACE_CODE_POINTS_INVALID');
+  if (!isRecord(ps)) errors.push('BUDGET_POLICY_PROPOSAL_STORE_LIMITS_MISSING');
+  else {
+    const boundedInt = (key: string, min: number, max: number): void => {
+      const v = ps[key];
+      if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) {
+        errors.push(`BUDGET_POLICY_PROPOSAL_STORE_LIMIT_INVALID:${key}`);
+      }
+    };
+    boundedInt('maxDiskBytesCompressed', 1, 16 * 1024 * 1024);
+    boundedInt('maxUncompressedSegmentBytes', 1, 1024 * 1024);
+    boundedInt('maxItems', 1, 4096);
+    boundedInt('maxPerDedupKeyItems', 1, 1);
+    boundedInt('maxAdmissionsPerDay', 1, 512);
+    boundedInt('maxEvidenceRefsPerProposal', 1, 32);
+    boundedInt('maxLiveUncompressedBytes', 1, 32 * 1024 * 1024);
+    boundedInt('gunzipChunkHighWaterMarkBytes', 1024, 16384);
+    boundedInt('maxProposalSurfaceCodePoints', 1, 16);
+    boundedInt('defaultTtlMs', 1, 1209600000);
+    boundedInt('maxTtlMs', 1, 2592000000);
+    if (typeof ps.defaultTtlMs === 'number' && typeof ps.maxTtlMs === 'number' && ps.defaultTtlMs > ps.maxTtlMs) {
+      errors.push('BUDGET_POLICY_PROPOSAL_STORE_DEFAULT_TTL_EXCEEDS_MAX');
+    }
     if (ps.requireCanonicalRedactionUnchanged !== true) errors.push('BUDGET_POLICY_REQUIRE_CANONICAL_REDACTION_UNCHANGED_INVALID');
     if (ps.allowMultiWordLearnedSurfaces !== false) errors.push('BUDGET_POLICY_ALLOW_MULTI_WORD_LEARNED_SURFACES_INVALID');
     if (ps.requireMachineIntegrityCredentialOnNonBuiltin !== true) errors.push('BUDGET_POLICY_REQUIRE_MACHINE_INTEGRITY_CREDENTIAL_ON_NON_BUILTIN_INVALID');

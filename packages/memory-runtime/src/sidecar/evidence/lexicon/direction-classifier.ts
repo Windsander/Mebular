@@ -169,15 +169,6 @@ function normalizeRefId(ref: string): string {
   return ref.slice(hashIndex + 1);
 }
 
-function packRecordOf(pack: LexiconPack): { packId: string; packVersion: string; contentHash: string; lang?: string } {
-  return {
-    packId: pack.packId,
-    packVersion: pack.packVersion,
-    contentHash: pack.contentHash,
-    ...(typeof pack.lang === 'string' ? { lang: pack.lang } : {}),
-  };
-}
-
 function sortedPacksForStable(packs: readonly LexiconPack[]): LexiconPack[] {
   return [...packs].sort((a, b) => {
     try {
@@ -1076,7 +1067,7 @@ export function computeStructuralProof(
   let detail = '';
   let witnessValidation: WitnessValidationResult = emptyWitness;
   let baseSigComputed = false;
-  let equivalentLayoutOk = false;
+  const equivalentLayoutOk = false;
 
   const detailConflicts: string[] = [];
 

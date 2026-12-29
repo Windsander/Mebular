@@ -14,14 +14,15 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { DEFAULT_BUDGET_POLICY } from './pack-validator.js';
 import { canonicalJsonStrict } from './lexicon-view.js';
 import { gunzipBounded } from './lru-and-budget.js';
 import {
+  resolveHardenedProposalLimits,
   validateProposalGate,
   sanitizeProposalForPersistence,
+  type HardenedProposalLimits,
   type ProposalGateOptions,
   type ProposalGateResult,
 } from './proposal-gate.js';
@@ -93,6 +94,10 @@ export interface ProposalAdmitOptions {
   readonly skipGate?: boolean;
   readonly gateResult?: ProposalGateResult;
   readonly gateOptions?: Omit<ProposalGateOptions, 'nowEpochMs'>;
+  readonly basePacks?: readonly import('./lexicon-view.js').LexiconPack[];
+  readonly candidatePacks?: readonly import('./lexicon-view.js').LexiconPack[];
+  readonly policy?: unknown;
+  readonly budgetPolicy?: unknown;
   readonly cooldownUntilEpochMs?: number | null;
   readonly quarantineUntilEpochMs?: number | null;
 }
@@ -115,29 +120,11 @@ function sha256Hex(text: string): string {
 }
 
 function resolveLimits(options: ProposalStoreOptions): ProposalStoreLimits {
-  const defaultRaw = isObj(DEFAULT_BUDGET_POLICY.proposalStoreLimits) ? DEFAULT_BUDGET_POLICY.proposalStoreLimits as Record<string, unknown> : {};
-  let policyLimits: Record<string, unknown> = {};
-  if (isObj(options.policy)) {
-    if (isObj(options.policy.proposalStoreLimits)) policyLimits = { ...options.policy.proposalStoreLimits as Record<string, unknown> };
+  const resolved = resolveHardenedProposalLimits({ policy: options.policy, limits: options.limits });
+  if (!resolved.ok) {
+    throw new ProposalStoreError('BUDGET_POLICY_INVALID', resolved.errors.join(';'));
   }
-  const merged = { ...defaultRaw, ...policyLimits, ...(options.limits ?? {}) };
-  const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fallback);
-  return {
-    maxDiskBytesCompressed: num(merged.maxDiskBytesCompressed, 16 * 1024 * 1024),
-    maxUncompressedSegmentBytes: num(merged.maxUncompressedSegmentBytes, 1024 * 1024),
-    maxItems: num(merged.maxItems, 4096),
-    maxPerDedupKeyItems: num(merged.maxPerDedupKeyItems, 1),
-    maxAdmissionsPerDay: num(merged.maxAdmissionsPerDay, 512),
-    defaultTtlMs: num(merged.defaultTtlMs, 1_209_600_000),
-    maxTtlMs: num(merged.maxTtlMs, 2_592_000_000),
-    maxEvidenceRefsPerProposal: num(merged.maxEvidenceRefsPerProposal, 32),
-    maxLiveUncompressedBytes: num(merged.maxLiveUncompressedBytes, 32 * 1024 * 1024),
-    gunzipChunkHighWaterMarkBytes: Math.min(num(merged.gunzipChunkHighWaterMarkBytes, 16 * 1024), 16 * 1024),
-    maxProposalSurfaceCodePoints: Math.min(num(merged.maxProposalSurfaceCodePoints, 16), 16),
-    requireCanonicalRedactionUnchanged: merged.requireCanonicalRedactionUnchanged !== false,
-    allowMultiWordLearnedSurfaces: merged.allowMultiWordLearnedSurfaces === true,
-    requireMachineIntegrityCredentialOnNonBuiltin: merged.requireMachineIntegrityCredentialOnNonBuiltin !== false,
-  };
+  return resolved.limits as HardenedProposalLimits;
 }
 
 function segmentFileName(index: number): string {
@@ -411,13 +398,35 @@ export class ProposalStore {
     return { removed, remaining: this.records.length };
   }
 
+  private safeFailureReason(raw: string | null | undefined): string | null {
+    if (typeof raw !== 'string' || raw.length === 0) return null;
+    const prefixMatch = /^([A-Za-z][A-Za-z0-9_.-]{0,80})/.exec(raw);
+    const prefix = prefixMatch ? prefixMatch[1]! : 'PROPOSAL_GATE_REJECTED';
+    return `${prefix}#${sha256Hex(raw).slice(0, 16)}`;
+  }
+
+  private safeRecordString(raw: unknown, fallback: string): string {
+    if (typeof raw === 'string' && /^[0-9a-f]{64}$/.test(raw)) return raw;
+    if (typeof raw === 'string' && /^[A-Za-z0-9._:/-]{1,200}$/.test(raw)) return raw;
+    return fallback;
+  }
+
   private buildRecord(proposal: unknown, gate: ProposalGateResult | null, options: ProposalAdmitOptions, nowEpochMs: number): StoredProposalRecord {
     const proposalObj = isObj(proposal) ? proposal : null;
     const sanitized = sanitizeProposalForPersistence(proposal);
-    const proposalId = proposalObj && typeof proposalObj.proposalId === 'string'
-      ? proposalObj.proposalId : sha256Hex(canonicalJsonStrict(sanitized ?? { rawHash: sha256Hex(String(proposal)) }));
-    const status = options.status ?? (gate && !gate.ok ? 'rejected' : 'admitted');
-    const failureReason = options.failureReason ?? (gate && !gate.ok ? (gate.firstFailure ?? 'PROPOSAL_GATE_REJECTED') : null);
+    const rawProposalId = proposalObj && typeof proposalObj.proposalId === 'string' && /^[0-9a-f]{64}$/.test(proposalObj.proposalId)
+      ? proposalObj.proposalId : null;
+    let proposalId = rawProposalId;
+    if (!proposalId) {
+      try { proposalId = sha256Hex(canonicalJsonStrict(sanitized ?? { rawHash: sha256Hex(String(proposal)) })); }
+      catch { proposalId = sha256Hex(String(proposal)); }
+    }
+    const requestedStatus = typeof options.status === 'string' ? options.status : null;
+    const safeStatuses = new Set(['admitted', 'rejected', 'cooldown', 'quarantined']);
+    const status = requestedStatus && safeStatuses.has(requestedStatus) && requestedStatus !== 'admitted'
+      ? requestedStatus : (gate && gate.ok ? 'admitted' : 'rejected');
+    const rawFailure = options.failureReason ?? (gate && !gate.ok ? (gate.firstFailure ?? 'PROPOSAL_GATE_REJECTED') : null);
+    const failureReason = status === 'admitted' ? null : this.safeFailureReason(rawFailure);
     const surfaces: string[] = [];
     if (proposalObj && isObj(proposalObj.delta)) {
       if (Array.isArray(proposalObj.delta.surfaces)) {
@@ -432,16 +441,18 @@ export class ProposalStore {
     if (proposalObj && isObj(proposalObj.evidence) && Array.isArray(proposalObj.evidence.featureHashes)) {
       for (const h of proposalObj.evidence.featureHashes) if (typeof h === 'string') featureHashes.push(h);
     }
-    const fingerprint = typeof options.fingerprint === 'string' && options.fingerprint.length > 0
-      ? options.fingerprint
-      : sha256Hex(canonicalJsonStrict({
-        proposalId,
-        target: proposalObj?.target ?? null,
-        op: proposalObj?.op ?? null,
-        surfaceHashes,
-      }));
-    const dedupKey = typeof options.dedupKey === 'string' && options.dedupKey.length > 0 ? options.dedupKey : fingerprint;
-    const featureHash = sha256Hex(`evidence-proposal-feature-v1\n${canonicalJsonStrict({ proposalId, surfaceHashes, featureHashes })}`);
+    const fallbackFingerprint = sha256Hex(canonicalJsonStrict({
+      proposalId,
+      target: sanitized?.target ?? null,
+      op: typeof sanitized?.op === 'string' ? sanitized.op : null,
+      surfaceHashes,
+    }));
+    const fingerprint = typeof options.fingerprint === 'string' && /^[A-Za-z0-9._:/-]{1,200}$/.test(options.fingerprint)
+      ? options.fingerprint : fallbackFingerprint;
+    const dedupKey = typeof options.dedupKey === 'string' && /^[A-Za-z0-9._:/-]{1,200}$/.test(options.dedupKey)
+      ? options.dedupKey : fingerprint;
+    const safeFeatureHashes = featureHashes.filter((h) => /^[0-9a-f]{64}$/.test(h));
+    const featureHash = sha256Hex(`evidence-proposal-feature-v1\n${canonicalJsonStrict({ proposalId, surfaceHashes, featureHashes: safeFeatureHashes })}`);
     // TTL normalization: valid proposal TTL kept; rejected/invalid proposals use bounded default TTL.
     let createdAtEpochMs = nowEpochMs;
     let expiresAtEpochMs = nowEpochMs + this.limits.defaultTtlMs;
@@ -465,14 +476,14 @@ export class ProposalStore {
       dedupKey,
       fingerprint,
       status,
-      failureReason,
-      targetTier: proposalObj && typeof proposalObj.targetTier === 'string' ? proposalObj.targetTier : null,
-      op: proposalObj && typeof proposalObj.op === 'string' ? proposalObj.op : null,
+      failureReason: this.safeFailureReason(failureReason),
+      targetTier: typeof sanitized?.targetTier === 'string' ? sanitized.targetTier : null,
+      op: typeof sanitized?.op === 'string' ? sanitized.op : null,
       target: sanitized?.target ?? null,
       proposal: sanitized,
       surfaceHashes,
       featureHash,
-      evidenceHashes: featureHashes,
+      evidenceHashes: safeFeatureHashes,
       ttl: { createdAtEpochMs, expiresAtEpochMs },
       storedAtEpochMs: nowEpochMs,
       admissionDayIndex: Math.floor(nowEpochMs / PROPOSAL_STORE_DAY_MS),
@@ -496,19 +507,24 @@ export class ProposalStore {
     stats: ReturnType<ProposalStore['getStats']>;
   } {
     const nowEpochMs = this.now(options.nowEpochMs);
-    const gate = options.gateResult ?? (options.skipGate === true ? null
-      : validateProposalGate(proposal, {
-        ...(options.gateOptions ?? {}),
-        nowEpochMs,
-      }));
-    const status = options.status ?? (gate && !gate.ok ? 'rejected' : 'admitted');
+    // Store never trusts caller gateResult/skipGate: always re-run the fixed-order gate itself.
+    const gateOptions: ProposalGateOptions = {
+      ...(options.gateOptions ?? {}),
+      nowEpochMs,
+      ...(options.basePacks !== undefined ? { basePacks: options.basePacks } : {}),
+      ...(options.candidatePacks !== undefined ? { candidatePacks: options.candidatePacks } : {}),
+      ...(options.policy !== undefined ? { policy: options.policy } : {}),
+      ...(options.budgetPolicy !== undefined ? { budgetPolicy: options.budgetPolicy } : {}),
+    };
+    const gate = validateProposalGate(proposal, gateOptions);
+    const requestedStatus = typeof options.status === 'string' ? options.status : null;
+    const status = requestedStatus && requestedStatus !== 'admitted' ? requestedStatus : (gate.ok ? 'admitted' : 'rejected');
     // GC expired records before quota check.
     const beforeGc = this.records.length;
     this.records = this.records.filter((r) => r.ttl.expiresAtEpochMs > nowEpochMs);
-    const expired = beforeGc - this.records.length;
+    void beforeGc;
 
-    // TTL hard check for admitted proposals (gate already rejects invalid, but direct store calls enforced too).
-    if (status === 'admitted' && gate && gate.ok === false) {
+    if (status === 'admitted' && !gate.ok) {
       return { ok: false, stored: false, reason: gate.firstFailure ?? 'PROPOSAL_GATE_REJECTED', record: null, gate, stats: this.getStats() };
     }
     if (status === 'admitted' && isObj(proposal) && isObj(proposal.ttl)) {
@@ -549,9 +565,10 @@ export class ProposalStore {
     this.admissionsByDay[dayKey] = dayCount + 1;
     this.loaded = true;
     return {
-      ok: gate ? gate.ok : true,
+      ok: gate.ok && status === 'admitted',
       stored: true,
-      reason: gate && !gate.ok ? (gate.firstFailure ?? 'PROPOSAL_GATE_REJECTED') : null,
+      reason: gate.ok && status === 'admitted' ? null
+        : (status === 'admitted' ? (gate.firstFailure ?? 'PROPOSAL_GATE_REJECTED') : (record.failureReason ?? status)),
       record: JSON.parse(JSON.stringify(record)) as StoredProposalRecord,
       gate,
       stats: this.getStats(),

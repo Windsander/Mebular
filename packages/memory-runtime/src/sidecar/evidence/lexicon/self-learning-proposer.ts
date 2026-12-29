@@ -4,12 +4,13 @@
 // No real model is called in 0.4.0; adapters are injectable for offline tests.
 
 import { createHash } from 'node:crypto';
-import { DEFAULT_BUDGET_POLICY } from './pack-validator.js';
+import { CANONICAL_CATEGORY_IDS, CANONICAL_RULE_CODES, DEFAULT_BUDGET_POLICY } from './pack-validator.js';
 import { canonicalJsonStrict } from './lexicon-view.js';
 import {
   PROPOSAL_DEFAULT_TTL_MS,
   PROPOSAL_MAX_TTL_MS,
   PROPOSAL_SCHEMA_VERSION,
+  resolveHardenedProposalLimits,
   validateProposalGate,
   type ProposalGateResult,
 } from './proposal-gate.js';
@@ -174,6 +175,26 @@ function defaultObservationCueEntry(input: {
   };
 }
 
+const IMPACT_HINT_DIRECTIONS = new Set(['tighten', 'relax', 'equivalent', 'unknown']);
+const IMPACT_HINT_CATEGORIES = new Set<string>(CANONICAL_CATEGORY_IDS);
+const IMPACT_HINT_RULE_CODES = new Set<string>(CANONICAL_RULE_CODES);
+
+// Strict closed-enum impactHint sanitizer for both caller input and model adapter drafts.
+function sanitizeImpactHint(raw: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = { directionClaim: 'unknown' };
+  if (!isObj(raw)) return out;
+  if (typeof raw.directionClaim === 'string' && IMPACT_HINT_DIRECTIONS.has(raw.directionClaim)) out.directionClaim = raw.directionClaim;
+  if (Array.isArray(raw.affectedCategories)) {
+    const list = raw.affectedCategories.filter((c): c is string => typeof c === 'string' && IMPACT_HINT_CATEGORIES.has(c)).slice(0, 16);
+    if (list.length > 0) out.affectedCategories = [...new Set(list)];
+  }
+  if (Array.isArray(raw.affectedRuleCodes)) {
+    const list = raw.affectedRuleCodes.filter((c): c is string => typeof c === 'string' && IMPACT_HINT_RULE_CODES.has(c)).slice(0, 16);
+    if (list.length > 0) out.affectedRuleCodes = [...new Set(list)];
+  }
+  return out;
+}
+
 // Sandboxed proposal builder. The sourceText reference is never stored on the returned object.
 export function buildProposalFromSandbox(
   input: SandboxedObservationSource,
@@ -286,14 +307,7 @@ export function buildProposalFromSandbox(
       delta = newEntry ? { newEntry } : undefined;
     }
 
-    const directionClaim = isObj(input.impactHint) && typeof input.impactHint.directionClaim === 'string'
-      && ['tighten', 'relax', 'equivalent', 'unknown'].includes(input.impactHint.directionClaim)
-      ? input.impactHint.directionClaim : 'unknown';
-    const impactHint: Record<string, unknown> = { directionClaim };
-    if (isObj(input.impactHint)) {
-      if (Array.isArray(input.impactHint.affectedCategories)) impactHint.affectedCategories = [...input.impactHint.affectedCategories];
-      if (Array.isArray(input.impactHint.affectedRuleCodes)) impactHint.affectedRuleCodes = [...input.impactHint.affectedRuleCodes];
-    }
+    const impactHint: Record<string, unknown> = sanitizeImpactHint(input.impactHint);
     const proposal: Record<string, unknown> = {
       schemaVersion: PROPOSAL_SCHEMA_VERSION,
       proposalId,
@@ -322,11 +336,7 @@ export function buildProposalFromSandbox(
     };
     if (delta) proposal.delta = delta;
     if (modelDraft && modelDraft.impactHint && !input.impactHint) {
-      const draftHint = modelDraft.impactHint;
-      if (isObj(draftHint) && typeof draftHint.directionClaim === 'string'
-        && ['tighten', 'relax', 'equivalent', 'unknown'].includes(draftHint.directionClaim)) {
-        proposal.impactHint = draftHint;
-      }
+      proposal.impactHint = sanitizeImpactHint(modelDraft.impactHint);
     }
 
     const lcsAuxiliaryMax = typeof input.sourceText === 'string'
@@ -494,13 +504,16 @@ export function applyGrayObservationProposal(options: GrayObservationUpdateOptio
   };
   newPack.contentHash = computePackContentHash(newPack as unknown as LexiconPack);
   const newPackTyped = newPack as unknown as LexiconPack;
-  const validation = validatePack(newPackTyped, { ajv: false, budgetPolicy: options.budgetPolicy ?? options.policy ?? DEFAULT_BUDGET_POLICY });
+  const validation = validatePack(newPackTyped, { ajv: false, budgetPolicy: DEFAULT_BUDGET_POLICY });
   if (!validation.ok) {
     return { ok: false, reason: `GRAY_PACK_VALIDATION_FAILED:${validation.errors[0] ?? ''}`, pack: null, activeGrayRecord: null, parentContentHash: null, grayWritesMemoryEntities: false, memoryEntitiesTouched: false, failures: validation.errors };
   }
-  const policyLimits = isObj(options.policy) && isObj(options.policy.proposalStoreLimits) ? options.policy.proposalStoreLimits as Record<string, unknown> : {};
-  const defaultTtl = typeof policyLimits.defaultTtlMs === 'number' ? policyLimits.defaultTtlMs : PROPOSAL_DEFAULT_TTL_MS;
-  const maxTtl = typeof policyLimits.maxTtlMs === 'number' ? policyLimits.maxTtlMs : PROPOSAL_MAX_TTL_MS;
+  const hardened = resolveHardenedProposalLimits({ policy: options.policy, budgetPolicy: options.budgetPolicy });
+  if (!hardened.ok) {
+    return { ok: false, reason: 'BUDGET_POLICY_INVALID', pack: null, activeGrayRecord: null, parentContentHash: null, grayWritesMemoryEntities: false, memoryEntitiesTouched: false, failures: hardened.errors };
+  }
+  const defaultTtl = Math.min(hardened.limits.defaultTtlMs, PROPOSAL_DEFAULT_TTL_MS);
+  const maxTtl = Math.min(hardened.limits.maxTtlMs, PROPOSAL_MAX_TTL_MS);
   const effectiveTtl = Math.min(defaultTtl, maxTtl);
   const activeGrayRecord = {
     lang: newPackTyped.lang,

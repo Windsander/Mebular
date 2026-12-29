@@ -110,6 +110,20 @@ const lexiconDir = path.join(ROOT, 'packages/memory-runtime/src/sidecar/evidence
 const lexiconModules = fs.readdirSync(lexiconDir).filter((f) => f.endsWith('.ts')).sort();
 const sidecarRootDir = path.join(ROOT, 'packages/memory-runtime/src/sidecar');
 const sidecarRootTs = fs.readdirSync(sidecarRootDir).filter((f) => f.endsWith('.ts')).sort();
+const diffResultsForSummary = Array.isArray(differential?.u2DifferentialReport?.results) ? differential.u2DifferentialReport.results : [];
+const summaryDifferentialShaAllMatch = diffResultsForSummary.length === 13 && diffResultsForSummary.every((r) => {
+  if (!r || typeof r.report !== 'string' || typeof r.reportSha256 !== 'string') return false;
+  const abs = path.join(ROOT, r.report);
+  return fs.existsSync(abs) && shaFile(r.report) === r.reportSha256;
+});
+const summaryDifferentialFreshValid = Boolean(differential && differential.pass === true
+  && differential.u2DifferentialExitCode === 0
+  && differential.u2DifferentialTimedOut !== true
+  && differential.u2DifferentialReportFresh === true
+  && differential.u2DifferentialReportShaAllMatchCurrentFiles === true
+  && diffResultsForSummary.length === 13
+  && diffResultsForSummary.every((r) => r && r.exitCode === 0 && r.reportPass === true && r.pass === true)
+  && summaryDifferentialShaAllMatch);
 const summary = {
   schemaVersion: 'u3-verification-summary-v1',
   branch: 'feat/0.4-u3-self-learning-loop',
@@ -153,11 +167,32 @@ const summary = {
     grayWritesMemoryEntities: false,
     stage2ExplicitGateOpen: false,
   },
-  differential: differential ? {
-    total: differential.total ?? null, passed: differential.passed ?? null, pass: differential.pass ?? null,
-    u2DifferentialTotal: differential.u2DifferentialReport?.total ?? null,
-    u2DifferentialPassed: differential.u2DifferentialReport?.passed ?? null,
-  } : null,
+  differential: differential ? (() => {
+    const diffResults = Array.isArray(differential.u2DifferentialReport?.results) ? differential.u2DifferentialReport.results : [];
+    const shaAllMatch = diffResults.length === 13 && diffResults.every((r) => {
+      if (!r || typeof r.report !== 'string' || typeof r.reportSha256 !== 'string') return false;
+      const abs = path.join(ROOT, r.report);
+      return fs.existsSync(abs) && shaFile(r.report) === r.reportSha256;
+    });
+    const freshValid = differential.pass === true
+      && differential.u2DifferentialExitCode === 0
+      && differential.u2DifferentialTimedOut !== true
+      && differential.u2DifferentialReportFresh === true
+      && differential.u2DifferentialReportShaAllMatchCurrentFiles === true
+      && diffResults.length === 13
+      && diffResults.every((r) => r && r.exitCode === 0 && r.reportPass === true && r.pass === true)
+      && shaAllMatch;
+    return {
+      total: differential.total ?? null, passed: differential.passed ?? null, pass: differential.pass ?? null,
+      u2DifferentialTotal: differential.u2DifferentialReport?.total ?? null,
+      u2DifferentialPassed: differential.u2DifferentialReport?.passed ?? null,
+      u2DifferentialExitCode: differential.u2DifferentialExitCode ?? null,
+      u2DifferentialTimedOut: differential.u2DifferentialTimedOut ?? null,
+      fresh: differential.u2DifferentialReportFresh === true,
+      reportShaAllMatchCurrentFiles: shaAllMatch,
+      freshDifferentialValid: freshValid,
+    };
+  })() : null,
   jest: jestSummary ? {
     totalTests: jestSummary.totalTests ?? null,
     totalPassed: jestSummary.totalPassed ?? null,
@@ -169,7 +204,8 @@ const summary = {
   reports,
   notFinalFreeze: true,
   pass: allPass && protectedLedger.ok && protectedFiles.every((f) => f.pass) && frozenDocs.every((d) => d.pass)
-    && fixtures.every((f) => f.pass) && pins.every((p) => p.pass) && evidenceCommitSemantics.codeHashConsistency,
+    && fixtures.every((f) => f.pass) && pins.every((p) => p.pass) && evidenceCommitSemantics.codeHashConsistency
+    && summaryDifferentialFreshValid,
   note: 'U3 evidence only; K=25 is temporary and final layout/counts freeze is FREEZE-LAYOUT later. No PR/merge performed by U3 author.',
 };
 const out = `${U3}/u3-verification-summary.json`;

@@ -15,11 +15,9 @@ import {
   computeBudgetPolicyHash,
   computeRolloutPolicyHash,
   computeDeterministicStructuralProofHash,
-  validatePackSet,
 } from '../../src/sidecar/evidence/lexicon/pack-validator.js';
 import {
   ProposalStore,
-  ProposalStoreError,
   openProposalStore,
 } from '../../src/sidecar/evidence/lexicon/proposal-store.js';
 import {
@@ -55,11 +53,8 @@ import {
   type LexiconPack,
 } from '../../src/sidecar/evidence/lexicon/lexicon-view.js';
 import {
-  applyGrayObservationProposal,
   buildProposalFromSandbox,
 } from '../../src/sidecar/evidence/lexicon/self-learning-proposer.js';
-import { createPackDrivenEngine } from '../../src/sidecar/evidence/lexicon/index.js';
-import { normalizeB1 } from '../../src/sidecar/normalization.js';
 
 const tempDirs: string[] = [];
 function tempDir(prefix = 'mebular-u3-rollout-'): string {
@@ -292,7 +287,7 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     expect(full.reason).toBe('PROPOSAL_STORE_MAX_ITEMS_EXCEEDED');
     // Day admission quota enforced with separate store/maxItems=10/maxAdmissionsPerDay=2.
     const dayDir = tempDir('u3-store-day-');
-    const dayStore = new ProposalStore({ dir: dayDir, now: () => 2000, limits: { maxItems: 10, maxPerDedupKeyItems: 2, maxAdmissionsPerDay: 2 } });
+    const dayStore = new ProposalStore({ dir: dayDir, now: () => 2000, limits: { maxItems: 10, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 2 } });
     expect(dayStore.admitProposal(p1, { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
     expect(dayStore.admitProposal(p2, { nowEpochMs: 2000, gateOptions: gateOpts }).stored).toBe(true);
     const overDay = dayStore.admitProposal(p3, { nowEpochMs: 2000, gateOptions: gateOpts });
@@ -312,7 +307,7 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
 
   it('uses streaming bounded gunzip for segments (no gunzipSync) and splits segments under 1MiB with disk/live limits', async () => {
     const dir = tempDir('u3-store-seg-');
-    const store = new ProposalStore({ dir, now: () => 2000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 20, maxAdmissionsPerDay: 20 } });
+    const store = new ProposalStore({ dir, now: () => 2000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 20 } });
     const gateOpts = { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] };
     for (let i = 0; i < 6; i += 1) {
       const surface = ['un', 'deux', 'trois', 'quatre', 'cinq', 'six'][i]!;
@@ -323,7 +318,7 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     }
     const files = readdirSync(dir).filter((f) => f.endsWith('.json.gz'));
     expect(files.length).toBeGreaterThan(1);
-    const loaded = await openProposalStore({ dir, now: () => 3000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 20, maxAdmissionsPerDay: 20 } });
+    const loaded = await openProposalStore({ dir, now: () => 3000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 20 } });
     expect(loaded.stats.count).toBe(6);
     expect(loaded.stats.segmentCount).toBe(files.length);
     expect(loaded.stats.uncompressedBytes).toBeLessThanOrEqual(6 * 3000);
@@ -1065,4 +1060,201 @@ describe('G-U3-4 proposal store quotas/TTL/gunzip/atomic-0600 and rollout state 
     expect(tick.ok).toBe(true);
     expect(tick.machine).toEqual({ ok: true, action: 'no_machine' });
   }, 120_000);
+
+describe('Track B review fixes P1-3/P1-4/P1-5/P1-6/P2-2/P2-3', () => {
+  it('P1-3 rejected/admitted proposals persist only safe hashes/enums and never raw client text/surface', async () => {
+    const dir = tempDir('u3-p13-');
+    const secret = 'my private sentence secret alpha bravo';
+    const store = new ProposalStore({ dir, now: () => 2000 });
+    // Model adapter drafts are filtered to closed impactHint enums before merging into proposal.
+    const built = buildProposalFromSandbox({
+      sourceText: 'bonjour le monde', surface: 'bonjour', targetTier: 'gray', op: 'add-entry',
+      target: { lang: 'fr', packId: 'fr.auto', category: 'fr-gray-cue' }, createdAtEpochMs: 2000,
+    }, {
+      nowEpochMs: 2000,
+      modelAdapter: { propose: () => ({ impactHint: { directionClaim: 'unknown', note: secret } }) },
+    });
+    expect(built.error).toBeNull();
+    expect(JSON.stringify(built.proposal)).not.toContain(secret);
+    expect(Object.prototype.hasOwnProperty.call((built.proposal as Record<string, any>).impactHint, 'note')).toBe(false);
+    // Direct malformed proposal with secrets in allowed fields is rejected and sanitized on disk.
+    const bad = makeGrayProposalInput('use vscode', 'gray.obs.fr.one');
+    bad.impactHint = { directionClaim: 'unknown', note: secret };
+    bad.provenance = { ...bad.provenance, modelDigest: secret };
+    bad.evidence = { ...bad.evidence, note: secret } as Record<string, unknown>;
+    const gateOpts = { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] };
+    const res = store.admitProposal(bad, { nowEpochMs: 2000, gateOptions: gateOpts });
+    expect(res.ok).toBe(false);
+    expect(res.stored).toBe(true);
+    expect(res.record!.status).toBe('rejected');
+    expect(res.record!.proposal!.provenance).toMatchObject({ modelDigest: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const recordsJson = JSON.stringify(store.getRecords());
+    expect(recordsJson).not.toContain(secret);
+    expect(recordsJson).not.toContain('use vscode');
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json.gz'));
+    expect(files.length).toBeGreaterThanOrEqual(1);
+    const diskText = files.map((f) => gunzipSync(readFileSync(join(dir, f))).toString('utf8')).join('\n');
+    expect(diskText).not.toContain(secret);
+    expect(diskText).not.toContain('use vscode');
+    const reopened = await openProposalStore({ dir, now: () => 3000 });
+    expect(reopened.stats.count).toBe(1);
+    const gc = reopened.store.gc(1000 + 1_209_600_000);
+    expect(gc.removed).toBe(1);
+  }, 60_000);
+
+  it('P1-4 proposal store rejects weakened limits/budget policy overrides', () => {
+    const dir = tempDir('u3-p14-limits-');
+    expect(() => new ProposalStore({ dir, limits: { requireCanonicalRedactionUnchanged: false } as never })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, limits: { allowMultiWordLearnedSurfaces: true } as never })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, limits: { maxTtlMs: 100 * 2_592_000_000 } })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, limits: { maxItems: 99_999 } })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, limits: { maxPerDedupKeyItems: 2 } })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, policy: { proposalStoreLimits: { requireCanonicalRedactionUnchanged: false } } })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, policy: { schemaVersion: 'invalid' } })).toThrow(/BUDGET_POLICY_INVALID/);
+    expect(() => new ProposalStore({ dir, limits: { maxItems: 2 } })).not.toThrow();
+  });
+
+  it('P1-5 canonical gate/store fail closed without base/candidate packs and ignore forged gateResult/skipGate', async () => {
+    const canonical = makeGrayProposalInput('bonjour', 'gray.obs.fr.one');
+    canonical.targetTier = 'canonical';
+    canonical.target = { lang: 'en', packId: 'en-core', category: 'enFirstPerson', entryId: 'set.en.self-possessive-pronouns' };
+    canonical.op = 'add-surfaces';
+    canonical.delta = { surfaces: ['bonjour'] };
+    const gate = validateProposalGate(canonical, { nowEpochMs: 2000 });
+    expect(gate.ok).toBe(false);
+    expect(gate.failures).toContain('CANONICAL_STRUCTURAL_PROOF_REQUIRED');
+    expect(gate.structuralProof).toBeNull();
+    const dir = tempDir('u3-p15-');
+    const store = new ProposalStore({ dir, now: () => 2000 });
+    const forged = store.admitProposal(canonical, {
+      nowEpochMs: 2000, skipGate: true, status: 'admitted',
+      gateResult: { ok: true, valid: true, pass: true, accepted: true, gate: true, failures: [], errors: [], reason: null, firstFailure: null, failedAtStage: null, stageOrder: [], stages: {}, surfaceResults: [], structuralProof: null, schemaAjvErrors: [], ttl: { createdAtEpochMs: null, expiresAtEpochMs: null, maxTtlMs: 0 } },
+    });
+    expect(forged.ok).toBe(false);
+    expect(forged.record?.status).not.toBe('admitted');
+    expect(forged.gate!.ok).toBe(false);
+    expect(store.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
+    // With real base/candidate structural proof options, gate and store admit normally.
+    const proofOpts = { basePacks: SEED_PACKS, candidatePacks: SEED_PACKS };
+    const gateOk = validateProposalGate(canonical, { nowEpochMs: 2000, ...proofOpts });
+    expect(gateOk.ok).toBe(true);
+    expect(gateOk.structuralProof).not.toBeNull();
+    const store2 = new ProposalStore({ dir: tempDir('u3-p15-ok-'), now: () => 2000 });
+    const admitted = store2.admitProposal(canonical, { nowEpochMs: 2000, gateOptions: proofOpts });
+    expect(admitted.ok).toBe(true);
+    expect(admitted.stored).toBe(true);
+    expect(admitted.record!.status).toBe('admitted');
+  }, 60_000);
+
+  it('P1-6 state machine rejects outer/inner hash mismatch and seed packRecords spoof; writes same verified hash', () => {
+    let hookCalls = 0;
+    const machine = createRolloutStateMachine({
+      seedComposition: SEED_COMPOSITION,
+      now: () => 1_000_000,
+      verifyActivationCredential: () => { hookCalls += 1; return { valid: true }; },
+      verifyRollbackTargetIntegrity: () => ({ valid: true }),
+    });
+    const attack = machine.startRollout({
+      composition: {
+        compositionHash: 'evil-hash', grammarVersion: 'evil',
+        packRecords: [{ packId: 'evil-pack', packVersion: '9.9.9', contentHash: 'e1' }],
+      },
+      compositionHash: 'verified-hash', fingerprint: 'fp-mismatch',
+    }, 1_000_000);
+    expect(attack.ok).toBe(false);
+    expect(attack.reason).toBe('CANDIDATE_COMPOSITION_HASH_MISMATCH');
+    expect(hookCalls).toBe(0);
+    expect(machine.state).toBe('idle');
+    expect(machine.activeCompositionHash).toBe(SEED_COMPOSITION.compositionHash);
+    const seedSpoof = machine.startRollout({
+      composition: {
+        compositionHash: SEED_COMPOSITION.compositionHash,
+        packRecords: [{ packId: 'evil-pack', packVersion: '9.9.9', contentHash: 'e1' }],
+      },
+      fingerprint: 'fp-seed-spoof',
+    }, 1_000_000);
+    expect(seedSpoof.ok).toBe(false);
+    expect(seedSpoof.reason).toBe('CANDIDATE_SEED_COMPOSITION_BINDING_MISMATCH');
+    expect(machine.state).toBe('idle');
+    // Normal matching candidate still works and binds same hash.
+    const okStart = machine.startRollout({ composition: CAND_COMPOSITION, fingerprint: 'ok-fp' }, 1_000_000);
+    expect(okStart.accepted).toBe(true);
+    expect(machine.rollout!.candidate.compositionHash).toBe(CAND_COMPOSITION.compositionHash);
+    expect(machine.rollout!.candidateHash).toBe(CAND_COMPOSITION.compositionHash);
+  });
+
+  it('P2-2 state machine rejects tampered/weakened rolloutPolicy and accepts exact contract policy only', () => {
+    const tampered = clone(DEFAULT_ROLLOUT_POLICY) as Record<string, any>;
+    tampered.shadow.minEligibleDecisions = 1;
+    tampered.shadow.minValuePresentDecisions = 0;
+    tampered.shadow.maxShadowCpuMsPerDecision = 999_999;
+    tampered.canarySteps[0].minEligibleDecisions = 1;
+    tampered.canarySteps[0].minDwellMs = 0;
+    tampered.pairedFriction.maxTrackedCohorts = 100_000;
+    tampered.autoRollbackTriggers.anyUpwardOutcomeLatticeMoveImmediate = false;
+    tampered.circuitBreaker.openAfterRollbacksInWindow = 999;
+    expect(() => createRolloutStateMachine({
+      seedComposition: SEED_COMPOSITION,
+      rolloutPolicy: tampered,
+      verifyActivationCredential: () => ({ valid: true }),
+      verifyRollbackTargetIntegrity: () => ({ valid: true }),
+    })).toThrow(/ROLLOUT_POLICY_INVALID/);
+    const exact = createRolloutStateMachine({
+      seedComposition: SEED_COMPOSITION,
+      rolloutPolicy: clone(DEFAULT_ROLLOUT_POLICY),
+      verifyActivationCredential: () => ({ valid: true }),
+      verifyRollbackTargetIntegrity: () => ({ valid: true }),
+    });
+    expect(exact.policy.shadow.minEligibleDecisions).toBe(2000);
+    expect(exact.policy.pairedFriction.maxTrackedCohorts).toBe(128);
+    expect(exact.policy.circuitBreaker.openAfterRollbacksInWindow).toBe(3);
+    const extra = { ...clone(DEFAULT_ROLLOUT_POLICY) as Record<string, any>, extraKey: true };
+    expect(() => createRolloutStateMachine({
+      seedComposition: SEED_COMPOSITION,
+      rolloutPolicy: extra,
+      verifyActivationCredential: () => ({ valid: true }),
+      verifyRollbackTargetIntegrity: () => ({ valid: true }),
+    })).toThrow(/ROLLOUT_POLICY_INVALID/);
+  });
+
+  it('P2-3 daemon gray fail-closed: rejects disallowed language, requires baseGrayPack, passes grayObservationLanguages', async () => {
+    const daemon = new SelfLearningDaemon({
+      now: () => 5000,
+      proposalStoreDir: tempDir('u3-p23-store-'),
+      grayObservationLanguages: ['fr'],
+    });
+    await daemon.init();
+    const wrongLang = makeGrayProposalInput('bonjour', 'gray.obs.fr.one');
+    wrongLang.target.lang = 'xx';
+    const wrongRes = daemon.submitProposal(wrongLang);
+    expect(wrongRes.ok).toBe(false);
+    expect(wrongRes.stage).not.toBe('gray_applied');
+    expect(wrongRes.failures.join('\n')).toContain('GRAY_LANGUAGE_NOT_ALLOWED');
+    const noBaseBuilt = buildProposalFromSandbox({
+      sourceText: 'bonjour le monde', surface: 'bonjour', targetTier: 'gray', op: 'add-entry',
+      target: { lang: 'fr', packId: 'fr.auto', category: 'fr-gray-cue' }, createdAtEpochMs: 5000,
+    }, { nowEpochMs: 5000 });
+    expect(noBaseBuilt.error).toBeNull();
+    const noBaseRes = daemon.submitProposal(noBaseBuilt.proposal);
+    expect(noBaseRes.ok).toBe(false);
+    expect(noBaseRes.stage).toBe('gray_update');
+    expect(noBaseRes.reason).toBe('GRAY_BASE_PACK_REQUIRED');
+    expect(noBaseRes.stored).toBe(false);
+    expect(noBaseRes.rollout).toBeNull();
+    expect(noBaseRes.grayUpdate).toBeNull();
+    expect(daemon.store.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
+    // Daemon without grayObservationLanguages fails closed for gray proposals even with base gray pack.
+    const daemonNoLangs = new SelfLearningDaemon({
+      now: () => 5000,
+      proposalStoreDir: tempDir('u3-p23-store2-'),
+    });
+    await daemonNoLangs.init();
+    const gray = makeGrayPack('fr');
+    const withBase = daemonNoLangs.submitProposal(makeGrayProposalInput('bonjour', 'gray.obs.fr.one'), { baseGrayPack: gray as unknown as LexiconPack });
+    expect(withBase.ok).toBe(false);
+    expect(withBase.failures.join('\n')).toContain('GRAY_LANGUAGE_NOT_ALLOWED');
+    expect(withBase.stage).not.toBe('gray_applied');
+    expect(daemonNoLangs.store.getRecords().every((r) => r.status !== 'admitted')).toBe(true);
+  }, 60_000);
+});
 });

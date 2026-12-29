@@ -1,10 +1,10 @@
 {
   "schemaVersion": "g-u3-4-rollout-state-machine-fault-injection-storage-v1",
   "section": "G-U3-4",
-  "generatedAt": "2026-12-28T22:43:59.976Z",
+  "generatedAt": "2026-12-29T00:01:38.492Z",
   "pass": true,
-  "totalChecks": 25,
-  "passedChecks": 25,
+  "totalChecks": 29,
+  "passedChecks": 29,
   "failedChecks": [],
   "checks": [
     {
@@ -51,15 +51,15 @@
         "count": 1,
         "expiredDiscarded": 0,
         "segmentCount": 1,
-        "compressedBytes": 984,
-        "uncompressedBytes": 2175
+        "compressedBytes": 1014,
+        "uncompressedBytes": 2223
       }
     },
     {
       "id": "proposal-store-failed-proposal-stored-sanitized-no-privacy-key",
       "pass": true,
       "detail": {
-        "failedReason": "AJV::additionalProperties:quote:should NOT have additional properties"
+        "failedReason": "AJV#84642c7f5c9a5d2f"
       }
     },
     {
@@ -102,8 +102,8 @@
           "count": 6,
           "expiredDiscarded": 0,
           "segmentCount": 6,
-          "compressedBytes": 5986,
-          "uncompressedBytes": 13326
+          "compressedBytes": 6447,
+          "uncompressedBytes": 13914
         }
       }
     },
@@ -476,8 +476,54 @@
         "stateMode": "0600",
         "dirMode": "0700",
         "witnessSha": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-        "witnessMtimeMs": 1798497839955.072,
+        "witnessMtimeMs": 1798502498179.9495,
         "witnessSize": 20
+      }
+    },
+    {
+      "id": "p1-4-store-weak-limits-rejected-and-p1-5-store-canonical-fail-closed-forged-gate-ignored",
+      "pass": true,
+      "detail": {
+        "weakStoreError": "BUDGET_POLICY_INVALID",
+        "weakTtlError": "BUDGET_POLICY_INVALID",
+        "forged": {
+          "ok": false,
+          "status": "rejected",
+          "reason": "CANONICAL_STRUCTURAL_PROOF_REQUIRED#c8c7ed767d4fcbe9"
+        },
+        "ok": {
+          "ok": true,
+          "status": "admitted"
+        }
+      }
+    },
+    {
+      "id": "p1-6-state-machine-hash-mismatch-and-seed-packrecords-spoof-rejected-before-hooks",
+      "pass": true,
+      "detail": {
+        "attack": "CANDIDATE_COMPOSITION_HASH_MISMATCH",
+        "seedSpoof": "CANDIDATE_SEED_COMPOSITION_BINDING_MISMATCH",
+        "hookCalls": 0
+      }
+    },
+    {
+      "id": "p2-2-state-machine-rejects-tampered-rollout-policy-and-accepts-exact-contract-policy",
+      "pass": true,
+      "detail": {
+        "policyError": "ROLLOUT_POLICY_INVALID:non_default_or_weakened_rollout_policy"
+      }
+    },
+    {
+      "id": "p2-3-daemon-gray-fail-closed-language-allowlist-and-baseGrayPack-required",
+      "pass": true,
+      "detail": {
+        "wrong": [
+          "GRAY_LANGUAGE_NOT_ALLOWED:xx"
+        ],
+        "noBase": "GRAY_BASE_PACK_REQUIRED",
+        "noLang": [
+          "GRAY_LANGUAGE_NOT_ALLOWED:fr"
+        ]
       }
     }
   ],
@@ -530,7 +576,7 @@
   },
   "storageZeroRewrite": {
     "sha256": "86e4f2dd30bb023ab5d8a70413a634197e1e3a1fddef1f455e95534f31a88450",
-    "mtimeMs": 1798497839955.072,
+    "mtimeMs": 1798502498179.9495,
     "size": 20,
     "pass": true
   }

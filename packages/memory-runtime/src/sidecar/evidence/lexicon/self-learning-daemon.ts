@@ -29,7 +29,6 @@ import {
   ProposalStore,
   createProposalStore,
   type ProposalLoadStats,
-  type ProposalAdmitOptions,
 } from './proposal-store.js';
 import {
   RolloutStateMachine,
@@ -94,10 +93,6 @@ function isObj(value: unknown): value is Record<string, unknown> {
 
 function defaultRecomputeProof(candidatePacks: unknown, context?: unknown): string {
   return computeDeterministicStructuralProofHash(candidatePacks, context);
-}
-
-function toVerifyResultObject(result: VerifyMachineIntegrityCredentialResult): { valid: boolean; failures: string[] } {
-  return { valid: result.valid === true, failures: [...result.failures] };
 }
 
 // P1-4 activation verifier: reuses U2 HMAC credential verification (builtin Ajv + mandatory recomputeProofHash)
@@ -473,13 +468,16 @@ export class SelfLearningDaemon {
       ...(basePacks ? { basePacks } : {}),
       ...(options.candidatePacks ? { candidatePacks: options.candidatePacks } : {}),
       ...(options.witnesses !== undefined ? { witnesses: options.witnesses } : {}),
+      grayObservationLanguages: this.options.grayObservationLanguages ?? [],
       ...grayKnown,
       autoPromotePolicy: autoPolicy,
       policy: this.options.policy,
     };
     const gate = validateProposalGate(proposal, gateOptions);
+    const storeGateOptions: Omit<ProposalGateOptions, 'nowEpochMs'> = { ...gateOptions };
+    delete (storeGateOptions as Record<string, unknown>).nowEpochMs;
     if (!gate.ok) {
-      const stored = this.store.admitProposal(proposal, { nowEpochMs, gateResult: gate });
+      const stored = this.store.admitProposal(proposal, { nowEpochMs, gateOptions: storeGateOptions });
       if (this.machine) {
         const fp = typeof options.fingerprint === 'string' && options.fingerprint.length > 0
           ? options.fingerprint
@@ -511,7 +509,7 @@ export class SelfLearningDaemon {
       }
       if (!proof.classEligible) {
         const stored = this.store.admitProposal(proposal, {
-          nowEpochMs, gateResult: gate, skipGate: true, status: 'rejected', failureReason: proof.effectiveReason,
+          nowEpochMs, gateOptions: storeGateOptions, status: 'rejected', failureReason: proof.effectiveReason,
         });
         return {
           ok: false, stage: 'canonical_proof', reason: proof.effectiveReason, gate,
@@ -522,7 +520,7 @@ export class SelfLearningDaemon {
       if (!proof.autoPromoteAllowedEffective) {
         // 0.4.0 production default: tightening auto-promote physically closed here.
         const stored = this.store.admitProposal(proposal, {
-          nowEpochMs, gateResult: gate, skipGate: true, status: 'rejected', failureReason: proof.effectiveReason,
+          nowEpochMs, gateOptions: storeGateOptions, status: 'rejected', failureReason: proof.effectiveReason,
         });
         return {
           ok: false, stage: 'auto_promote_policy', reason: proof.effectiveReason, gate,
@@ -556,7 +554,7 @@ export class SelfLearningDaemon {
       }, nowEpochMs);
       const accepted = rollout.accepted === true;
       const stored = accepted
-        ? this.store.admitProposal(proposal, { nowEpochMs, gateResult: gate })
+        ? this.store.admitProposal(proposal, { nowEpochMs, gateOptions: storeGateOptions })
         : { stored: false };
       return {
         ok: accepted, stage: 'rollout', reason: accepted ? null : String(rollout.reason ?? 'ROLLOUT_START_REJECTED'),
@@ -565,6 +563,13 @@ export class SelfLearningDaemon {
       };
     }
     if (targetTier === 'gray') {
+      if (!options.baseGrayPack || options.baseGrayPack.tier !== 'gray') {
+        return {
+          ok: false, stage: 'gray_update', reason: 'GRAY_BASE_PACK_REQUIRED', gate,
+          stored: false, structuralProof: null, rollout: null, grayUpdate: null,
+          failures: ['GRAY_BASE_PACK_REQUIRED'],
+        };
+      }
       if (autoPolicy.grayObservationAutoPromote !== true) {
         return {
           ok: false, stage: 'gray_policy', reason: 'GRAY_OBSERVATION_AUTO_PROMOTE_DISABLED', gate,
@@ -591,7 +596,7 @@ export class SelfLearningDaemon {
         });
         if (!grayUpdate.ok) {
           const stored = this.store.admitProposal(proposal, {
-            nowEpochMs, gateResult: gate, skipGate: true, status: 'rejected', failureReason: grayUpdate.reason,
+            nowEpochMs, gateOptions: storeGateOptions, status: 'rejected', failureReason: grayUpdate.reason,
           });
           return {
             ok: false, stage: 'gray_update', reason: grayUpdate.reason, gate,
@@ -601,7 +606,7 @@ export class SelfLearningDaemon {
         }
         if (typeof this.options.grayPackSink === 'function') this.options.grayPackSink(grayUpdate);
       }
-      const stored = this.store.admitProposal(proposal, { nowEpochMs, gateResult: gate });
+      const stored = this.store.admitProposal(proposal, { nowEpochMs, gateOptions: storeGateOptions });
       return {
         ok: stored.stored, stage: 'gray_applied', reason: stored.stored ? null : stored.reason,
         gate, stored: stored.stored, structuralProof: null, rollout: null, grayUpdate,

@@ -101,7 +101,7 @@ function run(rounds) {
     }
     m.rollback('PERF', { nowEpochMs: now });
     const storeDir = path.join(scratch, 'store-' + r);
-    const store = new storeMod.ProposalStore({ dir: storeDir, now: () => 2000, limits: { maxPerDedupKeyItems: 50, maxAdmissionsPerDay: 50 } });
+    const store = new storeMod.ProposalStore({ dir: storeDir, now: () => 2000, limits: { maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 50 } });
     for (let i = 0; i < 3; i += 1) {
       const p = proposal('bonjour', 1000 + r * 3 + i);
       const res = store.admitProposal(p, { nowEpochMs: 2000, gateOptions: { grayObservationLanguages: ['fr'] } });

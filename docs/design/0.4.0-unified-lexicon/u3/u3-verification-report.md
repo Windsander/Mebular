@@ -28,14 +28,26 @@ U3 新增 7 个模块（在 U2 K=18 基础上）：
 | 门 | 报告 | 结果 |
 |---|---|---|
 | G-U3-1 T2 gray 非干扰 / O-4 封闭 / O-5 语言治理 | `g-u3-1-t2-gray-noninterference-o4.json` | 14/14 通过 |
-| G-U3-2 P1-6 六隐私门 + impactHint/字符串闭集 | `g-u3-2-privacy-six-gates-impact-hint.json` | 15/15 通过 |
+| G-U3-2 P1-6 六隐私门 + impactHint/字符串闭集 + Track B P1-4/P1-5/P2-1 负例 | `g-u3-2-privacy-six-gates-impact-hint.json` | 20/20 通过 |
 | G-U3-3 T1 三类封闭变换 + ProtectedGolden 59/59 + 22 反例 | `g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden.json` | 13/13 检查通过；22/22 反例 rejected 且 autoPromoteAllowedEffective=false；ProtectedGolden 59/59 |
-| G-U3-4 Proposal Store + 状态机 8 组故障注入 + 129 cohort + restore + T5 零改写 | `g-u3-4-rollout-state-machine-fault-injection-storage.json` | 25/25 通过 |
+| G-U3-4 Proposal Store + 状态机 8 组故障注入 + 129 cohort + restore + T5 零改写 + Track B P1-3/P1-4/P1-5/P1-6/P2-2/P2-3 负例 | `g-u3-4-rollout-state-machine-fault-injection-storage.json` | 29/29 通过 |
 | G-U3-5 P1-4 0600 HMAC + 强制 Ajv + 必填 recomputeProofHash + 跨包复制拒 | `g-u3-5-p1-4-credential-0600-hmac-ajv-proof-rerun.json` | 14/14 通过 |
 | 布局/保护边界/热路径纯度 | `layout-verification.json` | 6/6 通过 |
-| 差分 13/13 零回归 | `differential-verification.json` | 13/13 通过（U1/N1/U2 13 个正式差分脚本全部 exit 0 且报告 pass） |
-| Jest（含 U3 新增） | `jest-verification-summary.json` | 260/260 通过（existing 175 + verify-runner 11 + integration 27 + U2 20 + U3 27） |
+| 差分 13/13 零回归 | `differential-verification.json` | 13/13 通过（fresh 真实执行：exit 0、generatedAt 新鲜、13/13 reportSha 与当前文件一致） |
+| Jest（含 U3 新增） | `jest-verification-summary.json` | 268/268 通过（existing 175 + verify-runner 11 + integration 27 + U2 20 + U3 35） |
 | verify runner repo + clean archive | `verify-memory-extraction-manifest.json` / `clean-archive-verification.json` | exit 0，dirty=false，111 source / 444 dist files，static gate 4/4 |
+
+### Track B 评审 P1/P2 修复（追加 commit）
+
+- P1-1：`npm run lint` exit 0（原 21 errors 全部清理，无规则禁用/掩盖）。
+- P1-2：`u3-verify-differential.mjs` 每次运行前删除旧 u2 报告，要求子进程严格 `status===0`（timeout/signal/null 一律 fail）、`generatedAt >= 本次启动时间`、13/13 script exitCode=0 且 `reportSha256` 与当前报告文件逐一匹配；`u3-build-evidence-summary.mjs` 同步强制校验 freshness 与 13 份 sha。
+- P1-3：`sanitizeProposalForPersistence` 改为严格白名单重建（closed enum/hash/计数/引用；`provenance.modelDigest` 仅存 sha256 安全形式；`delta` 只存 surfaceHashes/surfaceCount/newEntryHash，不存 newEntry/surface 原文；modelAdapter 的 impactHint 也先按闭集过滤）；失败提案落盘扫描无秘密正文/surface。
+- P1-4：`requireCanonicalRedactionUnchanged`、`allowMultiWordLearnedSurfaces`、`requireMachineIntegrityCredentialOnNonBuiltin` 等硬门不可配置关闭；`resolveHardenedProposalLimits` 合并 full budgetPolicy 后调用 `validateBudgetPolicy`（Ajv+纯JS），并对 TTL/配额/段大小等硬钳制；`validateBudgetPolicy` 增加 proposalStoreLimits 硬上限校验（允许更严、拒绝弱化）；store/gate/applyGray 共用并 fail-closed。
+- P1-5：canonical proposal 缺 base/candidate packs 时 gate 报 `CANONICAL_STRUCTURAL_PROOF_REQUIRED`；store 不再信任 caller `gateResult`/`skipGate`，始终自行重跑 gate，缺 packs/证明一律拒绝（rejected，不 admitted）。
+- P1-6：状态机 `normalizeCandidate` 强制顶层 `compositionHash === composition.compositionHash`，校验 packRecords 形状与 seed 身份绑定，拒绝 `CANDIDATE_COMPOSITION_HASH_MISMATCH` / `CANDIDATE_SEED_COMPOSITION_BINDING_MISMATCH`；晋升 active/anchor 写入经 hook 验证的同一 `ctx.candidateHash` 并断言内层一致。
+- P2-1：纯 JS `validateEntryPure` 增加 newEntry 嵌套对象 exact-key 校验，字符串白名单按 newEntry 路径分派；`ajv:false` 拒绝 `match.nested` 等未知嵌套字段，gate⇒Ajv 对等。
+- P2-2：状态机构造器仅接受与合同精确默认等价的 `rolloutPolicy`（含 schema/policyVersion/all sections 全字段），任何弱化/额外键抛 `ROLLOUT_POLICY_INVALID`。
+- P2-3：daemon 始终传 `grayObservationLanguages`（缺省空 allowlist fail-closed）；gray 分支缺 `baseGrayPack` 返回 `GRAY_BASE_PACK_REQUIRED` 且不写 admitted/stored 伪成功。
 
 ### 关键诚实边界
 

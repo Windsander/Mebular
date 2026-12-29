@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PROTECTED_FILE_PINS, ZERO_CHANGE_PROTECTED_LEDGER_SHA256, readAndValidateProtectedLedger,
@@ -242,9 +242,10 @@ function makeSection(schemaVersion, section) {
 {
   const s = makeSection('g-u3-2-privacy-six-gates-impact-hint-v1', 'G-U3-2');
   const { check } = s;
+  const proofOpts = { basePacks: seed.SEED_PACKS, candidatePacks: seed.SEED_PACKS };
   const base = validProposal();
-  const withAjv = pg.validateProposalGate(base, { nowEpochMs: 2000 });
-  const pure = pg.validateProposalGate(base, { nowEpochMs: 2000, ajv: false });
+  const withAjv = pg.validateProposalGate(base, { nowEpochMs: 2000, ...proofOpts });
+  const pure = pg.validateProposalGate(base, { nowEpochMs: 2000, ajv: false, ...proofOpts });
   check('valid-proposal-passes-ajv-and-pure-js-gates-fixed-order',
     withAjv.ok && pure.ok && pure.schemaAjvErrors.length === 0
     && JSON.stringify(withAjv.stageOrder) === JSON.stringify(['schema', 'ttl', 'privacyKeys', 'surfaceHardGates', 'impactHintAndStringWhitelist', 'targetAndTierGates'])
@@ -385,6 +386,93 @@ function makeSection(schemaVersion, section) {
     failedAdmit.ok === false && failedAdmit.stored === true && failedAdmit.record.status === 'rejected'
     && failedGc.removed === 1 && failedGc.remaining === 0,
     { failedReason: failedAdmit.reason, gc: failedGc });
+  // Track B P1-4: hard gates cannot be disabled by policy overrides, invalid budget policy rejected.
+  const xoxb = 'xoxb-1234567890';
+  const overrideBad = { proposalStoreLimits: { requireCanonicalRedactionUnchanged: false } };
+  const gOverride = pg.validateProposalGate(validProposal({ delta: { surfaces: [xoxb] } }), { nowEpochMs: 2000, policy: overrideBad, ...proofOpts });
+  const gDefault = pg.validateProposalGate(validProposal({ delta: { surfaces: [xoxb] } }), { nowEpochMs: 2000, ...proofOpts });
+  const grayForOverride = makeGrayPack('fr');
+  const grayBadProp = validProposal({
+    targetTier: 'gray', op: 'add-surfaces',
+    target: { lang: 'fr', packId: grayForOverride.packId, category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+    delta: { surfaces: [xoxb] },
+  });
+  const grayOverride = slp.applyGrayObservationProposal({
+    basePack: grayForOverride, proposal: grayBadProp, nowEpochMs: 5000,
+    grayObservationLanguages: ['fr'], policy: overrideBad,
+  });
+  check('p1-4-hard-redaction-gate-not-overridable-gate-and-gray-update-fail-closed',
+    redaction.redactB1(xoxb).applied === true
+    && gDefault.ok === false && gDefault.failures.includes('SURFACE_MODIFIED_BY_CANONICAL_REDACTION')
+    && gOverride.ok === false && gOverride.failures.includes('SURFACE_MODIFIED_BY_CANONICAL_REDACTION')
+    && gOverride.failures.join('\n').includes('BUDGET_POLICY_INVALID')
+    && grayOverride.ok === false && grayForOverride.entries[0].surfaces.length === 1
+    && grayForOverride.entries[0].surfaces[0] === 'bonjour',
+    { defaultFailures: gDefault.failures, overrideFailures: gOverride.failures, grayFailures: grayOverride.failures });
+  const longTtlProp = validProposal({ ttl: { createdAtEpochMs: 1000, expiresAtEpochMs: 1000 + 10 * 2592000000 } });
+  const ttlOverrideRes = pg.validateProposalGate(longTtlProp, {
+    nowEpochMs: 2000, policy: { proposalStoreLimits: { maxTtlMs: 100 * 2592000000 } }, ...proofOpts,
+  });
+  const ttlDefaultRes = pg.validateProposalGate(longTtlProp, { nowEpochMs: 2000, ...proofOpts });
+  const weakFlagCases = [
+    { proposalStoreLimits: { allowMultiWordLearnedSurfaces: true } },
+    { proposalStoreLimits: { requireMachineIntegrityCredentialOnNonBuiltin: false } },
+    { proposalStoreLimits: { maxItems: 99999 } },
+    { schemaVersion: 'invalid-budget-policy' },
+  ];
+  const weakFlagResults = weakFlagCases.map((policy) => pg.validateProposalGate(validProposal(), { nowEpochMs: 2000, policy, ...proofOpts }));
+  check('p1-4-ttl-and-quota-and-hard-flags-overrides-rejected-with-budget-policy-validation',
+    ttlDefaultRes.ok === false && ttlDefaultRes.failures.includes('TTL_EXCEEDS_MAX_TTL')
+    && ttlOverrideRes.ok === false && ttlOverrideRes.failures.join('\n').includes('BUDGET_POLICY_INVALID')
+    && ttlOverrideRes.failures.includes('TTL_EXCEEDS_MAX_TTL')
+    && weakFlagResults.every((r) => r.ok === false && r.failures.join('\n').includes('BUDGET_POLICY_INVALID'))
+    && pv.validateBudgetPolicy(pv.DEFAULT_BUDGET_POLICY).ok === true,
+    { ttlOverride: ttlOverrideRes.failures, weakFlagCount: weakFlagResults.length });
+  // Track B P2-1: pure-JS nested newEntry unknown field parity with Ajv.
+  const builtForNested = slp.buildProposalFromSandbox({
+    sourceText: 'bonjour le monde', surface: 'bonjour', targetTier: 'gray', op: 'add-entry',
+    target: { lang: 'fr', packId: 'fr.auto', category: 'fr-gray-cue' }, createdAtEpochMs: 2000,
+  }, { nowEpochMs: 2000 });
+  const nestedProposal = clone(builtForNested.proposal);
+  nestedProposal.delta.newEntry.match.nested = { sourceRef: 'mysecretpassword123' };
+  const nestedPure = pg.validateProposalGate(nestedProposal, { nowEpochMs: 2000, ajv: false, grayObservationLanguages: ['fr'] });
+  const nestedAjv = pg.validateProposalGate(nestedProposal, { nowEpochMs: 2000, ajv: true, grayObservationLanguages: ['fr'] });
+  check('p2-1-pure-js-gate-rejects-unknown-nested-newEntry-field-parity-ajv',
+    nestedPure.ok === false && nestedAjv.ok === false
+    && nestedPure.failures.join('\n').includes('SCHEMA_INVALID:newEntry.match_additional_property:nested'),
+    { pureFailures: nestedPure.failures.slice(0, 5), ajvFailures: nestedAjv.failures.slice(0, 5) });
+  // Track B P1-5: canonical proposal without packs must fail closed at gate and store.
+  const canonicalProposal = validProposal();
+  const canonicalNoPacks = pg.validateProposalGate(canonicalProposal, { nowEpochMs: 2000 });
+  const canonicalWithPacks = pg.validateProposalGate(canonicalProposal, { nowEpochMs: 2000, ...proofOpts });
+  check('p1-5-canonical-gate-requires-structural-proof-and-packs',
+    canonicalNoPacks.ok === false && canonicalNoPacks.failures.includes('CANONICAL_STRUCTURAL_PROOF_REQUIRED')
+    && canonicalNoPacks.structuralProof === null && canonicalWithPacks.ok === true && canonicalWithPacks.structuralProof !== null,
+    { noPacksFailures: canonicalNoPacks.failures, withPacksOk: canonicalWithPacks.ok });
+  // Track B P1-3: persistence never stores raw client text / modelDigest secret / surface text.
+  const p13Dir = tempDir('u3-evidence-p13-');
+  const p13Store = new ps.ProposalStore({ dir: p13Dir, now: () => 2000 });
+  const secretText = 'my private sentence secret alpha bravo';
+  const p13Bad = validProposal({
+    targetTier: 'gray', op: 'add-surfaces',
+    target: { lang: 'fr', packId: 'fr-gray', category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+    delta: { surfaces: ['use vscode'] },
+    impactHint: { directionClaim: 'unknown', note: secretText },
+    provenance: { producer: 'offline-import-script', modelDigest: secretText, promptTemplateHash: shaText('p') },
+  });
+  const p13Res = p13Store.admitProposal(p13Bad, { nowEpochMs: 2000, gateOptions: { grayObservationLanguages: ['fr'], knownPackIds: ['fr-gray'], knownEntryIds: ['gray.obs.fr.one'], knownCategories: ['fr-gray-cue'] } });
+  const p13Files = fs.readdirSync(p13Dir).filter((f) => f.endsWith('.json.gz'));
+  const p13Disk = p13Files.map((f) => zlib.gunzipSync(fs.readFileSync(path.join(p13Dir, f))).toString('utf8')).join('\n');
+  const p13Records = JSON.stringify(p13Store.getRecords());
+  const p13ModelDigest = p13Res.record?.proposal?.provenance?.modelDigest;
+  check('p1-3-failed-proposal-persistence-sanitized-no-body-secret-or-surface-disk-scan',
+    p13Res.ok === false && p13Res.stored === true && p13Res.record?.status === 'rejected'
+    && p13Files.length >= 1 && !p13Disk.includes(secretText) && !p13Disk.includes('use vscode')
+    && !p13Records.includes(secretText) && !p13Records.includes('use vscode')
+    && typeof p13ModelDigest === 'string' && /^[0-9a-f]{64}$/.test(p13ModelDigest)
+    && !JSON.stringify(p13Res.record?.proposal?.impactHint ?? {}).includes('note'),
+    { status: p13Res.record?.status, files: p13Files.length, modelDigest: p13ModelDigest });
+
   writeJson('g-u3-2-privacy-six-gates-impact-hint.json', s.finish({
     sixPrivacyGates: true,
     impactHintClosedEnums: { categories: 39, ruleCodes: 50 },
@@ -635,7 +723,7 @@ function makeSection(schemaVersion, section) {
     && a2.stored && full.stored === false && full.reason === 'PROPOSAL_STORE_MAX_ITEMS_EXCEEDED',
     { dup: dup.reason, full: full.reason });
   const dayDir = tempDir('u3-evidence-day-');
-  const dayStore = new ps.ProposalStore({ dir: dayDir, now: () => 2000, limits: { maxItems: 10, maxPerDedupKeyItems: 2, maxAdmissionsPerDay: 2 } });
+  const dayStore = new ps.ProposalStore({ dir: dayDir, now: () => 2000, limits: { maxItems: 10, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 2 } });
   dayStore.admitProposal(p1, { nowEpochMs: 2000 });
   dayStore.admitProposal(p2, { nowEpochMs: 2000 });
   const overDay = dayStore.admitProposal(p3, { nowEpochMs: 2000 });
@@ -651,20 +739,20 @@ function makeSection(schemaVersion, section) {
   try { await new ps.ProposalStore({ dir: bombDir, now: () => 2000 }).load(); } catch (e) { bombCode = e.code; }
   check('proposal-store-gunzip-bomb-streaming-1mib-code', bombCode === 'GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED', { bombCode });
   const segDir = tempDir('u3-evidence-seg-');
-  const segStore = new ps.ProposalStore({ dir: segDir, now: () => 2000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 20, maxAdmissionsPerDay: 20 } });
+  const segStore = new ps.ProposalStore({ dir: segDir, now: () => 2000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 20 } });
   for (let i = 0; i < 6; i += 1) {
     const q = validProposal({ proposalId: shaText('seg-' + i), delta: { surfaces: [['un', 'deux', 'trois', 'quatre', 'cinq', 'six'][i]] } });
     if (!segStore.admitProposal(q, { nowEpochMs: 2000 }).stored) throw new Error('segment admit failed');
   }
   const segFiles = fs.readdirSync(segDir).filter((f) => f.endsWith('.json.gz'));
-  const segLoaded = await ps.openProposalStore({ dir: segDir, now: () => 3000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 20, maxAdmissionsPerDay: 20 } });
+  const segLoaded = await ps.openProposalStore({ dir: segDir, now: () => 3000, limits: { maxUncompressedSegmentBytes: 3000, maxItems: 20, maxPerDedupKeyItems: 1, maxAdmissionsPerDay: 20 } });
   check('proposal-store-segment-split-under-1mib-roundtrip', segFiles.length > 1 && segLoaded.stats.count === 6 && segLoaded.stats.segmentCount === segFiles.length, { segmentCount: segFiles.length, stats: segLoaded.stats });
 
   // State machine harness.
   const SEED = { compositionHash: 'seed-hash', grammarVersion: 'evidence-grammar-v4', grammarHash: 'g', packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h1' }] };
   const CAND = { compositionHash: 'cand-hash', grammarVersion: 'evidence-lexicon-v4', grammarHash: 'cand-hash', packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h2' }] };
   const CAND2 = { compositionHash: 'cand2-hash', grammarVersion: 'evidence-lexicon-v4', grammarHash: 'cand2-hash', packRecords: [{ packId: 'en-core', packVersion: '1.0.0', contentHash: 'h3' }] };
-  function harness(options = {}) {
+  const harness = (options = {}) => {
     let now = 1000000;
     let actFn = options.activation ?? (() => ({ valid: true }));
     let rollFn = options.rollback ?? (() => ({ valid: true }));
@@ -679,13 +767,13 @@ function makeSection(schemaVersion, section) {
     const machine = new rsm.RolloutStateMachine(cfg);
     return { machine, sales, now: () => now, setNow: (v) => { now = v; }, addNow: (ms) => { now += ms; }, setActivation: (f) => { actFn = f; }, setRollback: (f) => { rollFn = f; } };
   }
-  function feed(machine, count, valuePresent, prefix, now) {
+  const feed = (machine, count, valuePresent, prefix, now) => {
     for (let i = 0; i < count; i += 1) {
       const r = machine.recordPairedObservation({ inputHash: `${prefix}-${i}`, baselineOutcome: 'undecided', candidateOutcome: 'undecided', cohort: 'cohort-1', valuePresent: i < valuePresent }, now);
       if (!r.accepted) throw new Error('feed rejected: ' + JSON.stringify(r));
     }
   }
-  function promote(h, cand, prefix, declaredParent = 'declared-parent') {
+  const promote = (h, cand, prefix, declaredParent = 'declared-parent') => {
     if (!h.machine.startRollout({ composition: cand, fingerprint: `${prefix}-fp`, declaredParentCompositionHash: declaredParent }, h.now()).accepted) throw new Error('start failed');
     feed(h.machine, 2000, 500, `${prefix}-s`, h.now());
     if (h.machine.advance(h.now()).action !== 'rollout_promoted_to_canary_step0') throw new Error('canary step0 failed');
@@ -698,7 +786,7 @@ function makeSection(schemaVersion, section) {
       h.machine.advance(h.now());
     }
   }
-  function toCanary(h, prefix) {
+  const toCanary = (h, prefix) => {
     if (!h.machine.startRollout({ composition: CAND, fingerprint: `${prefix}-fp`, declaredParentCompositionHash: 'declared-parent' }, h.now()).accepted) throw new Error('start failed');
     feed(h.machine, 2000, 500, `${prefix}-s`, h.now());
     if (h.machine.advance(h.now()).action !== 'rollout_promoted_to_canary_step0') throw new Error('toCanary failed');
@@ -931,6 +1019,94 @@ function makeSection(schemaVersion, section) {
     && shaBuf(fs.readFileSync(witnessPath)) === witnessSha
     && witnessAfter.mtimeMs === witnessStat.mtimeMs && witnessAfter.size === witnessStat.size,
     { stateMode: '0' + (fs.statSync(statePath).mode & 0o777).toString(8), dirMode: '0' + (fs.statSync(stateDir).mode & 0o777).toString(8), witnessSha, witnessMtimeMs: witnessStat.mtimeMs, witnessSize: witnessStat.size });
+  // Track B P1-4 store limits cannot be weakened; P1-5 store fail-closed/forged gate; P1-6 state hash binding; P2-2 policy; P2-3 daemon.
+  let weakStoreError = null;
+  try { new ps.ProposalStore({ dir: tempDir('u3-evidence-weakstore-'), now: () => 2000, limits: { requireCanonicalRedactionUnchanged: false } }); } catch (e) { weakStoreError = String(e?.code ?? e?.message ?? e); }
+  let weakTtlError = null;
+  try { new ps.ProposalStore({ dir: tempDir('u3-evidence-weakttl-'), now: () => 2000, limits: { maxTtlMs: 100 * 2592000000 } }); } catch (e) { weakTtlError = String(e?.code ?? e?.message ?? e); }
+  const canonicalP15 = validProposal();
+  const p15Store = new ps.ProposalStore({ dir: tempDir('u3-evidence-p15-'), now: () => 2000 });
+  const p15Forged = p15Store.admitProposal(canonicalP15, {
+    nowEpochMs: 2000, skipGate: true, status: 'admitted',
+    gateResult: { ok: true, valid: true, pass: true, accepted: true, gate: true, failures: [], errors: [], reason: null, firstFailure: null, failedAtStage: null, stageOrder: [], stages: {}, surfaceResults: [], structuralProof: null, schemaAjvErrors: [], ttl: { createdAtEpochMs: null, expiresAtEpochMs: null, maxTtlMs: 0 } },
+  });
+  const p15OkStore = new ps.ProposalStore({ dir: tempDir('u3-evidence-p15ok-'), now: () => 2000 });
+  const p15Ok = p15OkStore.admitProposal(canonicalP15, { nowEpochMs: 2000, gateOptions: { basePacks: seed.SEED_PACKS, candidatePacks: seed.SEED_PACKS } });
+  check('p1-4-store-weak-limits-rejected-and-p1-5-store-canonical-fail-closed-forged-gate-ignored',
+    weakStoreError === 'BUDGET_POLICY_INVALID' && weakTtlError === 'BUDGET_POLICY_INVALID'
+    && p15Forged.ok === false && p15Forged.record?.status !== 'admitted' && p15Forged.gate?.ok === false
+    && p15Ok.ok === true && p15Ok.record?.status === 'admitted',
+    { weakStoreError, weakTtlError, forged: { ok: p15Forged.ok, status: p15Forged.record?.status, reason: p15Forged.reason }, ok: { ok: p15Ok.ok, status: p15Ok.record?.status } });
+  // P1-6 hash binding mismatch and seed packRecords spoof rejected before hooks.
+  let p16HookCalls = 0;
+  const p16Machine = new rsm.RolloutStateMachine({
+    seedComposition: SEED, now: () => 1000000,
+    verifyActivationCredential: () => { p16HookCalls += 1; return { valid: true }; },
+    verifyRollbackTargetIntegrity: () => ({ valid: true }),
+  });
+  const p16Attack = p16Machine.startRollout({
+    composition: { compositionHash: 'evil-hash', grammarVersion: 'evil', packRecords: [{ packId: 'evil-pack', packVersion: '9.9.9', contentHash: 'e1' }] },
+    compositionHash: 'verified-hash', fingerprint: 'fp-mismatch',
+  }, 1000000);
+  const p16SeedSpoof = p16Machine.startRollout({
+    composition: { compositionHash: SEED.compositionHash, packRecords: [{ packId: 'evil-pack', packVersion: '9.9.9', contentHash: 'e1' }] },
+    fingerprint: 'fp-seed-spoof',
+  }, 1000000);
+  check('p1-6-state-machine-hash-mismatch-and-seed-packrecords-spoof-rejected-before-hooks',
+    p16Attack.ok === false && p16Attack.reason === 'CANDIDATE_COMPOSITION_HASH_MISMATCH'
+    && p16SeedSpoof.ok === false && p16SeedSpoof.reason === 'CANDIDATE_SEED_COMPOSITION_BINDING_MISMATCH'
+    && p16HookCalls === 0 && p16Machine.state === 'idle' && p16Machine.activeCompositionHash === SEED.compositionHash,
+    { attack: p16Attack.reason, seedSpoof: p16SeedSpoof.reason, hookCalls: p16HookCalls });
+  // P2-2 tampered rolloutPolicy rejected.
+  const tamperedPolicy = clone(pv.DEFAULT_ROLLOUT_POLICY);
+  tamperedPolicy.shadow.minEligibleDecisions = 1;
+  tamperedPolicy.pairedFriction.maxTrackedCohorts = 100000;
+  tamperedPolicy.autoRollbackTriggers.anyUpwardOutcomeLatticeMoveImmediate = false;
+  let policyError = null;
+  try {
+    new rsm.RolloutStateMachine({
+      seedComposition: SEED, rolloutPolicy: tamperedPolicy,
+      verifyActivationCredential: () => ({ valid: true }), verifyRollbackTargetIntegrity: () => ({ valid: true }),
+    });
+  } catch (e) { policyError = String(e?.message ?? e); }
+  const exactPolicyMachine = new rsm.RolloutStateMachine({
+    seedComposition: SEED, rolloutPolicy: clone(pv.DEFAULT_ROLLOUT_POLICY),
+    verifyActivationCredential: () => ({ valid: true }), verifyRollbackTargetIntegrity: () => ({ valid: true }),
+  });
+  check('p2-2-state-machine-rejects-tampered-rollout-policy-and-accepts-exact-contract-policy',
+    typeof policyError === 'string' && policyError.includes('ROLLOUT_POLICY_INVALID')
+    && exactPolicyMachine.policy.shadow.minEligibleDecisions === 2000 && exactPolicyMachine.policy.pairedFriction.maxTrackedCohorts === 128,
+    { policyError });
+  // P2-3 daemon gray fail-closed and language allowlist enforced.
+  const p23Daemon = new sld.SelfLearningDaemon({ now: () => 5000, proposalStoreDir: tempDir('u3-evidence-p23-'), grayObservationLanguages: ['fr'] });
+  await p23Daemon.init();
+  const p23Wrong = validProposal({
+    targetTier: 'gray', op: 'add-surfaces',
+    target: { lang: 'xx', packId: 'fr.auto', category: 'fr-gray-cue', entryId: null },
+    delta: { surfaces: ['bonjour'] },
+  });
+  const p23WrongRes = p23Daemon.submitProposal(p23Wrong);
+  const p23NoBaseBuilt = slp.buildProposalFromSandbox({
+    sourceText: 'bonjour le monde', surface: 'bonjour', targetTier: 'gray', op: 'add-entry',
+    target: { lang: 'fr', packId: 'fr.auto', category: 'fr-gray-cue' }, createdAtEpochMs: 5000,
+  }, { nowEpochMs: 5000 });
+  const p23NoBaseRes = p23Daemon.submitProposal(p23NoBaseBuilt.proposal);
+  const p23NoLangDaemon = new sld.SelfLearningDaemon({ now: () => 5000, proposalStoreDir: tempDir('u3-evidence-p23b-') });
+  await p23NoLangDaemon.init();
+  const p23GrayPack = makeGrayPack('fr');
+  const p23NoLangRes = p23NoLangDaemon.submitProposal(validProposal({
+    targetTier: 'gray', op: 'add-surfaces',
+    target: { lang: 'fr', packId: p23GrayPack.packId, category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+    delta: { surfaces: ['bonjour'] },
+  }), { baseGrayPack: p23GrayPack });
+  check('p2-3-daemon-gray-fail-closed-language-allowlist-and-baseGrayPack-required',
+    p23WrongRes.ok === false && p23WrongRes.failures.join('\n').includes('GRAY_LANGUAGE_NOT_ALLOWED')
+    && p23NoBaseRes.ok === false && p23NoBaseRes.stage === 'gray_update' && p23NoBaseRes.reason === 'GRAY_BASE_PACK_REQUIRED' && p23NoBaseRes.stored === false
+    && p23NoLangRes.ok === false && p23NoLangRes.failures.join('\n').includes('GRAY_LANGUAGE_NOT_ALLOWED')
+    && p23Daemon.store.getRecords().every((r) => r.status !== 'admitted')
+    && p23NoLangDaemon.store.getRecords().every((r) => r.status !== 'admitted'),
+    { wrong: p23WrongRes.failures, noBase: p23NoBaseRes.reason, noLang: p23NoLangRes.failures });
+
   writeJson('g-u3-4-rollout-state-machine-fault-injection-storage.json', s.finish({
     eightFaultInjectionGroups: faultResults,
     cohortOverflow: { requiredTrackedMax: 128, overflowAt129: true, globalTotalsNeverUndercount: true },

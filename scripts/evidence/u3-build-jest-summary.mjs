@@ -63,7 +63,7 @@ const makeGroup = (name, summary, expectedTotal, expectedSuites) => ({
 const groups = [
   makeGroup('existing-u1-n1-evidence-7-suites', existing, 175, 7),
   makeGroup('u2-control-plane-and-perf-suites', u2, 20, 2),
-  makeGroup('u3-self-learning-suites', u3, 27, 3),
+  makeGroup('u3-self-learning-suites', u3, 35, 3),
   makeGroup('verify-runner', verifyRunner, 11, 1),
   makeGroup('integration-memory-extraction-b1', integration, 27, 2),
 ];
@@ -80,7 +80,7 @@ const report = {
   totalPassed: groups.reduce((a, g) => a + g.passed, 0),
   totalFailed: groups.reduce((a, g) => a + g.failed, 0),
   pass: groups.every((g) => g.pass),
-  note: 'Existing U1/N1 213 Jest tests (175 evidence + 11 verify-runner + 27 integration) + U2 20 + U3 27 new tests all pass on the U3 temporary K=25 tree; raw --json outputs kept outside repo.',
+  note: 'Existing U1/N1 213 Jest tests (175 evidence + 11 verify-runner + 27 integration) + U2 20 + U3 35 new tests all pass on the U3 temporary K=25 tree; raw --json outputs kept outside repo.',
 };
 fs.writeFileSync(OUT, JSON.stringify(report, null, 2) + '\n', 'utf8');
 console.log(JSON.stringify({ pass: report.pass, existing: report.existingU1N1Passed, u2: report.u2Passed, u3: report.u3Passed, total: report.totalTests, report: path.relative(ROOT, OUT) }, null, 2));

@@ -306,68 +306,24 @@ function sanitizeComposition(target: Record<string, unknown>): RolloutCompositio
 
 function resolvePolicy(raw: unknown): RolloutPolicyResolved {
   const base = deepClone(DEFAULT_ROLLOUT_POLICY_INTERNAL);
-  if (!isObj(raw)) return base;
-  const shadow = isObj(raw.shadow) ? raw.shadow : {};
-  const pf = isObj(raw.pairedFriction) ? raw.pairedFriction : {};
-  const art = isObj(raw.autoRollbackTriggers) ? raw.autoRollbackTriggers : {};
-  const cb = isObj(raw.circuitBreaker) ? raw.circuitBreaker : {};
-  const cq = isObj(raw.cooldownQuarantine) ? raw.cooldownQuarantine : {};
-  const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
-  const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
-  const merged: RolloutPolicyResolved = {
-    shadow: {
-      minEligibleDecisions: num(shadow.minEligibleDecisions, base.shadow.minEligibleDecisions),
-      minValuePresentDecisions: num(shadow.minValuePresentDecisions, base.shadow.minValuePresentDecisions),
-      maxWallMsBeforeExpire: num(shadow.maxWallMsBeforeExpire, base.shadow.maxWallMsBeforeExpire),
-      maxShadowCpuMsPerDecision: num(shadow.maxShadowCpuMsPerDecision, base.shadow.maxShadowCpuMsPerDecision),
-      shadowQueueCapacity: num(shadow.shadowQueueCapacity, base.shadow.shadowQueueCapacity),
-      pairedSameInput: bool(shadow.pairedSameInput, base.shadow.pairedSameInput),
-    },
-    canarySteps: Array.isArray(raw.canarySteps) && raw.canarySteps.length > 0
-      ? raw.canarySteps.filter(isObj).map((s) => ({
-        permille: num(s.permille, 0),
-        minEligibleDecisions: num(s.minEligibleDecisions, 0),
-        minDwellMs: num(s.minDwellMs, 0),
-        maxDwellMs: num(s.maxDwellMs, 0),
-      }))
-      : base.canarySteps,
-    pairedFriction: {
-      requireSameInputPairedComparison: bool(pf.requireSameInputPairedComparison, base.pairedFriction.requireSameInputPairedComparison),
-      maxCohortDirectToNonDirectPermille: num(pf.maxCohortDirectToNonDirectPermille, base.pairedFriction.maxCohortDirectToNonDirectPermille),
-      minCohortBaselineDirectSamples: num(pf.minCohortBaselineDirectSamples, base.pairedFriction.minCohortBaselineDirectSamples),
-      maxCumulativeDriftFromSeedPermille: num(pf.maxCumulativeDriftFromSeedPermille, base.pairedFriction.maxCumulativeDriftFromSeedPermille),
-      maxCumulativeTighteningStepsFromSeed: num(pf.maxCumulativeTighteningStepsFromSeed, base.pairedFriction.maxCumulativeTighteningStepsFromSeed),
-      maxTrackedCohorts: num(pf.maxTrackedCohorts, base.pairedFriction.maxTrackedCohorts),
-    },
-    autoRollbackTriggers: {
-      anyCanonicalInvariantBreachImmediate: bool(art.anyCanonicalInvariantBreachImmediate, base.autoRollbackTriggers.anyCanonicalInvariantBreachImmediate),
-      anyUpwardOutcomeLatticeMoveImmediate: bool(art.anyUpwardOutcomeLatticeMoveImmediate, base.autoRollbackTriggers.anyUpwardOutcomeLatticeMoveImmediate),
-      rollbackToLastVerifiedStableAnchorNotPrevStep: bool(art.rollbackToLastVerifiedStableAnchorNotPrevStep, base.autoRollbackTriggers.rollbackToLastVerifiedStableAnchorNotPrevStep),
-      directToSeedWhenCumulativeDriftExceeded: bool(art.directToSeedWhenCumulativeDriftExceeded, base.autoRollbackTriggers.directToSeedWhenCumulativeDriftExceeded),
-      maxDirectRateDropAbsPermillePointsPaired: num(art.maxDirectRateDropAbsPermillePointsPaired, base.autoRollbackTriggers.maxDirectRateDropAbsPermillePointsPaired),
-      maxDirectRateDropRelPermillePaired: num(art.maxDirectRateDropRelPermillePaired, base.autoRollbackTriggers.maxDirectRateDropRelPermillePaired),
-      maxLatencyMedianRelIncreasePermille: num(art.maxLatencyMedianRelIncreasePermille, base.autoRollbackTriggers.maxLatencyMedianRelIncreasePermille),
-      maxLatencyMedianAbsIncreaseMicros: num(art.maxLatencyMedianAbsIncreaseMicros, base.autoRollbackTriggers.maxLatencyMedianAbsIncreaseMicros),
-      maxLexiconArrayBufferBytesTotal: num(art.maxLexiconArrayBufferBytesTotal, base.autoRollbackTriggers.maxLexiconArrayBufferBytesTotal),
-      consecutiveWindowsRequiredForPerfBreach: num(art.consecutiveWindowsRequiredForPerfBreach, base.autoRollbackTriggers.consecutiveWindowsRequiredForPerfBreach),
-      totalCanaryMaxWallMs: num(art.totalCanaryMaxWallMs, base.autoRollbackTriggers.totalCanaryMaxWallMs),
-    },
-    circuitBreaker: {
-      openAfterRollbacksInWindow: num(cb.openAfterRollbacksInWindow, base.circuitBreaker.openAfterRollbacksInWindow),
-      rollingWindowMs: num(cb.rollingWindowMs, base.circuitBreaker.rollingWindowMs),
-      initialOpenMs: num(cb.initialOpenMs, base.circuitBreaker.initialOpenMs),
-      maxOpenMs: num(cb.maxOpenMs, base.circuitBreaker.maxOpenMs),
-      backoffMultiplier: num(cb.backoffMultiplier, base.circuitBreaker.backoffMultiplier),
-      halfOpenMaxProbes: num(cb.halfOpenMaxProbes, base.circuitBreaker.halfOpenMaxProbes),
-      healthyPeriodToResetMs: num(cb.healthyPeriodToResetMs, base.circuitBreaker.healthyPeriodToResetMs),
-    },
-    cooldownQuarantine: {
-      rejectedDeltaCooldownMs: num(cq.rejectedDeltaCooldownMs, base.cooldownQuarantine.rejectedDeltaCooldownMs),
-      rolledBackDeltaQuarantineMs: num(cq.rolledBackDeltaQuarantineMs, base.cooldownQuarantine.rolledBackDeltaQuarantineMs),
-      maxQuarantineFingerprints: num(cq.maxQuarantineFingerprints, base.cooldownQuarantine.maxQuarantineFingerprints),
-    },
+  if (raw === undefined) return base;
+  const expected = {
+    schemaVersion: 'unified-lexicon-rollout-policy-v1',
+    policyVersion: '1.0.0',
+    humanApprovalRequired: false,
+    externalSigningServiceRequired: false,
+    machineIntegrityCredentialRequired: true,
+    shadow: base.shadow,
+    canarySteps: base.canarySteps,
+    pairedFriction: base.pairedFriction,
+    autoRollbackTriggers: base.autoRollbackTriggers,
+    circuitBreaker: base.circuitBreaker,
+    cooldownQuarantine: base.cooldownQuarantine,
   };
-  return merged;
+  if (!isObj(raw) || stableStringify(raw) !== stableStringify(expected)) {
+    throw new Error('ROLLOUT_POLICY_INVALID:non_default_or_weakened_rollout_policy');
+  }
+  return base;
 }
 
 function median(values: readonly number[]): number {
@@ -803,17 +759,35 @@ export class RolloutStateMachine {
     }
   }
 
-  private normalizeCandidate(candidate: RolloutCandidateInput): { composition: RolloutComposition | null; candidateHash: string | null; fingerprint: string; declaredParent: string | null } {
+  private normalizeCandidate(candidate: RolloutCandidateInput): { composition: RolloutComposition | null; candidateHash: string | null; fingerprint: string; declaredParent: string | null; rejectionReason: string | null } {
     const rawComp = isObj(candidate.composition) ? candidate.composition
       : (isObj(candidate.candidateComposition) ? candidate.candidateComposition
         : (isObj(candidate.candidate) ? candidate.candidate
           : (typeof candidate.compositionHash === 'string' ? candidate as unknown as Record<string, unknown> : null)));
     if (!rawComp || typeof rawComp.compositionHash !== 'string' || rawComp.compositionHash.length === 0) {
-      return { composition: null, candidateHash: null, fingerprint: '', declaredParent: null };
+      return { composition: null, candidateHash: null, fingerprint: '', declaredParent: null, rejectionReason: 'CANDIDATE_COMPOSITION_HASH_MISSING' };
+    }
+    const innerHash = rawComp.compositionHash;
+    if (typeof candidate.compositionHash === 'string' && candidate.compositionHash.length > 0 && candidate.compositionHash !== innerHash) {
+      return { composition: null, candidateHash: null, fingerprint: '', declaredParent: null, rejectionReason: 'CANDIDATE_COMPOSITION_HASH_MISMATCH' };
     }
     const composition = sanitizeComposition(rawComp as unknown as Record<string, unknown>);
-    const candidateHash = typeof candidate.compositionHash === 'string' && candidate.compositionHash.length > 0
-      ? candidate.compositionHash : composition.compositionHash;
+    // Validate packRecords shape and seed identity binding.
+    if (rawComp.packRecords !== undefined && rawComp.packRecords !== null) {
+      const recordsNorm = normalizePackRecords(rawComp.packRecords);
+      if (recordsNorm === null) {
+        return { composition: null, candidateHash: null, fingerprint: '', declaredParent: null, rejectionReason: 'CANDIDATE_PACK_RECORDS_INVALID' };
+      }
+      if (innerHash === this.seedCompositionHash) {
+        const seedNorm = normalizePackRecords(this.seedComposition.packRecords);
+        if (seedNorm === null || recordsNorm !== seedNorm) {
+          return { composition: null, candidateHash: null, fingerprint: '', declaredParent: null, rejectionReason: 'CANDIDATE_SEED_COMPOSITION_BINDING_MISMATCH' };
+        }
+      }
+    } else if (innerHash === this.seedCompositionHash && this.seedComposition.packRecords !== undefined && this.seedComposition.packRecords !== null) {
+      return { composition: null, candidateHash: null, fingerprint: '', declaredParent: null, rejectionReason: 'CANDIDATE_SEED_COMPOSITION_BINDING_MISMATCH' };
+    }
+    const candidateHash = innerHash;
     const fingerprint = typeof candidate.fingerprint === 'string' && candidate.fingerprint.length > 0
       ? candidate.fingerprint
       : (typeof candidate.proposalFingerprint === 'string' && candidate.proposalFingerprint.length > 0
@@ -821,7 +795,7 @@ export class RolloutStateMachine {
     const declaredParent = typeof candidate.declaredParentCompositionHash === 'string'
       ? candidate.declaredParentCompositionHash
       : (typeof candidate.parentCompositionHash === 'string' ? candidate.parentCompositionHash : null);
-    return { composition, candidateHash, fingerprint, declaredParent };
+    return { composition, candidateHash, fingerprint, declaredParent, rejectionReason: null };
   }
 
   startRollout(candidateInput: RolloutCandidateInput, optionsOrNow?: number | Record<string, unknown>): Record<string, unknown> {
@@ -848,8 +822,11 @@ export class RolloutStateMachine {
     }
     const candidate = candidateRaw;
     const normalized = this.normalizeCandidate(candidate as RolloutCandidateInput);
-    if (!normalized.composition || !normalized.candidateHash) {
-      return { ok: false, accepted: false, action: 'start_rejected', reason: 'CANDIDATE_COMPOSITION_HASH_MISSING', state: this.state };
+    if (!normalized.composition || !normalized.candidateHash || normalized.rejectionReason !== null) {
+      return {
+        ok: false, accepted: false, action: 'start_rejected',
+        reason: normalized.rejectionReason ?? 'CANDIDATE_COMPOSITION_HASH_MISSING', state: this.state,
+      };
     }
     const blocked = this.isFingerprintBlocked(normalized.fingerprint, nowEpochMs);
     if (blocked.blocked) {
@@ -1273,7 +1250,6 @@ export class RolloutStateMachine {
   }
 
   rollback(triggerOrOptions?: unknown, maybeOptions?: unknown): Record<string, unknown> {
-    const nowEpochMs = this.now();
     let trigger = 'MANUAL_ROLLBACK';
     let opts: Record<string, unknown> = {};
     if (typeof triggerOrOptions === 'string') {
@@ -1601,9 +1577,17 @@ export class RolloutStateMachine {
               activeCompositionRemainsAnchor: true,
             };
           }
-          this.activeComposition = deepClone(ctx.candidate);
-          this.activeCompositionHash = ctx.candidate.compositionHash;
-          this.lastVerifiedStableAnchor = deepClone(ctx.candidate);
+          if (ctx.candidate.compositionHash !== ctx.candidateHash) {
+            return {
+              ok: false, accepted: false, action: 'promotion_blocked_candidate_hash_mismatch',
+              reason: 'CANDIDATE_COMPOSITION_HASH_MISMATCH', state: this.state,
+              activeCompositionHash: this.activeCompositionHash,
+            };
+          }
+          const promotedComposition = { ...deepClone(ctx.candidate), compositionHash: ctx.candidateHash } as RolloutComposition;
+          this.activeComposition = promotedComposition;
+          this.activeCompositionHash = ctx.candidateHash;
+          this.lastVerifiedStableAnchor = deepClone(promotedComposition);
           this.state = 'idle';
           this.rollout = null;
           this.lastHealthySinceEpochMs = nowEpochMs;

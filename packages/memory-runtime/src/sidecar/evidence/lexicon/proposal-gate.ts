@@ -7,6 +7,7 @@ import {
   CANONICAL_CATEGORY_IDS,
   CANONICAL_RULE_CODES,
   DEFAULT_BUDGET_POLICY,
+  validateBudgetPolicy,
   validatePackSet,
   validateWithAjv,
 } from './pack-validator.js';
@@ -54,7 +55,6 @@ export const PROPOSAL_MAX_PRIVACY_SCAN_DEPTH = 32;
 
 const CATEGORY_SET = new Set<string>(CANONICAL_CATEGORY_IDS);
 const RULE_CODE_SET = new Set<string>(CANONICAL_RULE_CODES);
-const BLOCKER_CODE_SET = new Set<string>(CANONICAL_BLOCKER_CODES);
 const OP_SET = new Set<string>(PROPOSAL_OPS);
 const TIER_SET = new Set<string>(PROPOSAL_TARGET_TIERS);
 const DIRECTION_SET = new Set<string>(PROPOSAL_DIRECTION_CLAIMS);
@@ -130,36 +130,108 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function proposalLimits(policyInput: unknown): {
-  maxTtlMs: number;
-  defaultTtlMs: number;
-  maxProposalSurfaceCodePoints: number;
-  requireCanonicalRedactionUnchanged: boolean;
-  allowMultiWordLearnedSurfaces: boolean;
-  maxEvidenceRefsPerProposal: number;
-} {
-  const defaultLimitObj = isObj(DEFAULT_BUDGET_POLICY.proposalStoreLimits) ? DEFAULT_BUDGET_POLICY.proposalStoreLimits as Record<string, unknown> : {};
-  let overrides: Record<string, unknown> = {};
-  if (isObj(policyInput)) {
-    if (isObj(policyInput.proposalStoreLimits)) overrides = { ...policyInput.proposalStoreLimits as Record<string, unknown> };
-    else if (hasOwn(policyInput, 'maxTtlMs') || hasOwn(policyInput, 'defaultTtlMs')) overrides = { ...policyInput };
-  }
-  const merged = { ...defaultLimitObj, ...overrides };
-  const maxTtlMs = typeof merged.maxTtlMs === 'number' && isSafeInt(merged.maxTtlMs) && merged.maxTtlMs > 0 ? merged.maxTtlMs : PROPOSAL_MAX_TTL_MS;
-  const defaultTtlMs = typeof merged.defaultTtlMs === 'number' && isSafeInt(merged.defaultTtlMs) && merged.defaultTtlMs > 0 ? merged.defaultTtlMs : PROPOSAL_DEFAULT_TTL_MS;
-  const maxCpRaw = merged.maxProposalSurfaceCodePoints;
-  const maxProposalSurfaceCodePoints = typeof maxCpRaw === 'number' && isSafeInt(maxCpRaw) && maxCpRaw >= 1 && maxCpRaw <= MAX_PROPOSAL_SURFACE_CODE_POINTS
-    ? Math.min(maxCpRaw, MAX_PROPOSAL_SURFACE_CODE_POINTS)
-    : MAX_PROPOSAL_SURFACE_CODE_POINTS;
-  return {
-    maxTtlMs,
-    defaultTtlMs,
-    maxProposalSurfaceCodePoints,
-    requireCanonicalRedactionUnchanged: merged.requireCanonicalRedactionUnchanged !== false,
-    allowMultiWordLearnedSurfaces: merged.allowMultiWordLearnedSurfaces === true,
-    maxEvidenceRefsPerProposal: typeof merged.maxEvidenceRefsPerProposal === 'number' && isSafeInt(merged.maxEvidenceRefsPerProposal)
-      ? merged.maxEvidenceRefsPerProposal : 32,
+export interface HardenedProposalLimits {
+  readonly maxDiskBytesCompressed: number;
+  readonly maxUncompressedSegmentBytes: number;
+  readonly maxItems: number;
+  readonly maxPerDedupKeyItems: number;
+  readonly maxAdmissionsPerDay: number;
+  readonly defaultTtlMs: number;
+  readonly maxTtlMs: number;
+  readonly maxEvidenceRefsPerProposal: number;
+  readonly maxLiveUncompressedBytes: number;
+  readonly gunzipChunkHighWaterMarkBytes: number;
+  readonly maxProposalSurfaceCodePoints: number;
+  readonly requireCanonicalRedactionUnchanged: true;
+  readonly allowMultiWordLearnedSurfaces: false;
+  readonly requireMachineIntegrityCredentialOnNonBuiltin: true;
+}
+
+export interface HardenedProposalLimitsResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly limits: HardenedProposalLimits;
+}
+
+function clonePlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+// Merge caller overrides into the frozen default budget policy, validate with Ajv+pure JS, and clamp hard gates.
+// Any override that weakens hard constants or violates contract bounds is rejected (fail-closed).
+export function resolveHardenedProposalLimits(overrides: {
+  readonly policy?: unknown;
+  readonly budgetPolicy?: unknown;
+  readonly limits?: unknown;
+} = {}): HardenedProposalLimitsResult {
+  const errors: string[] = [];
+  const defaultPolicy = clonePlain(DEFAULT_BUDGET_POLICY as unknown as Record<string, unknown>);
+  const merged: Record<string, unknown> = { ...defaultPolicy };
+  const mergeObjectSection = (key: string, value: unknown): void => {
+    if (value === undefined) return;
+    if (!isObj(value)) {
+      errors.push(`BUDGET_POLICY_SECTION_INVALID:${key}`);
+      return;
+    }
+    const existing = isObj(merged[key]) ? merged[key] as Record<string, unknown> : {};
+    merged[key] = { ...existing, ...value };
   };
+  const mergePolicy = (input: unknown, label: string): void => {
+    if (input === undefined) return;
+    if (!isObj(input)) {
+      errors.push(`BUDGET_POLICY_INVALID:${label}_not_object`);
+      return;
+    }
+    for (const key of Object.keys(input)) {
+      if (key === 'proposalStoreLimits' || key === 'autoPromotePolicy' || key === 'globalIndexBudget' || key === 'scanAndParseCaps'
+        || key === 'canonicalPackLimits' || key === 'grayPackLimits') {
+        mergeObjectSection(key, input[key]);
+      } else {
+        merged[key] = input[key];
+      }
+    }
+  };
+  mergePolicy(overrides.policy, 'policy');
+  mergePolicy(overrides.budgetPolicy, 'budgetPolicy');
+  if (overrides.limits !== undefined) {
+    if (!isObj(overrides.limits)) errors.push('PROPOSAL_STORE_LIMITS_NOT_OBJECT');
+    else mergeObjectSection('proposalStoreLimits', overrides.limits);
+  }
+  // Reject explicit weakening flags before/after validation for clear reason codes.
+  const psRaw = isObj(merged.proposalStoreLimits) ? merged.proposalStoreLimits as Record<string, unknown> : {};
+  if (psRaw.requireCanonicalRedactionUnchanged !== undefined && psRaw.requireCanonicalRedactionUnchanged !== true) {
+    errors.push('BUDGET_POLICY_REQUIRE_CANONICAL_REDACTION_UNCHANGED_INVALID');
+  }
+  if (psRaw.allowMultiWordLearnedSurfaces !== undefined && psRaw.allowMultiWordLearnedSurfaces !== false) {
+    errors.push('BUDGET_POLICY_ALLOW_MULTI_WORD_LEARNED_SURFACES_INVALID');
+  }
+  if (psRaw.requireMachineIntegrityCredentialOnNonBuiltin !== undefined && psRaw.requireMachineIntegrityCredentialOnNonBuiltin !== true) {
+    errors.push('BUDGET_POLICY_REQUIRE_MACHINE_INTEGRITY_CREDENTIAL_ON_NON_BUILTIN_INVALID');
+  }
+  const validation = validateBudgetPolicy(merged, { ajv: true });
+  for (const e of validation.errors) if (!errors.includes(e)) errors.push(e);
+  const defaults = DEFAULT_BUDGET_POLICY.proposalStoreLimits as unknown as Record<string, number>;
+  const ps = psRaw;
+  const numOr = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback);
+  const maxTtlMs = Math.min(numOr(ps.maxTtlMs, PROPOSAL_MAX_TTL_MS), PROPOSAL_MAX_TTL_MS);
+  const defaultTtlMs = Math.min(numOr(ps.defaultTtlMs, PROPOSAL_DEFAULT_TTL_MS), maxTtlMs, PROPOSAL_DEFAULT_TTL_MS);
+  const limits: HardenedProposalLimits = {
+    maxDiskBytesCompressed: Math.min(numOr(ps.maxDiskBytesCompressed, defaults.maxDiskBytesCompressed ?? 16_777_216), 16 * 1024 * 1024),
+    maxUncompressedSegmentBytes: Math.min(numOr(ps.maxUncompressedSegmentBytes, defaults.maxUncompressedSegmentBytes ?? 1_048_576), 1024 * 1024),
+    maxItems: Math.min(numOr(ps.maxItems, defaults.maxItems ?? 4096), 4096),
+    maxPerDedupKeyItems: Math.min(numOr(ps.maxPerDedupKeyItems, defaults.maxPerDedupKeyItems ?? 1), 1),
+    maxAdmissionsPerDay: Math.min(numOr(ps.maxAdmissionsPerDay, defaults.maxAdmissionsPerDay ?? 512), 512),
+    defaultTtlMs,
+    maxTtlMs,
+    maxEvidenceRefsPerProposal: Math.min(numOr(ps.maxEvidenceRefsPerProposal, defaults.maxEvidenceRefsPerProposal ?? 32), 32),
+    maxLiveUncompressedBytes: Math.min(numOr(ps.maxLiveUncompressedBytes, defaults.maxLiveUncompressedBytes ?? 33_554_432), 32 * 1024 * 1024),
+    gunzipChunkHighWaterMarkBytes: Math.min(numOr(ps.gunzipChunkHighWaterMarkBytes, defaults.gunzipChunkHighWaterMarkBytes ?? 16_384), 16_384),
+    maxProposalSurfaceCodePoints: Math.min(numOr(ps.maxProposalSurfaceCodePoints, MAX_PROPOSAL_SURFACE_CODE_POINTS), MAX_PROPOSAL_SURFACE_CODE_POINTS),
+    requireCanonicalRedactionUnchanged: true,
+    allowMultiWordLearnedSurfaces: false,
+    requireMachineIntegrityCredentialOnNonBuiltin: true,
+  };
+  return { ok: errors.length === 0, errors: [...new Set(errors)], limits };
 }
 
 // Pure JS mirror of the frozen proposal schema (all checks execute without Ajv).
@@ -297,12 +369,16 @@ function validateSchemaPure(proposal: unknown, limits: { maxEvidenceRefsPerPropo
   return errors;
 }
 
+function checkExactKeysPure(obj: Record<string, unknown>, required: readonly string[], allowed: readonly string[], label: string, errors: string[]): void {
+  for (const k of required) if (!hasOwn(obj, k)) errors.push(`SCHEMA_INVALID:${label}_missing:${k}`);
+  for (const k of Object.keys(obj)) if (!allowed.includes(k)) errors.push(`SCHEMA_INVALID:${label}_additional_property:${k}`);
+}
+
 function validateEntryPure(entry: Record<string, unknown>): string[] {
   const errors: string[] = [];
   const required = ['id', 'version', 'order', 'lang', 'kind', 'category', 'surfaces', 'match', 'tokenization', 'polarity', 'role', 'priority', 'budget', 'provenance'];
   const allowed = [...required, 'categoryBindings', 'charClassSpec', 'affixSpec', 'template', 'blockerSpec', 'policySpec'];
-  for (const k of required) if (!hasOwn(entry, k)) errors.push(`SCHEMA_INVALID:newEntry_missing:${k}`);
-  for (const k of Object.keys(entry)) if (!allowed.includes(k)) errors.push(`SCHEMA_INVALID:newEntry_additional_property:${k}`);
+  checkExactKeysPure(entry, required, allowed, 'newEntry', errors);
   if (typeof entry.id !== 'string' || !/^[a-z][a-zA-Z0-9._:-]{1,127}$/.test(entry.id)) errors.push('SCHEMA_INVALID:newEntry.id');
   if (typeof entry.version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(entry.version)) errors.push('SCHEMA_INVALID:newEntry.version');
   if (!isSafeInt(entry.order) || entry.order < 0) errors.push('SCHEMA_INVALID:newEntry.order');
@@ -310,13 +386,78 @@ function validateEntryPure(entry: Record<string, unknown>): string[] {
   if (typeof entry.kind !== 'string' || !ENTRY_KINDS.has(entry.kind)) errors.push('SCHEMA_INVALID:newEntry.kind');
   if (typeof entry.category !== 'string' || !/^[a-z][a-zA-Z0-9._-]{0,63}$/.test(entry.category)) errors.push('SCHEMA_INVALID:newEntry.category');
   if (!Array.isArray(entry.surfaces) || !entry.surfaces.every((s) => typeof s === 'string' && s.length >= 1 && s.length <= 256)) errors.push('SCHEMA_INVALID:newEntry.surfaces');
-  if (!isObj(entry.match)) errors.push('SCHEMA_INVALID:newEntry.match');
-  if (!isObj(entry.tokenization)) errors.push('SCHEMA_INVALID:newEntry.tokenization');
   if (typeof entry.polarity !== 'string') errors.push('SCHEMA_INVALID:newEntry.polarity');
   if (typeof entry.role !== 'string') errors.push('SCHEMA_INVALID:newEntry.role');
   if (!isSafeInt(entry.priority) || entry.priority < 0) errors.push('SCHEMA_INVALID:newEntry.priority');
+  if (!isObj(entry.match)) errors.push('SCHEMA_INVALID:newEntry.match');
+  else {
+    const match = entry.match;
+    const req = ['mode', 'caseFold', 'normalization', 'boundary', 'joinerPolicy', 'maxSurfaceCodePoints', 'maxTokenSpan'];
+    checkExactKeysPure(match, req, req, 'newEntry.match', errors);
+    if (typeof match.mode !== 'string' || !['folded-exact', 'token-membership', 'pattern-ast'].includes(match.mode)) errors.push('SCHEMA_INVALID:newEntry.match.mode');
+    if (typeof match.caseFold !== 'boolean') errors.push('SCHEMA_INVALID:newEntry.match.caseFold');
+    for (const k of ['normalization', 'boundary', 'joinerPolicy']) {
+      if (typeof match[k] !== 'string' || match[k].length === 0 || match[k].length > 64) errors.push(`SCHEMA_INVALID:newEntry.match.${k}`);
+    }
+    if (!isSafeInt(match.maxSurfaceCodePoints) || match.maxSurfaceCodePoints < 1 || match.maxSurfaceCodePoints > 64) errors.push('SCHEMA_INVALID:newEntry.match.maxSurfaceCodePoints');
+    if (!isSafeInt(match.maxTokenSpan) || match.maxTokenSpan < 1 || match.maxTokenSpan > 16) errors.push('SCHEMA_INVALID:newEntry.match.maxTokenSpan');
+  }
+  if (!isObj(entry.tokenization)) errors.push('SCHEMA_INVALID:newEntry.tokenization');
+  else {
+    const tok = entry.tokenization;
+    const req = ['strategy', 'participatesInCjkPrefix', 'glueClass'];
+    checkExactKeysPure(tok, req, req, 'newEntry.tokenization', errors);
+    if (typeof tok.strategy !== 'string' || typeof tok.glueClass !== 'string') errors.push('SCHEMA_INVALID:newEntry.tokenization.strategy');
+    if (typeof tok.participatesInCjkPrefix !== 'boolean') errors.push('SCHEMA_INVALID:newEntry.tokenization.participatesInCjkPrefix');
+  }
   if (!isObj(entry.budget)) errors.push('SCHEMA_INVALID:newEntry.budget');
+  else {
+    const budget = entry.budget;
+    const req = ['maxSurfaces', 'maxSurfaceCodePoints', 'maxCanonicalBytes'];
+    checkExactKeysPure(budget, req, req, 'newEntry.budget', errors);
+    for (const k of req) if (!isSafeInt(budget[k]) || budget[k] < 1) errors.push(`SCHEMA_INVALID:newEntry.budget.${k}`);
+  }
   if (!isObj(entry.provenance)) errors.push('SCHEMA_INVALID:newEntry.provenance');
+  else {
+    const prov = entry.provenance;
+    const req = ['origin', 'sourceRef', 'evidenceHashes', 'createdAtEpochMs', 'license', 'originClass'];
+    const pAllowed = [...req, 'dcoSignoffPresent', 'licenseExpression'];
+    checkExactKeysPure(prov, req, pAllowed, 'newEntry.provenance', errors);
+    if (typeof prov.origin !== 'string' || !ENTRY_ENUM_STRINGS.has(prov.origin)) errors.push('SCHEMA_INVALID:newEntry.provenance.origin');
+    if (typeof prov.sourceRef !== 'string' || prov.sourceRef.length < 1 || prov.sourceRef.length > 200) errors.push('SCHEMA_INVALID:newEntry.provenance.sourceRef');
+    if (!Array.isArray(prov.evidenceHashes) || prov.evidenceHashes.length > 32 || !prov.evidenceHashes.every((h) => isHex64(h))) errors.push('SCHEMA_INVALID:newEntry.provenance.evidenceHashes');
+    if (!isSafeInt(prov.createdAtEpochMs) || prov.createdAtEpochMs < 0) errors.push('SCHEMA_INVALID:newEntry.provenance.createdAtEpochMs');
+    if (typeof prov.license !== 'string' || !ENTRY_ENUM_STRINGS.has(prov.license)) errors.push('SCHEMA_INVALID:newEntry.provenance.license');
+    if (typeof prov.originClass !== 'string' || !ENTRY_ENUM_STRINGS.has(prov.originClass)) errors.push('SCHEMA_INVALID:newEntry.provenance.originClass');
+    if (hasOwn(prov, 'dcoSignoffPresent') && typeof prov.dcoSignoffPresent !== 'boolean') errors.push('SCHEMA_INVALID:newEntry.provenance.dcoSignoffPresent');
+    if (hasOwn(prov, 'licenseExpression') && (typeof prov.licenseExpression !== 'string' || !/^[A-Za-z0-9.+-]{1,64}$/.test(prov.licenseExpression))) errors.push('SCHEMA_INVALID:newEntry.provenance.licenseExpression');
+  }
+  if (hasOwn(entry, 'categoryBindings') && !isObj(entry.categoryBindings)) errors.push('SCHEMA_INVALID:newEntry.categoryBindings');
+  if (hasOwn(entry, 'charClassSpec')) {
+    const cc = entry.charClassSpec;
+    if (!isObj(cc)) errors.push('SCHEMA_INVALID:newEntry.charClassSpec');
+    else checkExactKeysPure(cc, ['ranges'], ['ranges', 'unicodeProperties'], 'newEntry.charClassSpec', errors);
+  }
+  if (hasOwn(entry, 'affixSpec')) {
+    const af = entry.affixSpec;
+    if (!isObj(af)) errors.push('SCHEMA_INVALID:newEntry.affixSpec');
+    else checkExactKeysPure(af, ['forms', 'stemTransforms', 'targetCategories', 'minFoldedLength'], ['forms', 'stemTransforms', 'targetCategories', 'minFoldedLength'], 'newEntry.affixSpec', errors);
+  }
+  if (hasOwn(entry, 'template')) {
+    const tpl = entry.template;
+    if (!isObj(tpl)) errors.push('SCHEMA_INVALID:newEntry.template');
+    else checkExactKeysPure(tpl, ['patternId', 'profile', 'outcome', 'ruleCode', 'priority', 'pattern', 'legacySummary'], ['patternId', 'profile', 'outcome', 'ruleCode', 'priority', 'pattern', 'slots', 'legacySummary', 'grammarTokens'], 'newEntry.template', errors);
+  }
+  if (hasOwn(entry, 'blockerSpec')) {
+    const bs = entry.blockerSpec;
+    if (!isObj(bs)) errors.push('SCHEMA_INVALID:newEntry.blockerSpec');
+    else checkExactKeysPure(bs, ['code', 'scope', 'offsetMode', 'condition'], ['code', 'scope', 'offsetMode', 'condition', 'requiresProfile', 'phase', 'altCodes'], 'newEntry.blockerSpec', errors);
+  }
+  if (hasOwn(entry, 'policySpec')) {
+    const ps = entry.policySpec;
+    if (!isObj(ps)) errors.push('SCHEMA_INVALID:newEntry.policySpec');
+    else checkExactKeysPure(ps, [], ['blockerPriority', 'legacyRuleByBlocker', 'categoryLists', 'numericParams', 'schedules', 'delimiterPairs', 'setEntryRefs', 'charClassRefs', 'softReasonSpecs'], 'newEntry.policySpec', errors);
+  }
   return errors;
 }
 
@@ -343,12 +484,10 @@ function scanPrivacyKeys(value: unknown, path: string, depth: number, errors: st
 }
 
 let cachedSeedEngine: PackDrivenEngine | null = null;
-let cachedSeedViewForGate: LexiconView | null = null;
 
 function seedEngineForGate(): PackDrivenEngine {
   if (!cachedSeedEngine) {
     cachedSeedEngine = createPackDrivenEngine(SEED_PACKS, { normalizeB1, registry: SEED_REGISTRY });
-    cachedSeedViewForGate = cachedSeedEngine.view;
   }
   return cachedSeedEngine;
 }
@@ -367,10 +506,10 @@ function tokenizerForOptions(options: ProposalGateOptions): { tokenizer: Tokeniz
 
 function checkSurfaceHardGates(
   surface: unknown,
-  index: number,
+  _index: number,
   tokenizer: TokenizerCore,
   view: LexiconView,
-  limits: { maxProposalSurfaceCodePoints: number; requireCanonicalRedactionUnchanged: boolean; allowMultiWordLearnedSurfaces: boolean },
+  limits: HardenedProposalLimits,
 ): { surface: string; pass: boolean; errors: string[] } {
   const errors: string[] = [];
   if (typeof surface !== 'string' || surface.length === 0) {
@@ -378,11 +517,12 @@ function checkSurfaceHardGates(
   }
   const s = surface;
   const redaction = redactB1(s);
-  if (limits.requireCanonicalRedactionUnchanged && (redaction.applied !== false || redaction.text !== s)) {
+  // P1-4 hard gate: canonical redaction must be unchanged; never configurable off.
+  if (redaction.applied !== false || redaction.text !== s) {
     errors.push('SURFACE_MODIFIED_BY_CANONICAL_REDACTION');
   }
   const codePoints = Array.from(s);
-  if (codePoints.length > limits.maxProposalSurfaceCodePoints) errors.push('SURFACE_CODE_POINTS_EXCEEDS_16');
+  if (codePoints.length > limits.maxProposalSurfaceCodePoints || codePoints.length > MAX_PROPOSAL_SURFACE_CODE_POINTS) errors.push('SURFACE_CODE_POINTS_EXCEEDS_16');
   let hasWhitespaceOrBoundary = false;
   for (const ch of codePoints) {
     const cp = ch.codePointAt(0)!;
@@ -392,10 +532,9 @@ function checkSurfaceHardGates(
     if (ws) errors.push('SURFACE_CONTAINS_WHITESPACE_OR_MULTI_WORD');
     if (boundary) errors.push('SURFACE_CONTAINS_BOUNDARY_PUNCTUATION');
   }
-  if (!limits.allowMultiWordLearnedSurfaces) {
-    if (hasWhitespaceOrBoundary) errors.push('SURFACE_MULTI_WORD_PHRASE_FORBIDDEN');
-    if (s.trim() !== s || /\s/u.test(s)) errors.push('SURFACE_MULTI_WORD_PHRASE_FORBIDDEN');
-  }
+  // Hard gate: learned surfaces are single token/atom only; multi-word phrases never allowed.
+  if (hasWhitespaceOrBoundary) errors.push('SURFACE_MULTI_WORD_PHRASE_FORBIDDEN');
+  if (s.trim() !== s || /\s/u.test(s)) errors.push('SURFACE_MULTI_WORD_PHRASE_FORBIDDEN');
   let tokensResult: { tokens: Array<{ raw: string; norm: string; start: number; end: number; kind: string }>; capped: boolean };
   try {
     tokensResult = tokenizer.tokenizeEvidenceCapped(s) as { tokens: Array<{ raw: string; norm: string; start: number; end: number; kind: string }>; capped: boolean };
@@ -423,12 +562,6 @@ interface StringWhitelistContext {
   readonly targetEntryId: string | null;
 }
 
-const KNOWN_ENTRY_STRING_KEYS = new Set<string>([
-  'id', 'version', 'lang', 'kind', 'category', 'polarity', 'role', 'origin', 'originClass', 'license', 'sourceRef',
-  'mode', 'normalization', 'boundary', 'joinerPolicy', 'strategy', 'glueClass', 'patternId', 'profile', 'outcome',
-  'ruleCode', 'code', 'scope', 'offsetMode', 'phase', 'requiresProfile', 'stepKind', 'reasonCode', 'builtinId', 'op', 'ref',
-  'slot', 'stepKind', 'mode', 'unicodeProperties', 'licenseExpression', 'evidenceHashes',
-]);
 const ENTRY_ENUM_STRINGS = new Set<string>([
   'cue', 'surface-set', 'affix-rule', 'char-class', 'template', 'blocker-binding', 'policy-binding', 'observation-cue',
   'folded-exact', 'token-membership', 'pattern-ast', 'none', 'trimmed', 'token', 'case-fold', 'strip-form', 'append-e',
@@ -587,17 +720,59 @@ function classifyNonSurfaceString(
         if (!PROPOSAL_LANG_RE.test(value)) errors.push(`PROPOSAL_LANG_INVALID:${path}`);
         return;
       }
-      if (ENTRY_ENUM_STRINGS.has(value)) return;
-      if (key === 'ref' || key === 'builtinId' || key === 'ruleCode' || key === 'patternId' || key === 'id') {
+      const sub = parts.slice(2);
+      const directKeys = new Set(['id', 'version', 'lang', 'kind', 'category', 'polarity', 'role']);
+      const sectionKeys: Record<string, Set<string>> = {
+        match: new Set(['mode', 'normalization', 'boundary', 'joinerPolicy']),
+        tokenization: new Set(['strategy', 'glueClass']),
+        provenance: new Set(['origin', 'sourceRef', 'license', 'originClass', 'licenseExpression']),
+        template: new Set(['patternId', 'profile', 'outcome', 'ruleCode', 'op', 'ref', 'slot', 'builtinId', 'mode']),
+        blockerSpec: new Set(['code', 'scope', 'offsetMode', 'requiresProfile', 'phase', 'op', 'ref', 'slot', 'builtinId', 'mode']),
+        policySpec: new Set(['stepKind', 'reasonCode', 'builtinId', 'op', 'ref', 'mode']),
+        affixSpec: new Set(['stemTransforms', 'targetCategories']),
+        charClassSpec: new Set(['unicodeProperties']),
+        categoryBindings: new Set(['const', 'mode']),
+      };
+      if (sub.length === 1) {
+        if (!directKeys.has(key)) { errors.push(`PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:${path}`); return; }
+        if (key === 'id') {
+          if (!/^[a-z][a-zA-Z0-9._:-]{1,127}$/.test(value)) errors.push(`PROPOSAL_ENTRY_ID_INVALID:${path}`);
+          return;
+        }
+        if (key === 'version') {
+          if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(value)) errors.push(`PROPOSAL_SCHEMA_ENUM_INVALID:${path}`);
+          return;
+        }
+        if (key === 'kind' || key === 'category' || key === 'polarity' || key === 'role') {
+          if (!ENTRY_ENUM_STRINGS.has(value) && !STRUCTURED_ID_RE.test(value)) errors.push(`PROPOSAL_SCHEMA_ENUM_INVALID:${path}`);
+          return;
+        }
+        return;
+      }
+      const section = sub[0]!;
+      if (section === 'provenance' && key === 'evidenceHashes') {
+        if (!isHex64(value)) errors.push(`PROPOSAL_HASH_FIELD_INVALID:${path}`);
+        return;
+      }
+      if (section === 'template' && sub[1] === 'pattern' && key === 'ref') {
         if (!STRUCTURED_REF_RE.test(value)) errors.push(`PROPOSAL_STRUCTURED_IDENTIFIER_INVALID:${path}`);
         return;
       }
-      if (key === 'sourceRef' || key === 'modelDigest') {
+      const allowedSectionKeys = sectionKeys[section];
+      if (!allowedSectionKeys || !allowedSectionKeys.has(key)) {
+        errors.push(`PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:${path}`);
+        return;
+      }
+      if (section === 'provenance' && key === 'sourceRef') {
         if (!PROPOSAL_SURFACE_CHARSET_RE.test(value)) errors.push(`PROPOSAL_STRUCTURED_IDENTIFIER_INVALID:${path}`);
         return;
       }
-      if (KNOWN_ENTRY_STRING_KEYS.has(key) && STRUCTURED_ID_RE.test(value)) return;
-      errors.push(`PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:${path}`);
+      if (ENTRY_ENUM_STRINGS.has(value)) return;
+      if (key === 'ref' || key === 'builtinId' || key === 'patternId') {
+        if (!STRUCTURED_REF_RE.test(value)) errors.push(`PROPOSAL_STRUCTURED_IDENTIFIER_INVALID:${path}`);
+        return;
+      }
+      if (!STRUCTURED_ID_RE.test(value)) errors.push(`PROPOSAL_STRUCTURED_IDENTIFIER_INVALID:${path}`);
       return;
     }
     errors.push(`PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:${path}`);
@@ -674,15 +849,12 @@ function collectKnownIds(options: ProposalGateOptions): {
   return { view, knownPackIds, knownEntryIds, knownCategories };
 }
 
-function resolvePolicyInput(options: ProposalGateOptions): unknown {
-  if (options.policy !== undefined) return options.policy;
-  if (options.budgetPolicy !== undefined) return options.budgetPolicy;
-  if (options.autoPromotePolicy !== undefined) return { autoPromotePolicy: options.autoPromotePolicy };
-  return DEFAULT_BUDGET_POLICY;
-}
-
 export function validateProposalGate(proposal: unknown, options: ProposalGateOptions = {}): ProposalGateResult {
-  const limits = proposalLimits(resolvePolicyInput(options));
+  const hardened = resolveHardenedProposalLimits({
+    policy: options.policy,
+    budgetPolicy: options.budgetPolicy,
+  });
+  const limits = hardened.limits;
   const stageOrder = ['schema', 'ttl', 'privacyKeys', 'surfaceHardGates', 'impactHintAndStringWhitelist', 'targetAndTierGates'] as const;
   const stageErrors: Record<string, string[]> = {
     schema: [],
@@ -692,6 +864,10 @@ export function validateProposalGate(proposal: unknown, options: ProposalGateOpt
     impactHintAndStringWhitelist: [],
     targetAndTierGates: [],
   };
+  if (!hardened.ok) {
+    stageErrors.schema!.push('BUDGET_POLICY_INVALID');
+    for (const e of hardened.errors) stageErrors.schema!.push(`BUDGET_POLICY_INVALID:${e}`);
+  }
 
   // (1) schema: Ajv + pure JS always executed (pure JS never depends on Ajv result).
   let schemaAjvErrors: string[] = [];
@@ -828,8 +1004,10 @@ export function validateProposalGate(proposal: unknown, options: ProposalGateOpt
       if (!structuralProof.p2dbInputsFrozen) stageErrors.targetAndTierGates!.push('O2_P2DB_INPUT_SET_CHANGED');
       if (!structuralProof.classEligible) stageErrors.targetAndTierGates!.push(`CANONICAL_STRUCTURAL_PROOF_REJECTED:${structuralProof.effectiveReason}`);
       if (!structuralProof.protectedGolden.pass) stageErrors.targetAndTierGates!.push('PROTECTED_GOLDEN_REGRESSION');
-    } else if (proposalObj.op === 'adjust-entry') {
-      stageErrors.targetAndTierGates!.push('ADJUST_ENTRY_ALWAYS_REJECTED');
+    } else {
+      // P1-5 fail-closed: canonical proposals require fresh base/candidate packs structural proof (O-2/PG enforced).
+      stageErrors.targetAndTierGates!.push('CANONICAL_STRUCTURAL_PROOF_REQUIRED');
+      if (proposalObj.op === 'adjust-entry') stageErrors.targetAndTierGates!.push('ADJUST_ENTRY_ALWAYS_REJECTED');
     }
   } else if (proposalObj && proposalObj.targetTier === 'gray') {
     if (Array.isArray(options.grayObservationLanguages)) {
@@ -854,7 +1032,7 @@ export function validateProposalGate(proposal: unknown, options: ProposalGateOpt
     if (Array.isArray(options.candidatePacks)) {
       const validation = validatePackSet(options.candidatePacks, {
         ajv: false,
-        budgetPolicy: options.budgetPolicy ?? options.policy ?? DEFAULT_BUDGET_POLICY,
+        budgetPolicy: DEFAULT_BUDGET_POLICY,
         grayObservationLanguages: options.grayObservationLanguages,
       });
       if (!validation.ok) {
@@ -899,27 +1077,82 @@ export function validateProposalGate(proposal: unknown, options: ProposalGateOpt
   };
 }
 
-// Recursively drop privacy-blacklisted/prototype keys and raw surfaces for persistence safety.
-function stripForbiddenKeysDeep(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => stripForbiddenKeysDeep(item));
-  const rec = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(rec)) {
-    const lower = key.toLowerCase();
-    if (PRIVACY_KEY_SET.has(lower)) continue;
-    if (key === 'surfaces') continue;
-    out[key] = stripForbiddenKeysDeep(rec[key]);
-  }
-  return out;
-}
-
-// Convenience helper: sanitize a validated proposal for persistence: only hashes/refs/counts, no raw surface atoms or privacy keys.
+// Strict whitelist reconstruction for persistence: only schema-allowed hashes/refs/counts/closed enums.
+// Never copies arbitrary free-string values; modelDigest is stored as a safe hash; delta/newEntry raw surfaces are hashed only.
 export function sanitizeProposalForPersistence(proposal: unknown): Record<string, unknown> | null {
   if (!isObj(proposal)) return null;
   const out: Record<string, unknown> = {};
-  for (const key of ['schemaVersion', 'proposalId', 'targetTier', 'op', 'target', 'rationaleCode', 'confidenceMilli', 'impactHint', 'evidence', 'ttl', 'provenance']) {
-    if (hasOwn(proposal, key)) out[key] = stripForbiddenKeysDeep(proposal[key]);
+  if (proposal.schemaVersion === PROPOSAL_SCHEMA_VERSION) out.schemaVersion = PROPOSAL_SCHEMA_VERSION;
+  if (typeof proposal.proposalId === 'string' && PROPOSAL_64HEX_RE.test(proposal.proposalId)) out.proposalId = proposal.proposalId;
+  if (typeof proposal.targetTier === 'string' && TIER_SET.has(proposal.targetTier)) out.targetTier = proposal.targetTier;
+  if (typeof proposal.op === 'string' && OP_SET.has(proposal.op)) out.op = proposal.op;
+  if (typeof proposal.rationaleCode === 'string' && RATIONALE_SET.has(proposal.rationaleCode)) out.rationaleCode = proposal.rationaleCode;
+  if (isSafeInt(proposal.confidenceMilli) && proposal.confidenceMilli >= 0 && proposal.confidenceMilli <= 1000) out.confidenceMilli = proposal.confidenceMilli;
+  if (isObj(proposal.target)) {
+    const target: Record<string, unknown> = {};
+    const t = proposal.target;
+    if (typeof t.lang === 'string' && PROPOSAL_LANG_RE.test(t.lang)) target.lang = t.lang;
+    if (typeof t.packId === 'string' && PROPOSAL_PACK_ID_RE.test(t.packId)) target.packId = t.packId;
+    if (typeof t.category === 'string' && (/^[a-z][a-zA-Z0-9._-]{0,63}$/.test(t.category))) target.category = t.category;
+    if (t.entryId === null) target.entryId = null;
+    else if (typeof t.entryId === 'string' && t.entryId.length <= 128 && PROPOSAL_ENTRY_ID_DOTTED_RE.test(t.entryId)) target.entryId = t.entryId;
+    if (Object.keys(target).length > 0) out.target = target;
+  }
+  if (isObj(proposal.impactHint)) {
+    const ih: Record<string, unknown> = {};
+    if (typeof proposal.impactHint.directionClaim === 'string' && DIRECTION_SET.has(proposal.impactHint.directionClaim)) ih.directionClaim = proposal.impactHint.directionClaim;
+    if (Array.isArray(proposal.impactHint.affectedCategories)) {
+      const list = proposal.impactHint.affectedCategories.filter((c): c is string => typeof c === 'string' && CATEGORY_SET.has(c)).slice(0, 16);
+      if (list.length > 0) ih.affectedCategories = [...new Set(list)];
+    }
+    if (Array.isArray(proposal.impactHint.affectedRuleCodes)) {
+      const list = proposal.impactHint.affectedRuleCodes.filter((c): c is string => typeof c === 'string' && RULE_CODE_SET.has(c)).slice(0, 16);
+      if (list.length > 0) ih.affectedRuleCodes = [...new Set(list)];
+    }
+    if (Object.keys(ih).length > 0) out.impactHint = ih;
+  }
+  if (isObj(proposal.evidence)) {
+    const ev: Record<string, unknown> = {};
+    for (const k of ['sampleCount', 'positiveCount', 'negativeCount', 'counterexampleCount'] as const) {
+      const v = proposal.evidence[k];
+      if (isSafeInt(v) && v >= 0 && v <= 10000) ev[k] = v;
+    }
+    if (Array.isArray(proposal.evidence.sourceChunkRefs)) {
+      const refs: Array<Record<string, unknown>> = [];
+      for (const rawRef of proposal.evidence.sourceChunkRefs.slice(0, 32)) {
+        if (!isObj(rawRef)) continue;
+        const ref: Record<string, unknown> = {};
+        if (typeof rawRef.sourceChunkId === 'string' && PROPOSAL_SOURCE_CHUNK_ID_RE.test(rawRef.sourceChunkId)) ref.sourceChunkId = rawRef.sourceChunkId;
+        if (typeof rawRef.contentHash === 'string' && PROPOSAL_64HEX_RE.test(rawRef.contentHash)) ref.contentHash = rawRef.contentHash;
+        if (isSafeInt(rawRef.spanStart) && rawRef.spanStart >= 0 && rawRef.spanStart <= 100000000) ref.spanStart = rawRef.spanStart;
+        if (isSafeInt(rawRef.spanEnd) && rawRef.spanEnd >= 1 && rawRef.spanEnd <= 100000000) ref.spanEnd = rawRef.spanEnd;
+        if (typeof rawRef.quoteHash === 'string' && PROPOSAL_64HEX_RE.test(rawRef.quoteHash)) ref.quoteHash = rawRef.quoteHash;
+        if (Object.keys(ref).length > 0) refs.push(ref);
+      }
+      if (refs.length > 0) ev.sourceChunkRefs = refs;
+    }
+    if (Array.isArray(proposal.evidence.featureHashes)) {
+      const hashes = proposal.evidence.featureHashes.filter((h): h is string => typeof h === 'string' && PROPOSAL_64HEX_RE.test(h)).slice(0, 64);
+      if (hashes.length > 0) ev.featureHashes = hashes;
+    }
+    if (Object.keys(ev).length > 0) out.evidence = ev;
+  }
+  if (isObj(proposal.ttl)) {
+    const ttl: Record<string, unknown> = {};
+    if (isSafeInt(proposal.ttl.createdAtEpochMs) && proposal.ttl.createdAtEpochMs >= 0) ttl.createdAtEpochMs = proposal.ttl.createdAtEpochMs;
+    if (isSafeInt(proposal.ttl.expiresAtEpochMs) && proposal.ttl.expiresAtEpochMs >= 1) ttl.expiresAtEpochMs = proposal.ttl.expiresAtEpochMs;
+    if (Object.keys(ttl).length > 0) out.ttl = ttl;
+  }
+  if (isObj(proposal.provenance)) {
+    const prov: Record<string, unknown> = {};
+    if (typeof proposal.provenance.producer === 'string' && PRODUCER_SET.has(proposal.provenance.producer)) prov.producer = proposal.provenance.producer;
+    if (typeof proposal.provenance.modelDigest === 'string' && proposal.provenance.modelDigest.length > 0) {
+      prov.modelDigest = sha256Hex(proposal.provenance.modelDigest);
+    }
+    if (typeof proposal.provenance.promptTemplateHash === 'string' && PROPOSAL_64HEX_RE.test(proposal.provenance.promptTemplateHash)) {
+      prov.promptTemplateHash = proposal.provenance.promptTemplateHash;
+    }
+    if (Object.keys(prov).length > 0) out.provenance = prov;
   }
   if (isObj(proposal.delta)) {
     const delta: Record<string, unknown> = {};
@@ -927,15 +1160,16 @@ export function sanitizeProposalForPersistence(proposal: unknown): Record<string
       delta.surfaceHashes = proposal.delta.surfaces.map((s) => sha256Hex(String(s)));
       delta.surfaceCount = proposal.delta.surfaces.length;
     }
-    if (hasOwn(proposal.delta, 'priority')) delta.priority = proposal.delta.priority;
-    if (isObj(proposal.delta.newEntry) && Array.isArray(proposal.delta.newEntry.surfaces)) {
-      const entry: Record<string, unknown> = { ...(stripForbiddenKeysDeep(proposal.delta.newEntry) as Record<string, unknown>) };
-      entry.surfaceHashes = proposal.delta.newEntry.surfaces.map((s) => sha256Hex(String(s)));
-      delta.newEntry = entry;
-    } else if (hasOwn(proposal.delta, 'newEntry')) {
-      delta.newEntry = stripForbiddenKeysDeep(proposal.delta.newEntry);
+    if (isSafeInt(proposal.delta.priority) && proposal.delta.priority >= 0 && proposal.delta.priority <= 10000) delta.priority = proposal.delta.priority;
+    if (isObj(proposal.delta.newEntry)) {
+      const rawEntry = proposal.delta.newEntry;
+      if (Array.isArray(rawEntry.surfaces)) {
+        delta.newEntrySurfaceHashes = rawEntry.surfaces.map((s) => sha256Hex(String(s)));
+        delta.newEntrySurfaceCount = rawEntry.surfaces.length;
+      }
+      try { delta.newEntryHash = sha256Hex(JSON.stringify(rawEntry)); } catch { delta.newEntryHash = sha256Hex('[unserializable]'); }
     }
-    out.delta = delta;
+    if (Object.keys(delta).length > 0) out.delta = delta;
   }
   return out;
 }

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "g-u3-2-privacy-six-gates-impact-hint-v1",
   "section": "G-U3-2",
-  "generatedAt": "2026-12-28T22:43:50.188Z",
+  "generatedAt": "2026-12-29T00:01:27.221Z",
   "pass": true,
-  "totalChecks": 15,
-  "passedChecks": 15,
+  "totalChecks": 20,
+  "passedChecks": 20,
   "failedChecks": [],
   "checks": [
     {
@@ -178,7 +178,8 @@
       "detail": {
         "failures": [
           "SCHEMA_INVALID:additional_property:unexpected",
-          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:unexpected"
+          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:unexpected",
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
         ]
       }
     },
@@ -189,12 +190,14 @@
         "badCategory": [
           "SCHEMA_INVALID:impactHint.affectedCategories_item:NotAClosedCategory",
           "IMPACT_HINT_CATEGORY_NOT_CLOSED:NotAClosedCategory",
-          "PROPOSAL_IMPACT_HINT_CATEGORY_NOT_CLOSED:impactHint.affectedCategories[0]"
+          "PROPOSAL_IMPACT_HINT_CATEGORY_NOT_CLOSED:impactHint.affectedCategories[0]",
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
         ],
         "badRule": [
           "SCHEMA_INVALID:impactHint.affectedRuleCodes_item:NOT_A_RULE_CODE",
           "IMPACT_HINT_RULE_CODE_NOT_CLOSED:NOT_A_RULE_CODE",
-          "PROPOSAL_IMPACT_HINT_RULE_CODE_NOT_CLOSED:impactHint.affectedRuleCodes[0]"
+          "PROPOSAL_IMPACT_HINT_RULE_CODE_NOT_CLOSED:impactHint.affectedRuleCodes[0]",
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
         ]
       }
     },
@@ -209,7 +212,8 @@
             "pureOk": false,
             "pureFailures": [
               "SCHEMA_INVALID:provenance.modelDigest",
-              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest"
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
             ]
           },
           {
@@ -218,7 +222,8 @@
             "pureOk": false,
             "pureFailures": [
               "SCHEMA_INVALID:provenance.modelDigest",
-              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest"
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
             ]
           },
           {
@@ -227,7 +232,8 @@
             "pureOk": false,
             "pureFailures": [
               "SCHEMA_INVALID:provenance.modelDigest",
-              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest"
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
             ]
           },
           {
@@ -236,7 +242,8 @@
             "pureOk": false,
             "pureFailures": [
               "SCHEMA_INVALID:provenance.modelDigest",
-              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest"
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
             ]
           }
         ]
@@ -304,11 +311,79 @@
       "id": "gate-6-failed-proposals-stored-under-ttl-quota-gc",
       "pass": true,
       "detail": {
-        "failedReason": "SURFACE_CONTAINS_WHITESPACE_OR_MULTI_WORD",
+        "failedReason": "SURFACE_CONTAINS_WHITESPACE_OR_MULTI_WORD#62c8ea6839aa22ee",
         "gc": {
           "removed": 1,
           "remaining": 0
         }
+      }
+    },
+    {
+      "id": "p1-4-hard-redaction-gate-not-overridable-gate-and-gray-update-fail-closed",
+      "pass": true,
+      "detail": {
+        "defaultFailures": [
+          "SURFACE_MODIFIED_BY_CANONICAL_REDACTION"
+        ],
+        "overrideFailures": [
+          "BUDGET_POLICY_INVALID",
+          "BUDGET_POLICY_INVALID:BUDGET_POLICY_REQUIRE_CANONICAL_REDACTION_UNCHANGED_INVALID",
+          "BUDGET_POLICY_INVALID:AJV:.proposalStoreLimits.requireCanonicalRedactionUnchanged:const:should be equal to constant",
+          "SURFACE_MODIFIED_BY_CANONICAL_REDACTION"
+        ],
+        "grayFailures": [
+          "BUDGET_POLICY_INVALID",
+          "BUDGET_POLICY_INVALID:BUDGET_POLICY_REQUIRE_CANONICAL_REDACTION_UNCHANGED_INVALID",
+          "BUDGET_POLICY_INVALID:AJV:.proposalStoreLimits.requireCanonicalRedactionUnchanged:const:should be equal to constant",
+          "SURFACE_MODIFIED_BY_CANONICAL_REDACTION"
+        ]
+      }
+    },
+    {
+      "id": "p1-4-ttl-and-quota-and-hard-flags-overrides-rejected-with-budget-policy-validation",
+      "pass": true,
+      "detail": {
+        "ttlOverride": [
+          "BUDGET_POLICY_INVALID",
+          "BUDGET_POLICY_INVALID:BUDGET_POLICY_PROPOSAL_STORE_LIMIT_INVALID:maxTtlMs",
+          "TTL_EXCEEDS_MAX_TTL"
+        ],
+        "weakFlagCount": 4
+      }
+    },
+    {
+      "id": "p2-1-pure-js-gate-rejects-unknown-nested-newEntry-field-parity-ajv",
+      "pass": true,
+      "detail": {
+        "pureFailures": [
+          "SCHEMA_INVALID:newEntry.match_additional_property:nested",
+          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:delta.newEntry.match.nested.sourceRef"
+        ],
+        "ajvFailures": [
+          "AJV:.delta.newEntry.match:additionalProperties:nested:should NOT have additional properties",
+          "AJV:.delta.newEntry:if:should match \"then\" schema",
+          "SCHEMA_INVALID:newEntry.match_additional_property:nested",
+          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:delta.newEntry.match.nested.sourceRef"
+        ]
+      }
+    },
+    {
+      "id": "p1-5-canonical-gate-requires-structural-proof-and-packs",
+      "pass": true,
+      "detail": {
+        "noPacksFailures": [
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+        ],
+        "withPacksOk": true
+      }
+    },
+    {
+      "id": "p1-3-failed-proposal-persistence-sanitized-no-body-secret-or-surface-disk-scan",
+      "pass": true,
+      "detail": {
+        "status": "rejected",
+        "files": 1,
+        "modelDigest": "4108714dd57a3f9965a9cbf625b9db326ec83f1c427b0b5497ddb9b946c3223d"
       }
     }
   ],

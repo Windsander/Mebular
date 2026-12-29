@@ -133,6 +133,8 @@ function makeGrayPack(options: { packId?: string; lang?: string; builtAtEpochMs?
   return pack;
 }
 
+const CANONICAL_PROOF_OPTIONS = { basePacks: SEED_PACKS, candidatePacks: SEED_PACKS } as const;
+
 function validProposal(overrides: Record<string, any> = {}): Record<string, any> {
   const proposalId = overrides.proposalId ?? sha256Hex('proposal-1');
   return {
@@ -483,8 +485,8 @@ describe('G-U3-1 T2 gray non-interference, O-4 read-only closure and O-5 languag
 describe('G-U3-2 P1-6 proposal privacy six gates and impactHint closed string whitelist', () => {
   it('accepts a valid proposal with Ajv and pure-JS-only gate, fixed stage order', () => {
     const proposal = validProposal();
-    const withAjv = validateProposalGate(proposal, { nowEpochMs: 2000 });
-    const pure = validateProposalGate(proposal, { nowEpochMs: 2000, ajv: false });
+    const withAjv = validateProposalGate(proposal, { nowEpochMs: 2000, ...CANONICAL_PROOF_OPTIONS });
+    const pure = validateProposalGate(proposal, { nowEpochMs: 2000, ajv: false, ...CANONICAL_PROOF_OPTIONS });
     expect(withAjv.ok).toBe(true);
     expect(pure.ok).toBe(true);
     expect(pure.schemaAjvErrors).toEqual([]);
@@ -546,7 +548,7 @@ describe('G-U3-2 P1-6 proposal privacy six gates and impactHint closed string wh
     const cjkInSource = validateProposalGate(validProposal({
       target: { lang: 'en', packId: 'en-core', category: 'enFirstPerson', entryId: 'set.en.self-possessive-pronouns' },
       delta: { surfaces: ['bonjour'], priority: 1 },
-    }), { nowEpochMs: 2000 });
+    }), { nowEpochMs: 2000, ...CANONICAL_PROOF_OPTIONS });
     expect(cjkInSource.ok).toBe(true);
     const tooLongString = validateProposalGate(validProposal({
       provenance: { producer: 'offline-import-script', modelDigest: 'a'.repeat(201), promptTemplateHash: sha256Hex('p') },
@@ -629,7 +631,7 @@ describe('G-U3-2 P1-6 proposal privacy six gates and impactHint closed string wh
     const purePack = validProposal({ target: { lang: 'en', packId: 'secretpassword', category: 'enFirstPerson', entryId: 'set.en.self-possessive-pronouns' } });
     expect(validateProposalGate(purePack, { nowEpochMs: 2000, ajv: false }).ok).toBe(false);
     const dottedPack = validProposal({ target: { lang: 'en', packId: 'en.auto', category: 'enFirstPerson', entryId: 'set.en.self-possessive-pronouns' } });
-    expect(validateProposalGate(dottedPack, { nowEpochMs: 2000, ajv: false }).ok).toBe(true);
+    expect(validateProposalGate(dottedPack, { nowEpochMs: 2000, ajv: false, ...CANONICAL_PROOF_OPTIONS }).ok).toBe(true);
     // newEntry unknown free string rejected.
     const unknownNewEntryString = validProposal({
       delta: { newEntry: { id: 'entry.auto.aaaaaaaaaaaaaaaa', note: 'secretpassword123' } },
@@ -679,6 +681,73 @@ describe('G-U3-2 P1-6 proposal privacy six gates and impactHint closed string wh
     expect(adapterSeen).not.toBeNull();
     expect(JSON.stringify(adapterSeen)).not.toContain(sentinel);
     expect(JSON.stringify(res.proposal)).not.toContain(sentinel);
+  });
+
+  it('P1-4 hard redaction gate and TTL/quota overrides cannot be disabled and invalid budgetPolicy is rejected', () => {
+    const xoxb = 'xoxb-1234567890';
+    expect(redactB1(xoxb).applied).toBe(true);
+    expect(validateBudgetPolicy(DEFAULT_BUDGET_POLICY).ok).toBe(true);
+    const badPolicy = { proposalStoreLimits: { requireCanonicalRedactionUnchanged: false } };
+    const surfaceProposal = validProposal({ delta: { surfaces: [xoxb] } });
+    const defaultGate = validateProposalGate(surfaceProposal, { nowEpochMs: 2000, ...CANONICAL_PROOF_OPTIONS });
+    expect(defaultGate.ok).toBe(false);
+    expect(defaultGate.failures).toContain('SURFACE_MODIFIED_BY_CANONICAL_REDACTION');
+    const overrideGate = validateProposalGate(surfaceProposal, { nowEpochMs: 2000, policy: badPolicy, ...CANONICAL_PROOF_OPTIONS });
+    expect(overrideGate.ok).toBe(false);
+    expect(overrideGate.failures.join('\n')).toContain('BUDGET_POLICY_INVALID');
+    expect(overrideGate.failures).toContain('SURFACE_MODIFIED_BY_CANONICAL_REDACTION');
+    // Gray pack update path must also fail closed under the same override.
+    const gray = makeGrayPack({ lang: 'fr' });
+    const grayBad = validProposal({
+      targetTier: 'gray', op: 'add-surfaces',
+      target: { lang: 'fr', packId: gray.packId, category: 'fr-gray-cue', entryId: 'gray.obs.fr.one' },
+      delta: { surfaces: [xoxb] },
+    });
+    const grayUpdate = applyGrayObservationProposal({
+      basePack: gray as unknown as LexiconPack,
+      proposal: grayBad,
+      nowEpochMs: 5000,
+      grayObservationLanguages: ['fr'],
+      policy: badPolicy,
+    });
+    expect(grayUpdate.ok).toBe(false);
+    expect(grayUpdate.failures.join('\n')).toContain('BUDGET_POLICY_INVALID');
+    expect(gray.entries[0]!.surfaces).toEqual(['bonjour']);
+    // TTL / hard flags / schema overrides cannot weaken limits.
+    const longTtl = validProposal({ ttl: { createdAtEpochMs: 1000, expiresAtEpochMs: 1000 + 10 * 2_592_000_000 } });
+    const ttlOverride = validateProposalGate(longTtl, {
+      nowEpochMs: 2000, policy: { proposalStoreLimits: { maxTtlMs: 100 * 2_592_000_000 } }, ...CANONICAL_PROOF_OPTIONS,
+    });
+    expect(ttlOverride.ok).toBe(false);
+    expect(ttlOverride.failures.join('\n')).toContain('BUDGET_POLICY_INVALID');
+    expect(ttlOverride.failures).toContain('TTL_EXCEEDS_MAX_TTL');
+    for (const policy of [
+      { proposalStoreLimits: { allowMultiWordLearnedSurfaces: true } },
+      { proposalStoreLimits: { requireMachineIntegrityCredentialOnNonBuiltin: false } },
+      { proposalStoreLimits: { defaultTtlMs: 2_592_000_000, maxTtlMs: 1_209_600_000 } },
+      { proposalStoreLimits: { maxItems: 99999 } },
+      { schemaVersion: 'bad-budget-policy' },
+    ]) {
+      const res = validateProposalGate(validProposal(), { nowEpochMs: 2000, policy, ...CANONICAL_PROOF_OPTIONS });
+      expect(res.ok).toBe(false);
+      expect(res.failures.join('\n')).toContain('BUDGET_POLICY_INVALID');
+    }
+  });
+
+  it('P2-1 pure-JS gate rejects unknown nested newEntry fields with parity to Ajv', () => {
+    const built = buildProposalFromSandbox({
+      sourceText: 'bonjour le monde', surface: 'bonjour', targetTier: 'gray', op: 'add-entry',
+      target: { lang: 'fr', packId: 'fr.auto', category: 'fr-gray-cue' },
+      createdAtEpochMs: 2000,
+    }, { nowEpochMs: 2000 });
+    expect(built.error).toBeNull();
+    const nested = clone(built.proposal) as Record<string, any>;
+    nested.delta.newEntry.match.nested = { sourceRef: 'mysecretpassword123' };
+    const pure = validateProposalGate(nested, { nowEpochMs: 2000, ajv: false, grayObservationLanguages: ['fr'] });
+    const ajv = validateProposalGate(nested, { nowEpochMs: 2000, ajv: true, grayObservationLanguages: ['fr'] });
+    expect(pure.ok).toBe(false);
+    expect(ajv.ok).toBe(false);
+    expect(pure.failures.join('\n')).toMatch(/SCHEMA_INVALID:newEntry\.match_additional_property:nested|PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING/);
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": "freeze-layout-verification-v1",
-  "generatedAt": "2026-12-29T07:28:30.998Z",
+  "generatedAt": "2026-12-29T08:29:22.713Z",
   "status": "final-frozen-layout-v1",
   "pass": true,
   "totalChecks": 11,
@@ -11,7 +11,7 @@
   "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
   "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
   "w2Rev8ResignInputsPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json",
-  "w2Rev8ResignInputsFileSha256": "8d7d60ee835e583f33425ec3e118bec7c54c55a5b47356e6e6a3e10e68a1c068",
+  "w2Rev8ResignInputsFileSha256": "8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba",
   "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
   "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
@@ -249,7 +249,9 @@
         "sidecarRootTsCount": 45,
         "sidecarRootNewTsFilesCount": 0,
         "sidecarRootTsNamesSha256": "76ca5787badf267285b8b8326d7171b5cbb7a62949e3da10c93062cbd3e4eef8",
+        "rootEntrySetOk": true,
         "rootEntryShaOk": true,
+        "rootEntryPathsUniqueCount": 45,
         "baselineNoNew": true,
         "sidecarAllTsCount": 111,
         "sidecarAllTsPathsSha256": "5f0747c48084a801e9654f5dad079f300e6ed8afa8dcde7df7814a8d63cf9200",
@@ -361,10 +363,17 @@
           "item7": true,
           "item8": true
         },
+        "allItemsPresent": true,
         "manifestItemsOk": true,
         "externalDetail": {
           "path": "docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json",
+          "fileSha256": "8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba",
           "manifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
+          "manifestSha256": "e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d",
+          "canonicalDeepEqual": true,
+          "itemDeepEqual": true,
+          "extraKeys": [],
+          "missingKeys": [],
           "externalOk": true
         },
         "frozenModuleManifestPath": "docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json",
@@ -389,5 +398,5 @@
       }
     }
   ],
-  "note": "Independent FREEZE-LAYOUT verification from git objects/real tree; formal manifest is the sole final layout authority (preview manifest remains historical input). Evidence commit SHA is reported separately because a commit cannot embed its own SHA."
+  "note": "Independent FREEZE-LAYOUT verification from git objects/real tree; requires full git history (74d09bc7/5f55d1d3/ca48adbe) and fails closed when objects are missing. Formal manifest is the sole final layout authority (preview manifest remains historical input). Evidence commit SHA is reported separately because a commit cannot embed its own SHA. Default verify mode is read-only and fails closed on any mismatch with the committed verification JSON (except generatedAt); --write is the explicit author refresh mode."
 }

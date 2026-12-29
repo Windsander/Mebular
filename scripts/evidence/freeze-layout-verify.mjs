@@ -125,6 +125,13 @@ const checks = [];
 const check = (id, pass, detail = null) => checks.push({ id, pass: Boolean(pass), detail });
 const errors = [];
 
+const CLI_ARGS = process.argv.slice(2);
+let WRITE_MODE = false;
+for (const arg of CLI_ARGS) {
+  if (arg === '--write') WRITE_MODE = true;
+  else fail(`unknown argument: ${arg} (supported: --write)`);
+}
+
 const manifestAbs = path.join(ROOT, MANIFEST_REL);
 if (!fs.existsSync(manifestAbs)) fail(`formal frozen manifest missing: ${MANIFEST_REL}`);
 const manifestBytes = fs.readFileSync(manifestAbs);
@@ -132,9 +139,17 @@ const manifestFileSha = sha256Buf(manifestBytes);
 let manifest;
 try { manifest = JSON.parse(manifestBytes.toString('utf8')); } catch (e) { fail(`manifest invalid JSON: ${String(e?.message ?? e)}`); }
 const computedSelfSha = selfSha(manifest);
-const gitHistoryAvailable = gitRefExists(`${manifest.frozenRuntimeCommitSha ?? RUNTIME_COMMIT_PIN}^{commit}`);
+const gitHistoryAvailable = gitRefExists(`${RUNTIME_COMMIT_PIN}^{commit}`);
 const baselineAvailable = gitRefExists(`${BASELINE_COMMIT}^{commit}`);
 const n1TipAvailable = gitRefExists(`${N1_TIP_COMMIT}^{commit}`);
+// P2-2: full git history is mandatory; never silently degrade to structural-only checks.
+if (!gitHistoryAvailable || !baselineAvailable || !n1TipAvailable) {
+  fail(`REQUIRED_GIT_HISTORY_OBJECTS_MISSING: frozenRuntimeCommit=${gitHistoryAvailable} baseline5f55d1d3=${baselineAvailable} n1TipCa48adbe=${n1TipAvailable} (run freeze-layout-verify with full git history; fail-closed)`);
+}
+if (manifest.frozenRuntimeCommitSha !== RUNTIME_COMMIT_PIN || manifest.gitTreeSha !== RUNTIME_TREE_PIN) {
+  // Check 2 reports the detailed failure; this also keeps git object lookup pinned.
+  errors.push('manifest runtime commit/tree pin mismatch');
+}
 
 // ---- Check 1: schema/stage/date/self hash ----
 {
@@ -232,7 +247,13 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
   const fsRootTsNames = sortUtf8(fs.readdirSync(sidecarRoot).filter((f) => f.endsWith('.ts')));
   const namesSha = sha256Text(canonicalJsonStrict(fsRootTsNames));
   const rootEntries = manifest.sidecarRootTsFiles ?? [];
-  const rootEntryShaOk = rootEntries.length === 45
+  const expectedRootPaths = fsRootTsNames.map((n) => `packages/memory-runtime/src/sidecar/${n}`);
+  const rootEntryPaths = rootEntries.map((e) => e.path);
+  const rootEntrySetOk = rootEntries.length === 45
+    && new Set(rootEntryPaths).size === 45
+    && JSON.stringify([...rootEntryPaths].sort(utf8Compare)) === JSON.stringify([...expectedRootPaths].sort(utf8Compare))
+    && rootEntries.every((e) => /^packages\/memory-runtime\/src\/sidecar\/[^/]+\.ts$/u.test(e.path));
+  const rootEntryShaOk = rootEntrySetOk
     && rootEntries.every((e) => sha256File(e.path) === e.sha256);
   const fsSidecarAllTs = walkFiles(sidecarRoot).filter((f) => f.endsWith('.ts')).map((f) => `packages/memory-runtime/src/sidecar/${f}`);
   const manifestSidecarAll = manifest.postFreezeRuntimeGuard?.frozenSidecarAllTsFiles ?? [];
@@ -273,7 +294,9 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     sidecarRootTsCount: fsRootTsNames.length,
     sidecarRootNewTsFilesCount: manifest.sidecarRootNewTsFilesCount,
     sidecarRootTsNamesSha256: namesSha,
+    rootEntrySetOk,
     rootEntryShaOk,
+    rootEntryPathsUniqueCount: new Set(rootEntryPaths).size,
     baselineNoNew,
     sidecarAllTsCount: fsSidecarAllTs.length,
     sidecarAllTsPathsSha256: allPathsSha,
@@ -451,7 +474,7 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
       } catch { missing.push(entry.relativePath); }
     }
   }
-  const n1OracleOk = n1TipAvailable ? (changed.length === 71 && blobMatches === 71 && missing.length === 0) : (changed.length === 71 && missing.length === 0);
+  const n1OracleOk = changed.length === 71 && blobMatches === 71 && missing.length === 0;
   const historicalOk = ledger.u2Refresh !== undefined && ledger.u3Refresh !== undefined
     && summary.u2Refresh !== undefined && summary.u3Refresh !== undefined
     && summary.nonGoalBoundaries !== undefined
@@ -479,7 +502,7 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
   const ok = n1OracleOk && historicalOk && shasOk && mappingOk && g0hPinOk;
   check('n1-honest-history-71-of-71-mapping-table-historical-semantics-preserved', ok, {
     n1TipCommit: N1_TIP_COMMIT,
-    n1TipObjectAvailable: n1TipAvailable,
+    n1TipObjectAvailable: true,
     changedFiles: changed.length,
     n1BlobMatches: blobMatches,
     n1MissingPaths: missing.slice(0, 5),
@@ -539,10 +562,20 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
   if (!ok) errors.push('post-freeze runtime guard failed');
 }
 
-// ---- Check 12: w2Rev8ResignInputs actual value pack completeness/consistency ----
+// ---- Check 10: w2Rev8ResignInputs actual value pack completeness/consistency (all 8 items + external full deep compare) ----
 {
   const w2 = manifest.w2Rev8ResignInputs ?? {};
   const cc = manifest.computedCounts ?? {};
+  const W2_ITEM_KEYS = Object.freeze([
+    'item1_finalFrozenCommitAndTree',
+    'item2_frozenModulePathsAndHashes',
+    'item3_sidecarRootProof',
+    'item4_computedCounts',
+    'item5_jestSuiteHashesAndExpectedCounts',
+    'item6_zeroChangeProtectedFiles',
+    'item7_contractV4',
+    'item8_n1PinMigrationLedgerAndMappingTable',
+  ]);
   const itemChecks = {
     item1: w2.item1_finalFrozenCommitAndTree?.finalFrozenBaseCommitSha === manifest.finalFrozenBaseCommitSha
       && w2.item1_finalFrozenCommitAndTree?.gitTreeSha === manifest.gitTreeSha
@@ -569,28 +602,59 @@ const manifestNames = manifestPaths.map((p) => p.split('/').pop());
     item8: w2.item8_n1PinMigrationLedgerAndMappingTable?.pinMigrationLedgerSha256 === manifest.pinMigrationLedgerSha256
       && w2.item8_n1PinMigrationLedgerAndMappingTable?.namingMappingTableSha256 === manifest.namingMappingTableSha256,
   };
-  const manifestItemsOk = Object.values(itemChecks).every(Boolean) && w2.manifestSha256 === manifest.manifestSha256;
+  const allItemsPresent = W2_ITEM_KEYS.every((k) => w2[k] !== undefined && w2[k] !== null && typeof w2[k] === 'object');
+  const manifestItemsOk = allItemsPresent && Object.values(itemChecks).every(Boolean) && w2.manifestSha256 === manifest.manifestSha256;
+  // External w2 convenience file must canonical-deep-equal the deterministic
+  // derivation from the manifest (all 8 item* + every top-level field; no
+  // headCommitAtGeneration and no extra fields allowed).
+  const expectedExternal = {
+    schemaVersion: 'w2-rev8-resign-inputs-v1',
+    status: 'final-frozen-layout-v1',
+    freezeDate: '2026-12-29',
+    frozenModuleManifestPath: MANIFEST_REL,
+    frozenModuleManifestFileSha256: manifestFileSha,
+    manifestSha256: manifest.manifestSha256,
+    manifestSha256Semantics: manifest.manifestSha256Semantics,
+    generatedFromRuntimeCommitSha: manifest.frozenRuntimeCommitSha,
+    generatedFromRuntimeTreeSha: manifest.frozenRuntimeTreeSha,
+    ...w2,
+  };
+  const externalAbs = path.join(ROOT, W2_REL);
   let externalOk = false;
   let externalDetail = null;
-  if (fs.existsSync(path.join(ROOT, W2_REL))) {
-    const ext = JSON.parse(fs.readFileSync(path.join(ROOT, W2_REL), 'utf8'));
-    externalOk = ext.frozenModuleManifestPath === MANIFEST_REL
-      && ext.frozenModuleManifestFileSha256 === manifestFileSha
-      && ext.manifestSha256 === manifest.manifestSha256
-      && ext.generatedFromRuntimeCommitSha === manifest.frozenRuntimeCommitSha
-      && ext.generatedFromRuntimeTreeSha === manifest.frozenRuntimeTreeSha
-      && JSON.stringify(ext.item1_finalFrozenCommitAndTree) === JSON.stringify(w2.item1_finalFrozenCommitAndTree)
-      && JSON.stringify(ext.item4_computedCounts) === JSON.stringify(w2.item4_computedCounts)
-      && JSON.stringify(ext.item7_contractV4) === JSON.stringify(w2.item7_contractV4);
+  if (fs.existsSync(externalAbs)) {
+    const extBytes = fs.readFileSync(externalAbs);
+    let ext = null;
+    try { ext = JSON.parse(extBytes.toString('utf8')); } catch { ext = null; }
+    const actualCanonical = ext ? canonicalJsonStrict(ext) : null;
+    const expectedCanonical = canonicalJsonStrict(expectedExternal);
+    const canonicalEqual = actualCanonical !== null && actualCanonical === expectedCanonical;
+    const itemDeepEqual = ext
+      ? W2_ITEM_KEYS.every((k) => ext[k] !== undefined && canonicalJsonStrict(ext[k]) === canonicalJsonStrict(w2[k]))
+      : false;
+    const topLevelKeys = ext ? Object.keys(ext).sort(utf8Compare) : [];
+    const expectedKeys = Object.keys(expectedExternal).sort(utf8Compare);
+    const extraKeys = ext ? topLevelKeys.filter((k) => !expectedKeys.includes(k)) : [];
+    const missingKeys = expectedKeys.filter((k) => !ext || !Object.prototype.hasOwnProperty.call(ext, k));
+    externalOk = canonicalEqual && itemDeepEqual && extraKeys.length === 0 && missingKeys.length === 0 && extBytes.length > 0;
     externalDetail = {
       path: W2_REL,
-      manifestFileSha256: ext.frozenModuleManifestFileSha256,
+      fileSha256: sha256Buf(extBytes),
+      manifestFileSha256: ext?.frozenModuleManifestFileSha256 ?? null,
+      manifestSha256: ext?.manifestSha256 ?? null,
+      canonicalDeepEqual: canonicalEqual,
+      itemDeepEqual,
+      extraKeys,
+      missingKeys,
       externalOk,
     };
+  } else {
+    externalDetail = { path: W2_REL, exists: false, externalOk: false };
   }
   const ok = manifestItemsOk && externalOk;
   check('w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file', ok, {
     itemChecks,
+    allItemsPresent,
     manifestItemsOk,
     externalDetail,
     frozenModuleManifestPath: MANIFEST_REL,
@@ -685,30 +749,99 @@ const report = {
   u3LayoutCountsConsistency: checks.find((c) => String(c.id).startsWith('u3-layout-counts-consistent'))?.detail ?? null,
   previewManifestHistoricalOnly: true,
   previewManifestPath: 'scripts/evidence/frozen-module-manifest.preview.json',
-  gitHistoryAvailable,
-  n1HonestHistoryOracle: n1TipAvailable ? 'verified-71-of-71-vs-git-blobs-ca48adbe' : 'git-object-ca48adbe-unavailable-structural-check-only',
+  gitHistoryAvailable: true,
+  n1HonestHistoryOracle: 'verified-71-of-71-vs-git-blobs-ca48adbe',
   evidenceCommitSemantics: manifest.evidenceCommitSemantics,
   checks,
-  note: 'Independent FREEZE-LAYOUT verification from git objects/real tree; formal manifest is the sole final layout authority (preview manifest remains historical input). Evidence commit SHA is reported separately because a commit cannot embed its own SHA.',
+  note: 'Independent FREEZE-LAYOUT verification from git objects/real tree; requires full git history (74d09bc7/5f55d1d3/ca48adbe) and fails closed when objects are missing. Formal manifest is the sole final layout authority (preview manifest remains historical input). Evidence commit SHA is reported separately because a commit cannot embed its own SHA. Default verify mode is read-only and fails closed on any mismatch with the committed verification JSON (except generatedAt); --write is the explicit author refresh mode.',
 };
-fs.mkdirSync(path.join(ROOT, FREEZE_DIR), { recursive: true });
-fs.writeFileSync(path.join(ROOT, VERIFICATION_REL), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+
+const stripVolatile = (obj) => {
+  const copy = { ...obj };
+  delete copy.generatedAt;
+  return copy;
+};
+const reportContentSha256 = sha256Text(canonicalJsonStrict(stripVolatile(report)));
+const committedAbs = path.join(ROOT, VERIFICATION_REL);
+const isValidIsoTimestamp = (v) => typeof v === 'string' && v.length > 0 && Number.isFinite(Date.parse(v));
+
+if (WRITE_MODE) {
+  fs.mkdirSync(path.join(ROOT, FREEZE_DIR), { recursive: true });
+  fs.writeFileSync(committedAbs, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  console.log(JSON.stringify({
+    pass: report.pass,
+    mode: 'write',
+    totalChecks: report.totalChecks,
+    passedChecks: report.passedChecks,
+    failedChecks: report.failedChecks.map((c) => c.id),
+    frozenModuleManifestPath: report.frozenModuleManifestPath,
+    frozenModuleManifestFileSha256: report.frozenModuleManifestFileSha256,
+    manifestSha256: report.manifestSha256,
+    w2Rev8ResignInputsFileSha256: report.w2Rev8ResignInputsFileSha256,
+    verificationContentSha256: reportContentSha256,
+    report: VERIFICATION_REL,
+  }, null, 2));
+  process.exit(report.pass ? 0 : 1);
+}
+
+// Default verify mode: never overwrite the committed verification JSON. It
+// must already exist and canonical-match the fresh recomputation excluding
+// the volatile generatedAt timestamp. Any tamper/drift is fail-closed.
+if (!fs.existsSync(committedAbs)) {
+  process.stderr.write('freeze-layout-verify: committed verification file missing; run with --write to generate it (fail-closed)\n');
+  process.exit(1);
+}
+let committed = null;
+try { committed = JSON.parse(fs.readFileSync(committedAbs, 'utf8')); } catch (e) {
+  process.stderr.write(`freeze-layout-verify: committed verification JSON invalid: ${String(e?.message ?? e)} (fail-closed)\n`);
+  process.exit(1);
+}
+if (!isValidIsoTimestamp(committed.generatedAt)) {
+  process.stderr.write('freeze-layout-verify: committed verification generatedAt is not a valid ISO timestamp (fail-closed)\n');
+  process.exit(1);
+}
+if (!report.pass) {
+  process.stderr.write(`${JSON.stringify({
+    error: 'FREEZE_LAYOUT_VERIFICATION_FRESH_CHECK_FAILED',
+    pass: report.pass,
+    failedChecks: report.failedChecks,
+    errors,
+    committedVerificationFileUnchanged: true,
+  }, null, 2)}\n`);
+  process.exit(1);
+}
+const freshCanonical = canonicalJsonStrict(stripVolatile(report));
+const committedCanonical = canonicalJsonStrict(stripVolatile(committed));
+const committedContentSha256 = sha256Text(committedCanonical);
+if (freshCanonical !== committedCanonical) {
+  const committedObj = stripVolatile(committed);
+  const freshObj = stripVolatile(report);
+  const keys = [...new Set([...Object.keys(committedObj), ...Object.keys(freshObj)])].sort(utf8Compare);
+  const differingTopLevelKeys = keys.filter((k) => canonicalJsonStrict(committedObj[k]) !== canonicalJsonStrict(freshObj[k]));
+  process.stderr.write(`${JSON.stringify({
+    error: 'FREEZE_LAYOUT_VERIFICATION_TAMPERED_OR_STALE',
+    committedVerificationFileUnchanged: true,
+    committedVerificationContentSha256: committedContentSha256,
+    recomputedVerificationContentSha256: reportContentSha256,
+    differingTopLevelKeys,
+    detail: 'Default verify mode is read-only and fail-closed: committed verification JSON differs from fresh recomputation (excluding generatedAt). Use --write only for an explicit author refresh.',
+  }, null, 2)}\n`);
+  process.exit(1);
+}
 console.log(JSON.stringify({
-  pass: report.pass,
+  pass: true,
+  mode: 'verify-existing',
+  matchesCommittedVerification: true,
   totalChecks: report.totalChecks,
   passedChecks: report.passedChecks,
-  failedChecks: report.failedChecks.map((c) => c.id),
+  failedChecks: [],
   frozenModuleManifestPath: report.frozenModuleManifestPath,
   frozenModuleManifestFileSha256: report.frozenModuleManifestFileSha256,
   manifestSha256: report.manifestSha256,
-  computedCounts: {
-    K: report.computedCounts.K,
-    sourceCount86PlusK: report.computedCounts.sourceCount86PlusK,
-    derivedCount4Times86PlusK: report.computedCounts.derivedCount4Times86PlusK,
-    actualSidecarTsCount: report.computedCounts.actualSidecarTsCount,
-    distSidecarJsCount: report.computedCounts.distSidecarJsCount,
-    distAllFiles: report.computedCounts.distAllFiles,
-  },
+  w2Rev8ResignInputsFileSha256: report.w2Rev8ResignInputsFileSha256,
+  verificationContentSha256: reportContentSha256,
+  committedVerificationFileSha256: sha256Buf(fs.readFileSync(committedAbs)),
+  committedVerificationFileUnchanged: true,
   report: VERIFICATION_REL,
 }, null, 2));
-process.exit(report.pass ? 0 : 1);
+process.exit(0);

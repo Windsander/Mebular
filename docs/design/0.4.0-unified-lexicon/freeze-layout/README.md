@@ -38,19 +38,28 @@ Jest 计数口径：15 个被证据计数的套件在干净树上真实运行（
 
 ## 3. W2 rev8 重签输入
 
-- `frozen-module-manifest.json.w2Rev8ResignInputs` 为实际值包（8 项输入全部填实值，无占位描述）。
-- `w2-rev8-resign-inputs.json` 为同源派生文件，额外记录 manifest 文件字节 sha256，便于 W2 直接引用。
+- `frozen-module-manifest.json.w2Rev8ResignInputs` 为实际值包（8 项输入全部填实值，无占位描述），受 runner 文件字节 sha pin（`6202ce98…`）与自排除哈希（`e706d39f…`）双保护。
+- `w2-rev8-resign-inputs.json` 为确定性同源派生文件（额外记录 manifest 文件字节 sha256），便于 W2 直接引用：
+  - 不含 `headCommitAtGeneration` 等生成时刻自指字段（G1 P2-1 已移除），在同一冻结运行时树上重生成得到逐字节一致的外部文件（文件 sha256 `8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba`，runner 硬 pin）；
+  - `freeze-layout-verify.mjs` 与 verify runner 均将其与 manifest 内嵌 `w2Rev8ResignInputs` 做**全部 8 个 `item*` + 全部顶层字段的 canonical 深比较**（不允许额外/缺失字段），外部文件任意 item 或顶层字段被篡改都会 fail-closed（G1 P1-1）。
 
 ## 4. 复现与验证
 
 ```bash
 # 生成（需先 npm run build；Jest 计数来自干净运行 raw json 或 --run-jest）
 node scripts/evidence/freeze-layout.mjs --jest-json /path/to/jest-15.json
-# 独立验证（从 git 对象/真实树重算 manifest 全部哈希/计数/路径/保护文件/N1 71/71/合同 sha）
+# 独立验证（默认只读 fail-closed：从 git 对象/真实树重算，并与已落盘 verification 逐字段比对，
+# 不含 generatedAt；任何篡改/过期 fail-closed 且不覆盖文件；需完整 git 历史 74d09bc7/5f55d1d3/ca48adbe）
 node scripts/evidence/freeze-layout-verify.mjs
+# 作者显式刷新证据（仅在有意更新证据时使用 --write）
+node scripts/evidence/freeze-layout-verify.mjs --write
+# 可复现负例（临时 shared clone 内运行，不改原树；覆盖 P1-1/P1-2/P2-2 篡改与缺失历史）：
+node scripts/evidence/freeze-layout-negative-cases.mjs
 ```
 
-验证输出：`docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json`（含与 U3 布局/计数一致证明及历史 temporary 描述保留检查）。
+- 验证输出：`docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json`（含与 U3 布局/计数一致证明及历史 temporary 描述保留检查）；其去除易变 `generatedAt` 后的确定性 canonical 内容 sha256 = `81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989`，由 runner 硬 pin 并做 11 个 check id/顺序/全 pass、计数、manifest/w2 sha 结构校验（G1 P1-2）。
+- 负例证据：`docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-negative-cases.json`（覆盖外部 w2 item2/3/5/6/8 与顶层篡改、committed verification 的 pass/checks/K/manifest-sha/check pass 篡改、缺失 git 历史 fail-closed、`sidecarRootTsFiles` 重复路径 + 重算自哈希检测；每例同时断言 runner 非 0 且不写 manifest、默认 verifier 非 0 且不改写篡改文件）。
+- 验证脚本强制要求完整 git 历史对象（`74d09bc7`/`5f55d1d3`/`ca48adbe`），缺失即 fail-closed，不降级为结构检查（G1 P2-2）。
 
 ## 5. 冻结后 in-place 硬约束（PR-4 / B1b）
 

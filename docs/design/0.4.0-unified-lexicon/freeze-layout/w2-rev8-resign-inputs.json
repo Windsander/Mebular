@@ -8,7 +8,6 @@
   "manifestSha256Semantics": "sha256(canonicalJsonStrict(manifest object with manifestSha256 and w2Rev8ResignInputs omitted)); deterministic and non-self-referential. The manifest file byte sha256 is recorded by peer evidence (w2-rev8-resign-inputs.json, freeze-layout-verification.json) and the verify runner pin.",
   "generatedFromRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "generatedFromRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
-  "headCommitAtGeneration": "986a9361273dfe650a027a0dc6378e52a8b17ec4",
   "item1_finalFrozenCommitAndTree": {
     "finalFrozenBaseCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
     "gitTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",

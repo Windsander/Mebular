@@ -200,8 +200,6 @@ const runtimeTree = gitText(['rev-parse', `${runtimeCommit}^{tree}`]).trim();
 if (runtimeCommit === DEFAULT_RUNTIME_COMMIT && runtimeTree !== EXPECTED_RUNTIME_TREE) {
   fail(`frozen runtime tree mismatch: ${runtimeTree} !== ${EXPECTED_RUNTIME_TREE}`);
 }
-const headCommitAtGeneration = (() => { try { return gitText(['rev-parse', 'HEAD']).trim(); } catch { return null; } })();
-
 // 1) Runtime tree inventory from git objects.
 const runtimeFiles = gitLsTreeFiles(runtimeCommit);
 const sidecarPrefix = 'packages/memory-runtime/src/sidecar/';
@@ -604,6 +602,10 @@ fs.mkdirSync(path.dirname(args.out), { recursive: true });
 fs.writeFileSync(args.out, `${JSON.stringify(manifestCore, null, 2)}\n`, 'utf8');
 const manifestFileSha = sha256File(args.out);
 
+// Deterministic external convenience copy: all top-level fields derive from the
+// frozen manifest. There is deliberately NO generation-time HEAD field
+// (headCommitAtGeneration was removed per G1 P2-1) so regenerating from any
+// commit yields byte-identical manifest + w2 files (same frozen runtime tree).
 const w2External = {
   schemaVersion: 'w2-rev8-resign-inputs-v1',
   status: 'final-frozen-layout-v1',
@@ -614,7 +616,6 @@ const w2External = {
   manifestSha256Semantics: manifestCore.manifestSha256Semantics,
   generatedFromRuntimeCommitSha: runtimeCommit,
   generatedFromRuntimeTreeSha: runtimeTree,
-  headCommitAtGeneration: headCommitAtGeneration,
   ...w2Rev8ResignInputs,
 };
 w2External.manifestSha256 = manifestSelfSha;

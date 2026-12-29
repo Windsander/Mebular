@@ -172,10 +172,12 @@ const U3_VERIFICATION_FILES = Object.freeze([
 const FREEZE_LAYOUT_VERIFICATION_FILES = Object.freeze([
   'docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json',
   'docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json',
+  'docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-negative-cases.json',
   'docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json',
   'docs/design/0.4.0-unified-lexicon/freeze-layout/README.md',
   'scripts/evidence/freeze-layout.mjs',
   'scripts/evidence/freeze-layout-verify.mjs',
+  'scripts/evidence/freeze-layout-negative-cases.mjs',
 ]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
 const U1_CI_WORKFLOW_SHA256 = '16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7';
@@ -187,6 +189,33 @@ const UNIFIED_LEXICON_CONTRACT_SHA256 = '9878b3ad7df7aacab9129a0726dcf1c7967aa8a
 const FROZEN_LAYOUT_MANIFEST_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/frozen-module-manifest.json';
 const FROZEN_LAYOUT_MANIFEST_SHA256 = '6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d';
 const FROZEN_LAYOUT_MANIFEST_SELF_SHA256 = 'e706d39f418721490a0578cfc5e680627d4325b89181159c2eb73854722a6d4d';
+const FROZEN_LAYOUT_W2_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json';
+const FROZEN_LAYOUT_W2_FILE_SHA256 = '8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba';
+const FROZEN_LAYOUT_VERIFICATION_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json';
+const FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256 = '81f81a6c221fe41ff939b60559f743bae629e05092f42beec21bdd3085175989';
+const FROZEN_LAYOUT_CHECK_IDS = Object.freeze([
+  'manifest-status-final-self-hash-and-contract-sha',
+  'frozen-runtime-commit-tree-and-evidence-semantics',
+  'frozen-lexicon-k25-paths-strict-utf8-sort-and-sha256',
+  'sidecar-root-45-zero-new-ts-and-all-111-sidecar-ts-unchanged',
+  'computed-counts-k25-111-444-dist-444-root45-and-formula-family',
+  'jest-15-evidence-suites-272-tests-sha-and-cross-platform-counts',
+  'protected-10-files-sha-root-contract-docs-fixtures-pins-unchanged',
+  'n1-honest-history-71-of-71-mapping-table-historical-semantics-preserved',
+  'post-freeze-new-runtime-ts-modules-zero-and-runtime-slice-unchanged',
+  'w2-rev8-resign-inputs-complete-actual-value-pack-and-external-file',
+  'u3-layout-counts-consistent-with-final-manifest-historical-temporary-descriptions-preserved',
+]);
+const FROZEN_LAYOUT_W2_ITEM_KEYS = Object.freeze([
+  'item1_finalFrozenCommitAndTree',
+  'item2_frozenModulePathsAndHashes',
+  'item3_sidecarRootProof',
+  'item4_computedCounts',
+  'item5_jestSuiteHashesAndExpectedCounts',
+  'item6_zeroChangeProtectedFiles',
+  'item7_contractV4',
+  'item8_n1PinMigrationLedgerAndMappingTable',
+]);
 const FROZEN_RUNTIME_COMMIT_SHA = '74d09bc7917e5aa86a1c01aae56782c8f65e1791';
 const FROZEN_RUNTIME_TREE_SHA = '16406bed283286c311e04d8c60c6ba330c39af3a';
 const COMMAND_LOG = [];
@@ -549,8 +578,92 @@ function verifyFrozenLayoutManifest() {
     const actual = sha256File(join(ROOT, f.path));
     assert(actual === f.sha256, `FREEZE_LAYOUT_SIDECAR_TS_SHA256_MISMATCH:${f.path} expected=${f.sha256} actual=${actual}`);
   }
-  assert(manifest.w2Rev8ResignInputs?.manifestSha256 === FROZEN_LAYOUT_MANIFEST_SELF_SHA256,
+  const rootEntries = manifest.sidecarRootTsFiles ?? [];
+  const expectedRootPaths = rootTs.map((n) => `packages/memory-runtime/src/sidecar/${n}`);
+  assert(rootEntries.length === EXPECTED_SIDECAR_ROOT_TS_FILES
+    && new Set(rootEntries.map((e) => e.path)).size === EXPECTED_SIDECAR_ROOT_TS_FILES
+    && JSON.stringify(rootEntries.map((e) => e.path).sort()) === JSON.stringify([...expectedRootPaths].sort())
+    && rootEntries.every((e) => sha256File(join(ROOT, e.path)) === e.sha256),
+    'FREEZE_LAYOUT_SIDECAR_ROOT_TS_FILES_SET_OR_SHA_MISMATCH');
+  const embeddedW2 = manifest.w2Rev8ResignInputs;
+  assert(embeddedW2 && typeof embeddedW2 === 'object'
+    && embeddedW2.manifestSha256 === FROZEN_LAYOUT_MANIFEST_SELF_SHA256
+    && FROZEN_LAYOUT_W2_ITEM_KEYS.every((k) => embeddedW2[k] !== undefined && embeddedW2[k] !== null && typeof embeddedW2[k] === 'object'),
     'FREEZE_LAYOUT_W2_REV8_PACK_MISSING_OR_MISMATCH');
+  // G1 P1-1: external w2 convenience copy must canonical-deep-equal the exact
+  // deterministic derivation from the manifest (all 8 items + top-level; no
+  // generation-time HEAD field or any extra field allowed).
+  const w2Abs = join(ROOT, FROZEN_LAYOUT_W2_REL);
+  assert(existsSync(w2Abs), `FREEZE_LAYOUT_W2_MISSING:${FROZEN_LAYOUT_W2_REL}`);
+  const w2Bytes = readFileSync(w2Abs);
+  const w2FileSha = sha256Buffer(w2Bytes);
+  assert(w2FileSha === FROZEN_LAYOUT_W2_FILE_SHA256,
+    `FREEZE_LAYOUT_W2_FILE_SHA256_MISMATCH: expected=${FROZEN_LAYOUT_W2_FILE_SHA256} actual=${w2FileSha}`);
+  let externalW2 = null;
+  try { externalW2 = JSON.parse(w2Bytes.toString('utf8')); } catch (e) {
+    assert(false, `FREEZE_LAYOUT_W2_INVALID_JSON:${String(e?.message ?? e)}`);
+  }
+  const expectedExternalW2 = {
+    schemaVersion: 'w2-rev8-resign-inputs-v1',
+    status: 'final-frozen-layout-v1',
+    freezeDate: '2026-12-29',
+    frozenModuleManifestPath: FROZEN_LAYOUT_MANIFEST_REL,
+    frozenModuleManifestFileSha256: FROZEN_LAYOUT_MANIFEST_SHA256,
+    manifestSha256: FROZEN_LAYOUT_MANIFEST_SELF_SHA256,
+    manifestSha256Semantics: manifest.manifestSha256Semantics,
+    generatedFromRuntimeCommitSha: FROZEN_RUNTIME_COMMIT_SHA,
+    generatedFromRuntimeTreeSha: FROZEN_RUNTIME_TREE_SHA,
+    ...embeddedW2,
+  };
+  assert(canonicalJsonStrict(externalW2) === canonicalJsonStrict(expectedExternalW2),
+    'FREEZE_LAYOUT_W2_EXTERNAL_CANONICAL_MISMATCH');
+  for (const key of FROZEN_LAYOUT_W2_ITEM_KEYS) {
+    assert(canonicalJsonStrict(externalW2[key]) === canonicalJsonStrict(embeddedW2[key]),
+      `FREEZE_LAYOUT_W2_ITEM_MISMATCH:${key}`);
+  }
+  // G1 P1-2: committed verification JSON is fail-closed validated structurally
+  // AND by deterministic canonical content sha256 (excluding generatedAt).
+  const verAbs = join(ROOT, FROZEN_LAYOUT_VERIFICATION_REL);
+  assert(existsSync(verAbs), `FREEZE_LAYOUT_VERIFICATION_MISSING:${FROZEN_LAYOUT_VERIFICATION_REL}`);
+  const verBytes = readFileSync(verAbs);
+  let verification = null;
+  try { verification = JSON.parse(verBytes.toString('utf8')); } catch (e) {
+    assert(false, `FREEZE_LAYOUT_VERIFICATION_INVALID_JSON:${String(e?.message ?? e)}`);
+  }
+  assert(verification.schemaVersion === 'freeze-layout-verification-v1'
+    && verification.status === 'final-frozen-layout-v1'
+    && verification.pass === true,
+    'FREEZE_LAYOUT_VERIFICATION_NOT_PASS');
+  assert(Array.isArray(verification.errors) && verification.errors.length === 0,
+    'FREEZE_LAYOUT_VERIFICATION_ERRORS_NONEMPTY');
+  assert(verification.totalChecks === FROZEN_LAYOUT_CHECK_IDS.length
+    && verification.passedChecks === FROZEN_LAYOUT_CHECK_IDS.length
+    && Array.isArray(verification.failedChecks) && verification.failedChecks.length === 0,
+    `FREEZE_LAYOUT_VERIFICATION_COUNTS_MISMATCH: total=${String(verification.totalChecks)} passed=${String(verification.passedChecks)}`);
+  assert(Array.isArray(verification.checks) && verification.checks.length === FROZEN_LAYOUT_CHECK_IDS.length
+    && verification.checks.every((c, i) => c && c.id === FROZEN_LAYOUT_CHECK_IDS[i] && c.pass === true),
+    'FREEZE_LAYOUT_VERIFICATION_CHECK_IDS_OR_PASS_MISMATCH');
+  assert(verification.frozenModuleManifestPath === FROZEN_LAYOUT_MANIFEST_REL
+    && verification.frozenModuleManifestFileSha256 === FROZEN_LAYOUT_MANIFEST_SHA256
+    && verification.manifestSha256 === FROZEN_LAYOUT_MANIFEST_SELF_SHA256,
+    'FREEZE_LAYOUT_VERIFICATION_MANIFEST_SHA_MISMATCH');
+  assert(canonicalJsonStrict(verification.computedCounts) === canonicalJsonStrict(manifest.computedCounts),
+    'FREEZE_LAYOUT_VERIFICATION_COMPUTED_COUNTS_MISMATCH');
+  assert(verification.expectedJestCounts?.totalExpectedTests === manifest.expectedJestCounts?.totalExpectedTests
+    && verification.expectedJestCounts?.totalExpectedSuites === manifest.expectedJestCounts?.totalExpectedSuites
+    && canonicalJsonStrict(verification.expectedJestCounts?.groups) === canonicalJsonStrict(manifest.expectedJestCounts?.groups),
+    'FREEZE_LAYOUT_VERIFICATION_EXPECTED_JEST_COUNTS_MISMATCH');
+  assert(verification.w2Rev8ResignInputsPath === FROZEN_LAYOUT_W2_REL
+    && verification.w2Rev8ResignInputsFileSha256 === w2FileSha,
+    'FREEZE_LAYOUT_VERIFICATION_W2_SHA_MISMATCH');
+  assert(typeof verification.generatedAt === 'string' && verification.generatedAt.length > 0
+    && Number.isFinite(Date.parse(verification.generatedAt)),
+    'FREEZE_LAYOUT_VERIFICATION_GENERATED_AT_INVALID');
+  const verificationContent = { ...verification };
+  delete verificationContent.generatedAt;
+  const verificationContentSha = sha256Buffer(Buffer.from(canonicalJsonStrict(verificationContent), 'utf8'));
+  assert(verificationContentSha === FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256,
+    `FREEZE_LAYOUT_VERIFICATION_CONTENT_SHA256_MISMATCH: expected=${FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256} actual=${verificationContentSha}`);
   return {
     path: FROZEN_LAYOUT_MANIFEST_REL,
     fileSha256: fileSha,
@@ -566,6 +679,9 @@ function verifyFrozenLayoutManifest() {
     },
     sidecarRootNewTsFilesCount: manifest.sidecarRootNewTsFilesCount,
     sidecarRootTsCount: manifest.sidecarRootTsCount,
+    w2FileSha256: w2FileSha,
+    verificationFileSha256: sha256Buffer(verBytes),
+    verificationContentSha256: verificationContentSha,
   };
 }
 
@@ -786,6 +902,9 @@ function verifyW1ScopeStatic() {
     frozenLayoutManifestSelfSha256: frozenLayoutManifest.manifestSha256,
     frozenLayoutStatus: frozenLayoutManifest.status,
     frozenLayoutDistAllFiles: frozenLayoutManifest.computedCounts.distAllFiles,
+    frozenLayoutW2FileSha256: frozenLayoutManifest.w2FileSha256,
+    frozenLayoutVerificationFileSha256: frozenLayoutManifest.verificationFileSha256,
+    frozenLayoutVerificationContentSha256: frozenLayoutManifest.verificationContentSha256,
     frozenLayoutOk: true,
   };
 }
@@ -1614,6 +1733,9 @@ async function verifyConformance(fixturesDir, tempOutDir) {
     frozenLayoutManifestSelfSha256: w1ScopeStatic.frozenLayoutManifestSelfSha256,
     frozenLayoutStatus: w1ScopeStatic.frozenLayoutStatus,
     frozenLayoutDistAllFiles: w1ScopeStatic.frozenLayoutDistAllFiles,
+    frozenLayoutW2FileSha256: w1ScopeStatic.frozenLayoutW2FileSha256,
+    frozenLayoutVerificationFileSha256: w1ScopeStatic.frozenLayoutVerificationFileSha256,
+    frozenLayoutVerificationContentSha256: w1ScopeStatic.frozenLayoutVerificationContentSha256,
     frozenLayoutOk: w1ScopeStatic.frozenLayoutOk,
     blockerPriorityCount: blockerPriority.length,
     noTsNocheck: true,

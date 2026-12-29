@@ -18,6 +18,14 @@
   "changedFiles": [
     {
       "scope": "docs-evidence",
+      "relativePath": ".github/workflows/ci.yml",
+      "sha256BeforeN1": "90aabd23638e4b577d8f18da416e04a2c6dc9c405c952b9b5e6bd9e78015eda2",
+      "sha256AfterN1": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+      "bytesAfterN1": 20556,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/CD-N1-01-chief-decision-20261228.md",
       "sha256BeforeN1": null,
       "sha256AfterN1": "3174f506bbfa6152e6e917185901db52d4fab860567a2177cc5655a138c042f2",
@@ -36,7 +44,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/gn1-naming-gate-report.json",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "3b966dec579e827c925f449c4e4b961a3a58c76c22e1998029d552859a3044d3",
+      "sha256AfterN1": "417bad0d31621e1d15d7b1c5b2960457443aeafaaf116a6171b54d8f83d2599e",
       "bytesAfterN1": 3660,
       "kind": "added"
     },
@@ -44,8 +52,8 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/n1/jest-verification-summary.json",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "478e635c0dc8d0a27e4bf1d0a85215534e0a120f36757f28174659d0f9c7e627",
-      "bytesAfterN1": 4056,
+      "sha256AfterN1": "7755174cd3fb07fa1539017d44f5e5c0ea473cdc6696e877a748cdb22bad82c4",
+      "bytesAfterN1": 4061,
       "kind": "added"
     },
     {
@@ -68,7 +76,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/90k-o2-verification.json",
       "sha256BeforeN1": "60425fda865c0e062e0c33a578956d314639b7e03b67d058794a595570958e1b",
-      "sha256AfterN1": "91d7f2b1681b3e2414f2f35b86fe9f210d3bde27e153163f33e940af0b1e2582",
+      "sha256AfterN1": "b0a8a79e06277b913e7798ebddf43fb41c39403cb7dd3672fe7c7a6f18ca5964",
       "bytesAfterN1": 3891,
       "kind": "modified"
     },
@@ -84,15 +92,15 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/clean-archive-verification.json",
       "sha256BeforeN1": "c16b5dcc99b29a073b0f8f224508b4a2fe56b20a1d4d802e7301f94592018e67",
-      "sha256AfterN1": "a1ba9eab86e5b7f820c2a9d686334e0335cc55432f563b7475f235b9a9a141b0",
-      "bytesAfterN1": 1385,
+      "sha256AfterN1": "d33c454c06365be832a3c88934360d1225ffc295114eba81b9ad47484246eebc",
+      "bytesAfterN1": 1387,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/evaluate-candidate-200k.json",
       "sha256BeforeN1": "9688b6651202ce92418c6e760eb0e81503d411326f4d5b70c7c173e38be45f29",
-      "sha256AfterN1": "3f05f5c2884cd620f36ada5fa0b786c917cf76fa7cfc9946c009c84bc6c66360",
+      "sha256AfterN1": "ba0911c84bd0fbefadd3c4d586af74477bee3c07e8a70f3655880f38749855b4",
       "bytesAfterN1": 180,
       "kind": "modified"
     },
@@ -100,7 +108,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/fast-diff-5m.json",
       "sha256BeforeN1": "9530dc22c14a35b9de26cc5ddd479a00fbd04d87be5fdfb7596b3d21f6b83dc1",
-      "sha256AfterN1": "ffd45713a638364a1d0ba4a96472ed9fbdc5d5a63ea269625d427a964d5b2281",
+      "sha256AfterN1": "60b0254e284049dc4c7fd01ef430b6459b9a82d3c85201635f15cbb285ba82ea",
       "bytesAfterN1": 399,
       "kind": "modified"
     },
@@ -108,7 +116,7 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/full-diff-60k.json",
       "sha256BeforeN1": "7c9fbec5f3055dd8ff5ce31912211723a00e8608d08e2043e1d3293cf00f6752",
-      "sha256AfterN1": "f792bae136b8a507582aba9a8bf8d1c42dcc2a56192fdab9bdef17fec5688b71",
+      "sha256AfterN1": "bf489bf7a2c55155110f5cdb37d3ab5e1111dabaf75e712882be9ebf27366314",
       "bytesAfterN1": 2172,
       "kind": "modified"
     },
@@ -124,15 +132,15 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/jest-verification-summary.json",
       "sha256BeforeN1": "1241e87f201f09b2e1ed22f8a7e4e3efd63f14533f383efd072f1a64f00930d6",
-      "sha256AfterN1": "478e635c0dc8d0a27e4bf1d0a85215534e0a120f36757f28174659d0f9c7e627",
-      "bytesAfterN1": 4056,
+      "sha256AfterN1": "7755174cd3fb07fa1539017d44f5e5c0ea473cdc6696e877a748cdb22bad82c4",
+      "bytesAfterN1": 4061,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/mutation-kill-report.json",
       "sha256BeforeN1": "109ee264658ba106c752e8441397656e2fea54f1618d40044d6c124f1591c0e7",
-      "sha256AfterN1": "040aa513880626c29c4d10e947d96ffbc91ff8cb8d253b7e7aca59b41efc601b",
+      "sha256AfterN1": "cd2cdb93255ff93d5e02f3e27b8969ad57a88fdcac3307fa74479fe778c1ff9d",
       "bytesAfterN1": 6618,
       "kind": "modified"
     },
@@ -140,23 +148,23 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/protected-layout-verification.json",
       "sha256BeforeN1": "c7b65d097c819581a841744325670ea709210a7bb71304255ab829bbc105e5a2",
-      "sha256AfterN1": "6a13aa216747287ba5b5564f20f38156bcb39ede639c29b18597bd73ad57f5a8",
-      "bytesAfterN1": 14894,
+      "sha256AfterN1": "3d301a4a3f6feca759898159d96a6e896e2339d391e44f5d70c389067ee5936e",
+      "bytesAfterN1": 17169,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/static-gate-nonweakening-report.json",
       "sha256BeforeN1": "78d0eeb034ea9695c9a67b212aaf61d0484f66930a5650001e24118450693ce1",
-      "sha256AfterN1": "e38d3c7cd77beb42398f728d847986cf9686445b2dd4803a0c0286c74921c601",
-      "bytesAfterN1": 2778,
+      "sha256AfterN1": "061e522ad4c5a817b7851d4fac12bc1d45ff6397a9406bef43a88f9d4db7f44c",
+      "bytesAfterN1": 2779,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/structure-diff-200k.json",
       "sha256BeforeN1": "cd78af18c1a4515e8d45583942056f7afe312e290cfcb0f104df3dcb2f25b494",
-      "sha256AfterN1": "b8c21db994881439cae67f34a07967ee3895ecb5db892a6974e64b4a26f49955",
+      "sha256AfterN1": "371cecfea2072b0f219b866d1157ec1ecbec6a8764825e1094de5194f6d82fbe",
       "bytesAfterN1": 494,
       "kind": "modified"
     },
@@ -164,16 +172,288 @@
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/tokenizer-diff-300k.json",
       "sha256BeforeN1": "3c67ddb1b0b5d74b14692343d3cbcacce3104bb6aabf3c2205757e7c72febd3d",
-      "sha256AfterN1": "80fa5434cb46b08742f150e744d778a4e023acfd8d2ca7954085689f2e02bc9f",
-      "bytesAfterN1": 507,
+      "sha256AfterN1": "435d3caa41534dccad3c6370dcb1b3d97bdb3698222b3155ff40787a94b63414",
+      "bytesAfterN1": 506,
       "kind": "modified"
     },
     {
       "scope": "docs-evidence",
       "relativePath": "docs/design/0.4.0-unified-lexicon/u1/verify-memory-extraction-manifest.json",
       "sha256BeforeN1": "f48356adba3cf529a9133771c2c3227ede62fa9b95319b2621fd21f714a698aa",
-      "sha256AfterN1": "837000f7639540ce5776dc90d2c8d03826c7a596481d6fbae51ec082a5cd9bbe",
-      "bytesAfterN1": 79015,
+      "sha256AfterN1": "f2825a00ca433e77fcc09fae1db6277b4307c5b2a6b4d8b172527570a538e82c",
+      "bytesAfterN1": 89797,
+      "kind": "modified"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/64mb-heap-gate.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "64ed8d7ea60d7b2daf9c03dfbbc36615ecb7bbfa9b731b69323233b47d21a4fc",
+      "bytesAfterN1": 482,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/budget-lru-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "e55cc61b1ccb73c23dbc276d537a31bfb2b6c5563e304dcadd9e05a57b15ab72",
+      "bytesAfterN1": 6449,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/chief-decision-windows-posix-mode-20261228.md",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "18c967e7c6fb01f0b288db3f2ec79c9959d8657f89ff36b6ef274953eefe723e",
+      "bytesAfterN1": 2775,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "a89733e55797d2a0e83324b7fc65335ba625c5d42484a46f255bd8d8c4458547",
+      "bytesAfterN1": 1479,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/credential-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "fbe84c464f4cd6613c57d4d2c7e699e1a74448860d3a7bd35e14ea9c5da80f07",
+      "bytesAfterN1": 6680,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/dco-mit-policy-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "12125f01edd8f40364d413f619a18c553c38fcd91c6986368634e1de1fce971a",
+      "bytesAfterN1": 13135,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/differential-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "5f333abc3c1a9e92af75dbc3823350abae05542c7291b19638f718528a221d14",
+      "bytesAfterN1": 5641,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/g-u2-1-pack-registry-loader.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "77fcc51557ab88eb557955d692df50cab4ad9addc2a36aaa1c39577b93a0e242",
+      "bytesAfterN1": 10607,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/g-u2-2-budget-termination.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "afcd9fac43b603ba8aec2a4e08bead6381d8a9f16c1da36cc45a84cf0fd0d467",
+      "bytesAfterN1": 1813,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/g-u2-3-hash-arena-string-arena.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "015c501c5d4bc63d124c4a4dcf29d6a6d8f16e34deacbe63a9e6229a26c57173",
+      "bytesAfterN1": 1886,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/g-u2-4-byte-accountant-lru-gc.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b76e91dd1fa37bdd0a4851b2bd4cd6fbc20357b4f4523d8facdac40ef36d8f62",
+      "bytesAfterN1": 7292,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/g-u2-5-credential-dco-mit-purity.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "5a488856b098c37fba21712cdcf0237d66b10fabb77ac52b1baa233385d72712",
+      "bytesAfterN1": 10419,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/gunzip-bomb-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b0bbc8756a070b3b731b407bbaf631529b19a25f5982d306377ff6e37a50fbf0",
+      "bytesAfterN1": 522,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/jest-verification-summary.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "fa826a1d3bd91945084f034e4740e64e57b47f9f331289cd30027eedd0475a5b",
+      "bytesAfterN1": 4488,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/layout-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "e4821057d349aa1ed6e22fdcc5095bc86846887fc20620d213e46b19464974d2",
+      "bytesAfterN1": 1831,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/o6-real-branch-diff-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "5e8234a738ae663b29573b73248d2a7b05986c6a0e796ac32e014d75d60d8fe3",
+      "bytesAfterN1": 812,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/u2-control-plane-verification-summary.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b83c05667b71daeed8667e0660e1e5dbe7ee799a4ed4092f92a33d6fcd8600c4",
+      "bytesAfterN1": 2727,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/u2-verification-summary.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "e70fcd4800df9d1e91838edaecc6d59e5519e6addabca4431e9273dd256476f8",
+      "bytesAfterN1": 16762,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/verify-mcp-publish-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "149d1b300b0e8a8117d45f71b317b02f8c73acfb0d7d56776f15fbc7261f4bb1",
+      "bytesAfterN1": 2063,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "f2825a00ca433e77fcc09fae1db6277b4307c5b2a6b4d8b172527570a538e82c",
+      "bytesAfterN1": 89797,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/clean-archive-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "d4589e7bc1e7239fd588211c5a51440613e67f8ee9394268f6dcac0fdb29301f",
+      "bytesAfterN1": 1479,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/differential-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "5e00906d76daa00ed069e67c03dc838ad6ecb511f47a7146fb64fc90a21cd152",
+      "bytesAfterN1": 11390,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/g-u3-1-t2-gray-noninterference-o4.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "d1503296a15cf93758fdda5d1b72eb1b38e5643fe91aff9733782794af1683f0",
+      "bytesAfterN1": 6951,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/g-u3-2-privacy-six-gates-impact-hint.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "1f2343b6400c16f9303aea7e09f141326d77c5a7d3b605cb6f33ad60a2dab1ba",
+      "bytesAfterN1": 11858,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "98dfef4f236bc826fa1fb715a1fc64bd4c6eff46a371ad13aa44b2f56de2eb71",
+      "bytesAfterN1": 17660,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/g-u3-4-rollout-state-machine-fault-injection-storage.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "a63a576c76e848c0b09f3343b3a559ec81dac0e739d2d5e5ef069b1dbd379b05",
+      "bytesAfterN1": 17098,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/g-u3-5-p1-4-credential-0600-hmac-ajv-proof-rerun.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b39f1b0cf76ed8dc608f744f3cd48771962da993c6a318677445605754b13d71",
+      "bytesAfterN1": 7212,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/jest-verification-summary.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "18c5b592f430421da99c52c27602dc9c724812d45c29a0121c30fc90ed98b80c",
+      "bytesAfterN1": 5594,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/layout-verification.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "881e3849e104fe6ab99eeb2376dff4131205a60f74707ea7291363816468c629",
+      "bytesAfterN1": 17589,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/u3-verification-report.md",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "3a9b9846ed5d48f43aae98429795f7dd90b1c466adf82ff7705ad939a886299f",
+      "bytesAfterN1": 8780,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/u3-verification-summary.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b47c91f34cdda9d3334ca487900306aca718ace32669a90955a84c91bcf1768f",
+      "bytesAfterN1": 16417,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "docs/design/0.4.0-unified-lexicon/u3/verify-memory-extraction-manifest.json",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "f2825a00ca433e77fcc09fae1db6277b4307c5b2a6b4d8b172527570a538e82c",
+      "bytesAfterN1": 89797,
+      "kind": "added"
+    },
+    {
+      "scope": "docs-evidence",
+      "relativePath": "package-lock.json",
+      "sha256BeforeN1": "9fa9d366fb73043bab356c0200a9e744b9e5772108d9ab35ec2ffac3af9232e9",
+      "sha256AfterN1": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c",
+      "bytesAfterN1": 352046,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/package.json",
+      "sha256BeforeN1": "c2fc8b535f47da1e12032faee04bb1aa62c966d2c6d8d9b254f2d08b049dd26b",
+      "sha256AfterN1": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699",
+      "bytesAfterN1": 1285,
       "kind": "modified"
     },
     {
@@ -242,6 +522,14 @@
     },
     {
       "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b842f0601d5a948f1770fee8a35a8b18e9c54b96062585395d5038e780f9b1fd",
+      "bytesAfterN1": 69039,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
       "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts",
       "sha256BeforeN1": "253d5fcea26e151402cfc9704aef2ab100eb3d488bab67550ad5d3982e1515e1",
       "sha256AfterN1": "8056bf664f51e5237ed6a874feaa09828127a158633cf18190694c04fcdbf8cb",
@@ -250,11 +538,91 @@
     },
     {
       "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts",
+      "sha256BeforeN1": "e625a0e2020d69a1c7e7e790fec3f51a67765b3a089927a8bfea70aa656b2373",
+      "sha256AfterN1": "d2d89f3e6dd636f959a561147fc138826a54cc5787c026d4725f3d4e19b0d6c7",
+      "bytesAfterN1": 4003,
+      "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "8c1a3a1fd3e5114e7f1f453871e672aa90c206f78ea87f3bacb521602c8255d8",
+      "bytesAfterN1": 3893,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "fea1e818586824e5cdc3895ba05f88bfada1e63497f63869a79686ef5a33a563",
+      "bytesAfterN1": 12685,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
       "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts",
       "sha256BeforeN1": "a90e84d0c21eb38524dd1251b68badff86af80df443dbf9eb67a797b93802bb1",
       "sha256AfterN1": "355ce78606c9acca3c55dbb97f027537d12c872e0935ba19430312474b64c866",
       "bytesAfterN1": 9189,
       "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/integrity-credential.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "f1f6941bd96ad9ff3a636aeb5149d2f3acfbd8ca13f54b173a8854739cf22d87",
+      "bytesAfterN1": 20377,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "ea3e7bdea38bc4b91c77365ed360bf98a286561c8cd5a1e16b2531c07d22d1a1",
+      "bytesAfterN1": 21585,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "b7bd8c2633f1911ac246a6861ae43efcde56015506e047b3dd61f896da6bc869",
+      "bytesAfterN1": 36595,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc",
+      "bytesAfterN1": 177952,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "ea574504349c6757da9cdc5aed55d8bf7dd7d7fec1c98de460709ab553673786",
+      "bytesAfterN1": 63687,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "c45e2c39ce724cbf65a60b362ba69bf2308890f7bbaa20b0d31a4004f320e10c",
+      "bytesAfterN1": 29015,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "546b21f182dd4bd2be94f2a3db6922af63f5c0628001cca817d51363650afe5a",
+      "bytesAfterN1": 78705,
+      "kind": "added"
     },
     {
       "scope": "src",
@@ -271,6 +639,22 @@
       "sha256AfterN1": "c3f067812f7b3bbb9efcd0cefa040bb11e19d482efb92547f8e1126f87cf2572",
       "bytesAfterN1": 499215,
       "kind": "modified"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "692a52247369a3109e07d14830140165d2272e67f066c022c73c03dd5693ae7c",
+      "bytesAfterN1": 30621,
+      "kind": "added"
+    },
+    {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd",
+      "bytesAfterN1": 26127,
+      "kind": "added"
     },
     {
       "scope": "src",
@@ -353,6 +737,14 @@
       "kind": "modified"
     },
     {
+      "scope": "src",
+      "relativePath": "packages/memory-runtime/src/sidecar/runtime/startup.ts",
+      "sha256BeforeN1": "bc39ab999a2f72e4ba5dbcab38583201e9a1c0371f485a4d31c5be69d9bb9f83",
+      "sha256AfterN1": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e",
+      "bytesAfterN1": 57837,
+      "kind": "modified"
+    },
+    {
       "scope": "tests",
       "relativePath": "packages/memory-runtime/tests/sidecar/b1-evidence-role.test.ts",
       "sha256BeforeN1": "3f4cb98dda35dd362b81ad8a3db66740b6dd4d25026cd78a5eaa021f3bde5fcf",
@@ -388,16 +780,64 @@
       "scope": "tests",
       "relativePath": "packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
       "sha256BeforeN1": "2493c2b7d10b40e2733e624c156b7a568165e7f89243edca35e7ab65e4181fb4",
-      "sha256AfterN1": "be6ae1c66c916ecb3a17b1a97b0d0fb6fadf126f4d362c9ee2f44d1f81c48809",
-      "bytesAfterN1": 18839,
+      "sha256AfterN1": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+      "bytesAfterN1": 21230,
+      "kind": "modified"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-u2-pack-registry-loader.test.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "3fb4133a237b7de87d8cc25ff05fa7e8eaf672181bb628937cbbcc435906192a",
+      "bytesAfterN1": 69268,
+      "kind": "added"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "25f58e73e9fac3a45bcc1507bbd11ff747b55174f532e554b59077047078c82f",
+      "bytesAfterN1": 5546,
+      "kind": "added"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "28d18e1083f5720c1b071837ac4fdf73f13e61f533b183a410849f8ff52de371",
+      "bytesAfterN1": 6964,
+      "kind": "added"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "349a72c1e5e64dbd00be467581e9305b6c806dc3c12803fb927d4290a5946bd3",
+      "bytesAfterN1": 55391,
+      "kind": "added"
+    },
+    {
+      "scope": "tests",
+      "relativePath": "packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "cb67a2ce66fd4086e907b9cf150748f05d7a372274d2ed812826fd5088b76f2a",
+      "bytesAfterN1": 77757,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/frozen-module-manifest.preview.json",
+      "sha256BeforeN1": "5cc55bb1bd856bb89448db9051bc4c30f536d50d7400561482565da42caddcf7",
+      "sha256AfterN1": "cd2e46bf51c4827e45fd7510d16d5dbf37af7df9b04d0e08e0f731bdd0538b20",
+      "bytesAfterN1": 4947,
       "kind": "modified"
     },
     {
       "scope": "scripts",
       "relativePath": "scripts/evidence/n1-build-evidence.mjs",
       "sha256BeforeN1": null,
-      "sha256AfterN1": "39f073609b081a5dd43f5be5d351c6d20f31b1b79c7031dea99768eac62904ec",
-      "bytesAfterN1": 23481,
+      "sha256AfterN1": "e6d2f046af7a55b51fd3c75991d9255b00ce1e8d697ace431c3bcc2525de0b52",
+      "bytesAfterN1": 23482,
       "kind": "added"
     },
     {
@@ -436,8 +876,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/u1-build-jest-summary.mjs",
       "sha256BeforeN1": "cc0acf24230d6b423ecf6328c51fc97aadbfe4b95484fec43302267d9798132e",
-      "sha256AfterN1": "ea7348b0ce07e7a88c2b4ef8e964f4aef14a7379798a4d2c93fd20561b786e72",
-      "bytesAfterN1": 5304,
+      "sha256AfterN1": "bb61f4c07c2a655699bbdae4904a04f2743c6d3a5d63266e1b1399d7152d7083",
+      "bytesAfterN1": 5305,
       "kind": "modified"
     },
     {
@@ -454,6 +894,14 @@
       "sha256BeforeN1": "583f636e10b46f106c401ad8171adce224bdb03f78f1819aaafb171a17486711",
       "sha256AfterN1": "5e54998ebb8243abded7c0a1bad86622b869d12fb3ad40f9644af15ab82dc03a",
       "bytesAfterN1": 8371,
+      "kind": "modified"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u1-verify-clean-archive.mjs",
+      "sha256BeforeN1": "c885da2201a2869efeaa0eaf34d0ba4338f7c61c229b2c638d9cc8f60e9b2627",
+      "sha256AfterN1": "2097a0bf6c36dcc70e730c6951fc0481389cd278b42751f332faca0e13b662e8",
+      "bytesAfterN1": 5399,
       "kind": "modified"
     },
     {
@@ -516,8 +964,8 @@
       "scope": "scripts",
       "relativePath": "scripts/evidence/u1-verify-protected-and-layout.mjs",
       "sha256BeforeN1": "450b74f7907bb098a402c380dc98a340804c64fd8614e8b30e18303999088949",
-      "sha256AfterN1": "1e37e320a7acbaee6ee46c7df4d216d86b1fda60366451ab30075aee5f31212c",
-      "bytesAfterN1": 11829,
+      "sha256AfterN1": "a7ec27b4dd2961392d5842129a488ae01f75a23dcc46aa4052b3403a6d5f093e",
+      "bytesAfterN1": 14243,
       "kind": "modified"
     },
     {
@@ -554,6 +1002,78 @@
     },
     {
       "scope": "scripts",
+      "relativePath": "scripts/evidence/u2-build-evidence-summary.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "21af1ccf9909149ff356572f3c827de8c5ecd1aab6b57b402b168fb1caff9187",
+      "bytesAfterN1": 9020,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u2-build-jest-summary.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "dc8f6beaa7ef54da0d2d542f15939e1ce0280df61c6f795e7e6cb3a90062b0dc",
+      "bytesAfterN1": 4065,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u2-verify-control-plane.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "f6a1619cb364ac662b009a6f5aa1a2f76bd088f3c4258c4ea8d9954a66987e11",
+      "bytesAfterN1": 79355,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u2-verify-differential.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "85fc6c2b983dc537d5ddc17fef8abf4dd3540233deb4255653953c4d32a6a916",
+      "bytesAfterN1": 3525,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u3-build-evidence-summary.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "5bc4006c3532cebf8d7d0f998105a63f67bcbcef0b462ee8218dd413721924d0",
+      "bytesAfterN1": 12238,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u3-build-jest-summary.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "a4ec0d431b0b9722e409a20ff565f8ab60d83755e751b1b8e60e02ef6a955a84",
+      "bytesAfterN1": 4456,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u3-verify-differential.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "c7146614b68b05972224c02c648b3ef54fc4bb7c49bbe278b7d66b30e1ac9861",
+      "bytesAfterN1": 4605,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/u3-verify-self-learning.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "4487cd6397105ad3a520b955a3b33703095174956cee7c43fa0f1ee8aaeb4873",
+      "bytesAfterN1": 112362,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
+      "relativePath": "scripts/evidence/verify-external-pack-release-policy-ci.mjs",
+      "sha256BeforeN1": null,
+      "sha256AfterN1": "4ebd85c0d0e91653bd3689779a199ff04b1813df8da7c7c8feb1cd15c02598d2",
+      "bytesAfterN1": 20719,
+      "kind": "added"
+    },
+    {
+      "scope": "scripts",
       "relativePath": "scripts/evidence/zero-change-protected-files.json",
       "sha256BeforeN1": "2babe690e24844ff97465d560efd350c710e3e8565e43d422988db65cf3b4e99",
       "sha256AfterN1": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
@@ -564,8 +1084,8 @@
       "scope": "scripts",
       "relativePath": "scripts/release/verify-memory-extraction-b1.mjs",
       "sha256BeforeN1": "8a10e9e633154f3b85ae6f5dc65452607e713f83c63f33ea987f7107969d6413",
-      "sha256AfterN1": "d1d74688f9b01321e6d9b9451615c0f3e6093b51a10612cc46080a68023a6cf6",
-      "bytesAfterN1": 99920,
+      "sha256AfterN1": "b3b736edf687a70f9201b9e36cb91099cf5273d24341a84c8f6ac8881038e6f6",
+      "bytesAfterN1": 107056,
       "kind": "modified"
     },
     {
@@ -580,8 +1100,8 @@
       "scope": "tests",
       "relativePath": "tests/integration/memory-extraction-b1/verify-runner.test.mjs",
       "sha256BeforeN1": "ce50510092387592b9a204239059d3dc6e0fc46300552a3e381e5244526505d0",
-      "sha256AfterN1": "ba7c98eabf3c86949dfb26d5f9c12202c4563fb7bb8ff6efecf43033e3cb69ba",
-      "bytesAfterN1": 20484,
+      "sha256AfterN1": "8b0deb90ee00e5cbf2e5cb0817fccf484b0b881c1b0fa162362f53da6e6f6533",
+      "bytesAfterN1": 27012,
       "kind": "modified"
     }
   ],
@@ -881,20 +1401,5 @@
     "sidecarDistAllFileCount": 444,
     "trustPolicyVersionKeep": "b1-trust-v1",
     "normalizationKeep": "nfkc-utf16-v1 / 15.1.0"
-  },
-  "u2Refresh": {
-    "note": "U2 temporary K=18 count refresh only; N1 slice facts unchanged.",
-    "lexiconModuleCountK": 25,
-    "sidecarAllTsCount": 111,
-    "sidecarDistAllFileCount": 444,
-    "notFinalLayoutFreeze": true
-  },
-  "u3Refresh": {
-    "note": "U3 temporary K=25 count refresh only; N1 slice facts and protected pins unchanged.",
-    "lexiconModuleCountK": 25,
-    "sidecarAllTsCount": 111,
-    "sidecarDistAllFileCount": 444,
-    "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T22:11:05.589Z"
   }
 }

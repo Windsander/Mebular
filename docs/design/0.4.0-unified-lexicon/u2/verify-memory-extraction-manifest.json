@@ -21,7 +21,7 @@
     "capabilityAttestation": "independent-256bit-secret-fixed-file",
     "fixtureBindingsUnchanged": true
   },
-  "generatedAt": "2026-12-28T22:45:31.607Z",
+  "generatedAt": "2026-12-29T00:25:32.565Z",
   "designContract": {
     "sha256": "5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53",
     "verifiedFromFile": false
@@ -31,7 +31,7 @@
     "sha256": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
     "verified": true
   },
-  "commit": "fbbd9593a96c605ab8abb80278cbc40c00a289d9",
+  "commit": "3550ade70be98591bdba0ce764ab941b1fc98470",
   "branch": "feat/0.4-u3-self-learning-loop",
   "dirty": false,
   "dirtyPaths": [],
@@ -77,11 +77,11 @@
     "stderr": ""
   },
   "exitCode": 0,
-  "buildHash": "5ce3082eefd9e0f15690c0f0802e721e456f6b1438ca47661b66d546d054a6d0",
+  "buildHash": "58f57a936223d072aa820e8b5420751f202b80ab5ef949d9a32c248c6f7ea15f",
   "sourceBuild": {
-    "sourceHash": "bffdc8dbc2c445bc4514f836bdb39480dcc833d07679f285d973a16e486dc11c",
-    "distHash": "34e4dc1e115e3901f1eeabc6ef9e1a6f54e130d98deae96feb0c346e40378a1f",
-    "buildHash": "5ce3082eefd9e0f15690c0f0802e721e456f6b1438ca47661b66d546d054a6d0",
+    "sourceHash": "f8e27809d4baaf357edfb9a638b12324e49c1ec75caf00a7913ad4fa53dc5c0d",
+    "distHash": "f4d3daa3d9f87c2442074eed4c8ee1b7759d362af2c50f3390026128a8d2ca98",
+    "buildHash": "58f57a936223d072aa820e8b5420751f202b80ab5ef949d9a32c248c6f7ea15f",
     "consistent": true,
     "fileScope": "all dist/sidecar files (js + d.ts + d.ts.map + js.map; map sources normalized to src/ paths)",
     "expectedFiles": 111,
@@ -190,7 +190,7 @@
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts",
-        "sha256": "890a207ac262b3b51e62d73f6d41dfc0ec259871c60f3bb7e26bb4d37ce7886b"
+        "sha256": "b842f0601d5a948f1770fee8a35a8b18e9c54b96062585395d5038e780f9b1fd"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts",
@@ -238,19 +238,19 @@
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts",
-        "sha256": "6b457736c39ba80db2f7b1a2528646ce7e9284392a37b6b14cea3e4a7beecca2"
+        "sha256": "5e4109465024a3397d9946134f487d8078812ff562765ad89e40aea4257064bc"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts",
-        "sha256": "7a7482cebe4a8a9539c9a761ec62065934d62d50942b06ccd79015e758ebbef5"
+        "sha256": "ea574504349c6757da9cdc5aed55d8bf7dd7d7fec1c98de460709ab553673786"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts",
-        "sha256": "cbcb7199ad154a8fd6194fcc4ded7bd795f5429077c9c5fe68c9b3edfa1b9315"
+        "sha256": "c45e2c39ce724cbf65a60b362ba69bf2308890f7bbaa20b0d31a4004f320e10c"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts",
-        "sha256": "7b31936865ddae40b92e89ee9153a30d278d673d8080d1f350f44d5e750350e9"
+        "sha256": "546b21f182dd4bd2be94f2a3db6922af63f5c0628001cca817d51363650afe5a"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts",
@@ -262,11 +262,11 @@
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts",
-        "sha256": "a32dd3b842fa863ea8848252eee805019f89aa44693a9b4fa0f011986af5e80d"
+        "sha256": "692a52247369a3109e07d14830140165d2272e67f066c022c73c03dd5693ae7c"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts",
-        "sha256": "95c1770ffdcdde9ffaf8ab56a337e212f175079bcbfe4a637f78c39d31de3ea6"
+        "sha256": "237e1f05050e202403f970f8630940425c088a64caca9c2ad609903461bd89fd"
       },
       {
         "path": "packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts",
@@ -636,15 +636,15 @@
       },
       {
         "file": "sidecar/evidence/lexicon/direction-classifier.d.ts.map",
-        "sha256": "79ba4b38665c578a75bfc3340d632728150495959b1ba024d3cb543e1b83d1a1"
+        "sha256": "98f3e9f9ff861d79c6a31eb6ac187c141412e2ece6e508bdee26b004e95235ad"
       },
       {
         "file": "sidecar/evidence/lexicon/direction-classifier.js",
-        "sha256": "2d51047643c4cf808578cce3562bbcd485242e586aab495370302344e4676412"
+        "sha256": "b837888506f0f3ba943619e6dd95416f0c6358b6eefb9776ac4f65cf540ff3df"
       },
       {
         "file": "sidecar/evidence/lexicon/direction-classifier.js.map",
-        "sha256": "0e5f7a7a0f09b207bf842f69e5c85e3a7600a9f58fb561344d4ecea4dd3c6973"
+        "sha256": "1e5622ea21e2a8ce4700f38871a6411685acd7a9d89ff2205aaff724dffb6243"
       },
       {
         "file": "sidecar/evidence/lexicon/engine-singleton.d.ts",
@@ -828,47 +828,47 @@
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.d.ts.map",
-        "sha256": "7a3b9c6ea99d7d5647c9e8178996d8e8570c16ab2b8bc3c4acdb43ea6162649f"
+        "sha256": "cc1718cd14ba821e861cc6b4516f7beee2e47ab83944520a7fae8df504a81928"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.js",
-        "sha256": "756ec4658451d41fa80b0430e6074f4ce8eae115970b47e4ba5396d473ea1039"
+        "sha256": "a2ae0711395183152d394ba57d4a655c40b8218b2f1dc98d54aa901b3dc94aa7"
       },
       {
         "file": "sidecar/evidence/lexicon/pack-validator.js.map",
-        "sha256": "1738af357aa1d359d185a4a07ed4a525fb6fbf2028fc595feabf9a1a878e8a4d"
+        "sha256": "3c22f15bf50c4dfc522faab91a7632314df5786ea5fccb8b4350f57bc7d966af"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-gate.d.ts",
-        "sha256": "17958499ed196a378ec552ee2b615b212e6154037055fad0182d820c538ed665"
+        "sha256": "5e28cb4e13b4cfa0f85f4bb39b69284c46185083b48d5fd8c9d84efb20cee5f6"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-gate.d.ts.map",
-        "sha256": "4f074fdc76ed5d2e98ec08d0fd255c4a042d13a8e93767023a965345139ab6f2"
+        "sha256": "e009a62752767dfc10c57bac8c27833bb5facedaec38d062af58891e33057bfe"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-gate.js",
-        "sha256": "8d26dc4f83367bafda6f21b725020bcf9e5f03b374b2ed4366ad9a10af50f2e0"
+        "sha256": "c1c404bdea39f7c481bb3c7cb7233446ff6bc03f9c1f0334fbf7592d37c16b49"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-gate.js.map",
-        "sha256": "281764f7ebbce773c12e30957bcb41e2373a1961fb3def803b0eefe1dd27687b"
+        "sha256": "dc2acc108f23644286df5cbb33b5775c255b7937a0f357db29f28dd65855b578"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-store.d.ts",
-        "sha256": "80fd750f346d17bb75457ced5d15c23e64a2b2495691386ecaabb4b7797e3907"
+        "sha256": "1b11760d81683b940c20eb707a41c1437e1e1120d8d9721a26859623994bed59"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-store.d.ts.map",
-        "sha256": "4107477277b1a0ca19475f02dac895c1366f2d053c64501828862d8d43ed9562"
+        "sha256": "315c2d0e270b093286197de961fae6a2c72b990cd6e096dcce424ba32017c820"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-store.js",
-        "sha256": "1676278d52196f19bce69736d788d3134df6be4a89991982c1ab6ef492a4074d"
+        "sha256": "24a12f45917343efa4e0057b31d31d5764496153cd8804953250a509ff98fa12"
       },
       {
         "file": "sidecar/evidence/lexicon/proposal-store.js.map",
-        "sha256": "6bacba0a644fe6ee5a9874c40064c815686f74ac027dd811ac11b50bf9c03675"
+        "sha256": "de27b04c77e9db3ffa027b73f23d3bd06f7c3122e59c0b16b14c78fd92d6993a"
       },
       {
         "file": "sidecar/evidence/lexicon/rollout-state-machine.d.ts",
@@ -876,15 +876,15 @@
       },
       {
         "file": "sidecar/evidence/lexicon/rollout-state-machine.d.ts.map",
-        "sha256": "b8085118f090e13b6486903c2db2ce2069412931fa473c75cdd43b4c4abdd627"
+        "sha256": "23e23b50135bc332094bb358cbb4f2e1dbc92630af071bc591cda3a6d338aa1a"
       },
       {
         "file": "sidecar/evidence/lexicon/rollout-state-machine.js",
-        "sha256": "4b604b67ad13381aff9a274416b6d7679d391237ee6dddc35dd8c94734504b17"
+        "sha256": "0da39e2a102014f5d2de3d5570676e81831aa53dee095274eb158958401e6e65"
       },
       {
         "file": "sidecar/evidence/lexicon/rollout-state-machine.js.map",
-        "sha256": "12e3f3d19ccd79fba09eddb1c26c3fe0087f99b32a79e4f63f4d15324e0e82ea"
+        "sha256": "2005c977824f91caf73d5e7afaacca4192aba4ca59799c4b6f388e330edd1bb7"
       },
       {
         "file": "sidecar/evidence/lexicon/rules-core.d.ts",
@@ -924,15 +924,15 @@
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-daemon.d.ts.map",
-        "sha256": "a97324923b5e87d0f6aa5427135573d3f9e678720a42a1d700f7d229c4579bc7"
+        "sha256": "38c5c320fff5e8e47a2657dce7e4c02710a2512ef327b81c47999d0473259326"
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-daemon.js",
-        "sha256": "895e5afc0fcd80c5d3866c1af04130984c2439b4c830d8e057f3dffc1ad8687a"
+        "sha256": "e96cb1339f2031fa26c90d8cbc0d2a1c4819f899294cbcc1cf89efd45fbd23fd"
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-daemon.js.map",
-        "sha256": "e0e753de4531f814b68209317af8b071747b7b723f440c49bcb3027d57697038"
+        "sha256": "abe1912b3506c014127db29c57728c226306bd370445fca5f605c921ba5b506d"
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-proposer.d.ts",
@@ -940,15 +940,15 @@
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-proposer.d.ts.map",
-        "sha256": "db811eccbe38d122fa6bbf578582e57c2c9213b75c7599b109651992ec9e1107"
+        "sha256": "f19bfee22c1df8867f4241e0ea9db8aaa9889df07da2870057b82fe8995a3073"
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-proposer.js",
-        "sha256": "1318f035991f82144e01f6a7935c154a85fc8c9c13f5d17d2d861042edac34ae"
+        "sha256": "aa9081bccac6d3c078a4a7be6f9b898a8cee9725b933def401d11e4e4d69d5be"
       },
       {
         "file": "sidecar/evidence/lexicon/self-learning-proposer.js.map",
-        "sha256": "49e97d5f6540b262827620920a767c9997d2709556e2c2bb803df28f06747063"
+        "sha256": "13cddf8db4af3b8969e17bd72a904930a2e407d2614fd172f013d8d8bb368cd6"
       },
       {
         "file": "sidecar/evidence/lexicon/step-budget.d.ts",

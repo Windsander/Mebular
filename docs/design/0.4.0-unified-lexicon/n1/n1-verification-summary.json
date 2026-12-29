@@ -114,9 +114,9 @@
       "totalChecks": 10,
       "passedChecks": 10,
       "failedChecks": 0,
-      "scannedSourceFileCount": 26,
-      "scannedTestFileCount": 61,
-      "scannedFilesManifestHash": "e4cc30d5c239760c15bebd6a56d49fac07a024509919df7151ce42e9e610380d"
+      "scannedSourceFileCount": 33,
+      "scannedTestFileCount": 64,
+      "scannedFilesManifestHash": "8b2fab749b060baf6eea6d465d9fc8aa6b68eceed0fd2fdfdec62feb5e6f90bd"
     },
     "protectedGolden": {
       "pass": true,
@@ -152,7 +152,7 @@
         "mutBOnBaseline": true,
         "mutBOnU1": true
       },
-      "staticGateTestFileSha256": "e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984"
+      "staticGateTestFileSha256": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472"
     },
     "mutations": {
       "pass": true,
@@ -318,7 +318,7 @@
     },
     "cleanArchive": {
       "pass": true,
-      "commitSha": "f5ef8af6e6c00016d8758fb6391feecbd040c1ee",
+      "commitSha": "3550ade70be98591bdba0ce764ab941b1fc98470",
       "buildExitCode": 0,
       "runnerExitCode": 0,
       "staticGateJestPassed": 4,
@@ -344,19 +344,15 @@
     "verifyManifest": {
       "dirty": false,
       "exitCode": 0,
-      "buildHash": "f859d10c13103ea3ba9b8707a8747c7c418e887ceec28a9cc5628f4f2894e1dd",
-      "expectedFiles": 104,
-      "expectedAllFiles": 416,
+      "buildHash": "58f57a936223d072aa820e8b5420751f202b80ab5ef949d9a32c248c6f7ea15f",
+      "expectedFiles": 111,
+      "expectedAllFiles": 444,
       "fixtureCount": 4,
       "grammarVersion": "evidence-grammar-v4",
       "grammarHash": "0f56f03b4661931616b4c41d6e01e1d8e8aba54569057c79eb3a98581d591bd5",
       "seedO1Anchor": true,
       "nonSeedO1Composition": true,
-      "packTamperRejected": true,
-      "lexiconModuleCountK": 25,
-      "ciWorkflowSha256": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
-      "commit": "24d1f12e9696276070af88ed668aa9cbbcd3ce52",
-      "dirtyFalse": true
+      "packTamperRejected": true
     }
   },
   "evidenceReports": {
@@ -404,8 +400,8 @@
   },
   "evidenceCommitSemantics": {
     "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before the final evidence commit; clean-archive-verification.json commitSha is the code/test commit archived and tested (parent of the evidence refresh commit). Final branch evidence commit is reported separately by Chief session.send.",
-    "codeCommitTestedByCleanArchive": "f5ef8af6e6c00016d8758fb6391feecbd040c1ee",
-    "verifyManifestCommit": "24d1f12e9696276070af88ed668aa9cbbcd3ce52",
+    "codeCommitTestedByCleanArchive": "3550ade70be98591bdba0ce764ab941b1fc98470",
+    "verifyManifestCommit": "3550ade70be98591bdba0ce764ab941b1fc98470",
     "finalEvidenceCommit": "reported separately (cannot embed own commit sha without self-reference)"
   },
   "openItems": [],
@@ -433,26 +429,5 @@
       "severity": "resolved-minimal",
       "detail": "Mapping B1CandidateKind→CandidateKind and B1Confirmation→Confirmation collided in sidecar barrel index.ts with pre-existing identical types in candidates.ts; resolved by explicit role-policy re-export list omitting duplicate type names (no aliases, no API semantic change)."
     }
-  ],
-  "nonGoalBoundaries": {
-    "lexiconModuleCountK": 25,
-    "sidecarAllTsCount": 111,
-    "sidecarDistAllFileCount": 444
-  },
-  "u2Refresh": {
-    "note": "U2 temporary K=18 refresh of layout/counts/manifests and refreshed report fields only (including ajv runtime dependency packaging fix, Track B P1-1 package.json/package-lock byte pins + clean-checkout-safe repo-history fixture negative tests, verify-mcp-publish G6.5 pass, delta registry/TTL binding, O-6 structural pack detection real branch diff, P2 listener/standby refresh); N1 naming/protected pins unchanged (ledger sha 82e6c047…, role-policy 29cf26ad…, integration 3fa9bf2b…, CD-N1-01 reverse 45451412…).",
-    "lexiconModuleCountK": 25,
-    "sidecarAllTsCount": 111,
-    "sidecarDistAllFileCount": 444,
-    "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T18:20:12.111Z"
-  },
-  "u3Refresh": {
-    "note": "U3 temporary K=25 count refresh only; N1 slice facts and protected pins unchanged.",
-    "lexiconModuleCountK": 25,
-    "sidecarAllTsCount": 111,
-    "sidecarDistAllFileCount": 444,
-    "notFinalLayoutFreeze": true,
-    "refreshedAt": "2026-12-28T22:11:05.575Z"
-  }
+  ]
 }

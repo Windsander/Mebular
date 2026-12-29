@@ -1,0 +1,456 @@
+{
+  "schemaVersion": "g-u3-2-privacy-six-gates-impact-hint-v1",
+  "section": "G-U3-2",
+  "generatedAt": "2026-12-29T04:44:05.341Z",
+  "pass": true,
+  "totalChecks": 22,
+  "passedChecks": 22,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "valid-proposal-passes-ajv-and-pure-js-gates-fixed-order",
+      "pass": true,
+      "detail": {
+        "stageOrder": [
+          "schema",
+          "ttl",
+          "privacyKeys",
+          "surfaceHardGates",
+          "impactHintAndStringWhitelist",
+          "targetAndTierGates"
+        ]
+      }
+    },
+    {
+      "id": "gate-1-canonical-redaction-unchanged",
+      "pass": true,
+      "detail": {
+        "cases": [
+          {
+            "surface": "user@example.com",
+            "applied": true,
+            "rules": [
+              "R9"
+            ]
+          },
+          {
+            "surface": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "applied": true,
+            "rules": [
+              "R1"
+            ]
+          },
+          {
+            "surface": "ghp_abcdefghijklmnopqrstuvwxyz",
+            "applied": true,
+            "rules": [
+              "R6"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate-2-single-token-atom-codepoint-limit-no-whitespace-boundary-tokenize-roundtrip",
+      "pass": true,
+      "detail": {
+        "cases": [
+          {
+            "label": "multi-word space secret phrase",
+            "ok": false,
+            "errors": [
+              "SURFACE_CONTAINS_WHITESPACE_OR_MULTI_WORD",
+              "SURFACE_CONTAINS_BOUNDARY_PUNCTUATION",
+              "SURFACE_MULTI_WORD_PHRASE_FORBIDDEN",
+              "SURFACE_MULTI_TOKEN_PHRASE_FORBIDDEN"
+            ]
+          },
+          {
+            "label": "sentence with spaces",
+            "ok": false,
+            "errors": [
+              "SURFACE_CODE_POINTS_EXCEEDS_16",
+              "SURFACE_CONTAINS_WHITESPACE_OR_MULTI_WORD",
+              "SURFACE_CONTAINS_BOUNDARY_PUNCTUATION",
+              "SURFACE_MULTI_WORD_PHRASE_FORBIDDEN",
+              "SURFACE_MULTI_TOKEN_PHRASE_FORBIDDEN"
+            ]
+          },
+          {
+            "label": "punctuation boundary",
+            "ok": false,
+            "errors": [
+              "SURFACE_CONTAINS_BOUNDARY_PUNCTUATION",
+              "SURFACE_MULTI_WORD_PHRASE_FORBIDDEN",
+              "SURFACE_MULTI_TOKEN_PHRASE_FORBIDDEN"
+            ]
+          },
+          {
+            "label": "CJK multi-token phrase",
+            "ok": false,
+            "errors": [
+              "SURFACE_MULTI_TOKEN_PHRASE_FORBIDDEN"
+            ]
+          },
+          {
+            "label": "overlong >16 codepoints",
+            "ok": false,
+            "errors": [
+              "SURFACE_CODE_POINTS_EXCEEDS_16"
+            ]
+          },
+          {
+            "label": "punctuation token",
+            "ok": false,
+            "errors": [
+              "SURFACE_CONTAINS_BOUNDARY_PUNCTUATION",
+              "SURFACE_MULTI_WORD_PHRASE_FORBIDDEN",
+              "SURFACE_TOKEN_PUNCT_OR_SYMBOL_FORBIDDEN"
+            ]
+          },
+          {
+            "label": "symbol token",
+            "ok": false,
+            "errors": [
+              "SURFACE_TOKEN_PUNCT_OR_SYMBOL_FORBIDDEN"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate-3-multi-word-learned-surfaces-forbidden",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "gate-4-recursive-privacy-key-blacklist-all-depths",
+      "pass": true,
+      "detail": {
+        "keys": [
+          "quote",
+          "text",
+          "content",
+          "rawText",
+          "snippet",
+          "body",
+          "transcript",
+          "prompt",
+          "completion",
+          "rationale",
+          "QUOTE"
+        ],
+        "failedCount": 11
+      }
+    },
+    {
+      "id": "gate-4-prototype-pollution-keys-rejected",
+      "pass": true,
+      "detail": {
+        "protoCases": [
+          {
+            "key": "__proto__",
+            "ok": false,
+            "privacy": [
+              "PRIVACY_KEY_FORBIDDEN:__proto__"
+            ]
+          },
+          {
+            "key": "constructor",
+            "ok": false,
+            "privacy": [
+              "PRIVACY_KEY_FORBIDDEN:evidence.constructor"
+            ]
+          },
+          {
+            "key": "prototype",
+            "ok": false,
+            "privacy": [
+              "PRIVACY_KEY_FORBIDDEN:evidence.prototype"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate-4-unknown-fields-fail-closed-and-unclassified-string-rejected",
+      "pass": true,
+      "detail": {
+        "failures": [
+          "SCHEMA_INVALID:additional_property:unexpected",
+          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:unexpected",
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+        ]
+      }
+    },
+    {
+      "id": "impactHint-closed-39-categories-and-50-rule-codes-and-no-free-text",
+      "pass": true,
+      "detail": {
+        "badCategory": [
+          "SCHEMA_INVALID:impactHint.affectedCategories_item:NotAClosedCategory",
+          "IMPACT_HINT_CATEGORY_NOT_CLOSED:NotAClosedCategory",
+          "PROPOSAL_IMPACT_HINT_CATEGORY_NOT_CLOSED:impactHint.affectedCategories[0]",
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+        ],
+        "badRule": [
+          "SCHEMA_INVALID:impactHint.affectedRuleCodes_item:NOT_A_RULE_CODE",
+          "IMPACT_HINT_RULE_CODE_NOT_CLOSED:NOT_A_RULE_CODE",
+          "PROPOSAL_IMPACT_HINT_RULE_CODE_NOT_CLOSED:impactHint.affectedRuleCodes[0]",
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+        ]
+      }
+    },
+    {
+      "id": "non-surface-strings-base-charset-rejects-space-punct-cjk-overlong-ajv-and-pure",
+      "pass": true,
+      "detail": {
+        "stringCharsetResults": [
+          {
+            "label": "space-secret-sentence",
+            "ajvOk": false,
+            "pureOk": false,
+            "pureFailures": [
+              "SCHEMA_INVALID:provenance.modelDigest",
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+            ]
+          },
+          {
+            "label": "punctuation-sentence",
+            "ajvOk": false,
+            "pureOk": false,
+            "pureFailures": [
+              "SCHEMA_INVALID:provenance.modelDigest",
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+            ]
+          },
+          {
+            "label": "cjk-sentence",
+            "ajvOk": false,
+            "pureOk": false,
+            "pureFailures": [
+              "SCHEMA_INVALID:provenance.modelDigest",
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+            ]
+          },
+          {
+            "label": "overlong",
+            "ajvOk": false,
+            "pureOk": false,
+            "pureFailures": [
+              "SCHEMA_INVALID:provenance.modelDigest",
+              "PROPOSAL_STRING_CHARSET_VIOLATION:provenance.modelDigest",
+              "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "target-entryId-single-token-secret-rejected-ajv-and-gate",
+      "pass": true,
+      "detail": {
+        "ajvFailures": [
+          "AJV:.target.entryId:pattern:should match pattern \"^[a-z][a-z0-9-]{0,24}(?:\\.[a-zA-Z0-9_-]{1,40}){1,6}$\"",
+          "AJV:.target.entryId:type:should be null",
+          "AJV:.target.entryId:anyOf:should match some schema in anyOf"
+        ],
+        "pureFailures": [
+          "SCHEMA_INVALID:target.entryId",
+          "PROPOSAL_ENTRY_ID_NOT_DOTTED_NAMESPACE:target.entryId",
+          "PROPOSAL_TARGET_ENTRY_ID_NOT_DOTTED_NAMESPACE"
+        ]
+      }
+    },
+    {
+      "id": "entryId-namespace-dotted-and-entry-auto-proposalId-prefix-whitelist",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "gate-2-ttl-validity-expires-after-created-max-ttl-now",
+      "pass": true,
+      "detail": {
+        "ttlResults": [
+          {
+            "label": "expires-not-after-created",
+            "ok": false,
+            "matched": true
+          },
+          {
+            "label": "exceeds-max-ttl",
+            "ok": false,
+            "matched": true
+          },
+          {
+            "label": "expired",
+            "ok": false,
+            "matched": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "privacy-scan-depth-over-32-rejected",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "gate-4-source-sandbox-no-body-hash-refs-counts-only-lcs-auxiliary",
+      "pass": true,
+      "detail": {
+        "lcsAuxiliaryMax": 38,
+        "sourceChunkId": "c_0a0dd9f65ee69fd2e98207c8d76fad36a67666c4",
+        "contentHash": "4108714dd57a3f9965a9cbf625b9db326ec83f1c427b0b5497ddb9b946c3223d"
+      }
+    },
+    {
+      "id": "gate-6-failed-proposals-stored-under-ttl-quota-gc",
+      "pass": true,
+      "detail": {
+        "failedReason": "PROPOSAL_GATE_REJECTED:9eb5b56b31665f52",
+        "gc": {
+          "removed": 1,
+          "remaining": 0
+        }
+      }
+    },
+    {
+      "id": "p1-4-hard-redaction-gate-not-overridable-gate-and-gray-update-fail-closed",
+      "pass": true,
+      "detail": {
+        "defaultFailures": [
+          "SURFACE_MODIFIED_BY_CANONICAL_REDACTION"
+        ],
+        "overrideFailures": [
+          "BUDGET_POLICY_INVALID",
+          "BUDGET_POLICY_INVALID:BUDGET_POLICY_REQUIRE_CANONICAL_REDACTION_UNCHANGED_INVALID",
+          "BUDGET_POLICY_INVALID:AJV:.proposalStoreLimits.requireCanonicalRedactionUnchanged:const:should be equal to constant",
+          "SURFACE_MODIFIED_BY_CANONICAL_REDACTION"
+        ],
+        "grayFailures": [
+          "BUDGET_POLICY_INVALID",
+          "BUDGET_POLICY_INVALID:BUDGET_POLICY_REQUIRE_CANONICAL_REDACTION_UNCHANGED_INVALID",
+          "BUDGET_POLICY_INVALID:AJV:.proposalStoreLimits.requireCanonicalRedactionUnchanged:const:should be equal to constant",
+          "SURFACE_MODIFIED_BY_CANONICAL_REDACTION"
+        ]
+      }
+    },
+    {
+      "id": "p1-4-ttl-and-quota-and-hard-flags-overrides-rejected-with-budget-policy-validation",
+      "pass": true,
+      "detail": {
+        "ttlOverride": [
+          "BUDGET_POLICY_INVALID",
+          "BUDGET_POLICY_INVALID:BUDGET_POLICY_PROPOSAL_STORE_LIMIT_INVALID:maxTtlMs",
+          "TTL_EXCEEDS_MAX_TTL"
+        ],
+        "weakFlagCount": 4
+      }
+    },
+    {
+      "id": "p2-1-pure-js-gate-rejects-unknown-nested-newEntry-field-parity-ajv",
+      "pass": true,
+      "detail": {
+        "pureFailures": [
+          "SCHEMA_INVALID:newEntry.match_additional_property:nested",
+          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:delta.newEntry.match.nested.sourceRef"
+        ],
+        "ajvFailures": [
+          "AJV:.delta.newEntry.match:additionalProperties:nested:should NOT have additional properties",
+          "AJV:.delta.newEntry:if:should match \"then\" schema",
+          "SCHEMA_INVALID:newEntry.match_additional_property:nested",
+          "PROPOSAL_UNCLASSIFIED_NON_SURFACE_STRING:delta.newEntry.match.nested.sourceRef"
+        ]
+      }
+    },
+    {
+      "id": "trackA-p2-1-pure-js-gate-entry-enums-parity-with-ajv",
+      "pass": true,
+      "detail": {
+        "enumResults": [
+          {
+            "expected": "SCHEMA_INVALID:newEntry.polarity",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.match.mode",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.match.normalization",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.role",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.tokenization.strategy",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.provenance.origin",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "trackA-delta-p2-1-pure-js-gate-surfaces-blocker-ast-template-pattern-parity",
+      "pass": true,
+      "detail": {
+        "deltaP21Results": [
+          {
+            "expected": "SCHEMA_INVALID:newEntry.surfaces",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.blockerSpec.condition.op",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.blockerSpec.condition.op",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.template.pattern.op",
+            "ok": true
+          },
+          {
+            "expected": "SCHEMA_INVALID:newEntry.template.pattern_additional_property:extraBool",
+            "ok": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "p1-5-canonical-gate-requires-structural-proof-and-packs",
+      "pass": true,
+      "detail": {
+        "noPacksFailures": [
+          "CANONICAL_STRUCTURAL_PROOF_REQUIRED"
+        ],
+        "withPacksOk": true
+      }
+    },
+    {
+      "id": "p1-3-failed-proposal-persistence-sanitized-no-body-secret-or-surface-disk-scan",
+      "pass": true,
+      "detail": {
+        "status": "rejected",
+        "files": 1,
+        "modelDigest": "4108714dd57a3f9965a9cbf625b9db326ec83f1c427b0b5497ddb9b946c3223d"
+      }
+    }
+  ],
+  "sixPrivacyGates": true,
+  "impactHintClosedEnums": {
+    "categories": 39,
+    "ruleCodes": 50
+  },
+  "lcsAuxiliaryOnlyNoZeroLeakClaim": true
+}

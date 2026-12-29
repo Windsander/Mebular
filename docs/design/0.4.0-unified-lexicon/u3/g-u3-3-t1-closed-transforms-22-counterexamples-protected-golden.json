@@ -1,0 +1,509 @@
+{
+  "schemaVersion": "g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden-v1",
+  "section": "G-U3-3",
+  "generatedAt": "2026-12-29T04:44:14.050Z",
+  "pass": true,
+  "totalChecks": 13,
+  "passedChecks": 13,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "protected-golden-59-vectors-hash-cf490b5f-pass",
+      "pass": true,
+      "detail": {
+        "vectorsHash": "cf490b5f518ed0cbdc09886c55b7b563f24d2d0efd6acd073d803c5cf90f8a8f",
+        "checkedCount": 59,
+        "failedCount": 0
+      }
+    },
+    {
+      "id": "protected-golden-runtime-hash-tamper-fail-closed",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "protected-golden-engine-build-failure-fail-closed",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "id": "class1-blocker-disjunctive-append-eligible-deterministic-default-tighten-disabled",
+      "pass": true,
+      "detail": {
+        "proofHash": "f4f9e82ce6e49dc8ed809348de7a9ebfe152d0e4954f6c7ab4f8a41445239642",
+        "defaultReason": "TIGHTEN_DISABLED_BY_DEFAULT_POLICY_CANONICAL_TIGHTENING_AUTO_PROMOTE_FALSE",
+        "testPolicyReason": "BLOCKER_DISJUNCTIVE_APPEND"
+      }
+    },
+    {
+      "id": "class2-positive-independent-member-remove-eligible-strict-subsequence-positive-slot",
+      "pass": true,
+      "detail": {
+        "proofHash": "55aa2f29b17d4fb4cfdf3fe4030d8b049144c8a08884f558a8c8baaf1642c778",
+        "modifiedIds": [
+          "set.en.s4-frame-want"
+        ],
+        "defaultReason": "TIGHTEN_DISABLED_BY_DEFAULT_POLICY_CANONICAL_TIGHTENING_AUTO_PROMOTE_FALSE"
+      }
+    },
+    {
+      "id": "class3-equivalent-multiproof-normalization-dual-fingerprint-witnesses-default-strict",
+      "pass": true,
+      "detail": {
+        "defaultReason": "fingerprint_witness_missing",
+        "witnesses": {
+          "valid": true,
+          "reason": null,
+          "methods": [
+            "sorted-surface-set-equality",
+            "sha256-multiset-fingerprint"
+          ],
+          "checkedCount": 2,
+          "computed": {
+            "sorted-surface-set-equality": "ec27997e959e93cb4d5a5c47a564239ec780dee175ecb6757f6d89457d1f5e13",
+            "sha256-multiset-fingerprint": "ea83303dd64dee61d40dc296c33a4db1ade8ecc5aba9a659c65071c4c4aedc31"
+          }
+        },
+        "missingReason": "fingerprint_witness_missing",
+        "mismatchReason": "fingerprint_witness_mismatch"
+      }
+    },
+    {
+      "id": "counterexample-list-size-22",
+      "pass": true,
+      "detail": {
+        "count": 22
+      }
+    },
+    {
+      "id": "trap-s3-structurally-class2-but-protected-golden-rejects-even-test-policy-true",
+      "pass": true,
+      "detail": {
+        "effectiveReason": "PROTECTED_GOLDEN_REGRESSION",
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false
+      }
+    },
+    {
+      "id": "all-22-counterexamples-rejected-and-autoPromoteAllowedEffective-false",
+      "pass": true,
+      "detail": {
+        "rejectedCount": 22,
+        "total": 22
+      }
+    },
+    {
+      "id": "proofHash-rerun-bitwise-deterministic-sample",
+      "pass": true,
+      "detail": {
+        "determinismChecks": [
+          {
+            "id": "CE1-blocker-removal-relax-claiming-tighten",
+            "deterministic": true,
+            "proofHash": "d32aa8619f0c40810157a9953ba225f58001fa4034fbc41ac7d4d3c27b09a45f"
+          },
+          {
+            "id": "CE2-adjust-entry-always-rejected",
+            "deterministic": true,
+            "proofHash": "21dfa6a99c1e57f3b54ecacf309fcdce40aadee6d5894cb081328d110e45d5dd"
+          },
+          {
+            "id": "CE3-shared-or-core-set-member-removal-not-independent",
+            "deterministic": true,
+            "proofHash": "51d8abe6cdc0bd19fa7f57d540c1bf979ac55d253689cdc616d224ebbb26e46c"
+          },
+          {
+            "id": "CE4-relaxation-hard-blocked-even-if-config-true",
+            "deterministic": true,
+            "proofHash": "5c98e56a574beafa487d7f113abdcf158c864c7b651e662e8915e0efac71d1f7"
+          },
+          {
+            "id": "CE5-O2-p2db-input-mutation-blocks-canonical-auto-promote",
+            "deterministic": true,
+            "proofHash": "6d13d66e462304a50522ce279393c8239b9c3928f31ad9b4c4c4c237a7108af4"
+          },
+          {
+            "id": "CE6-positive-surface-addition-is-relaxation",
+            "deterministic": true,
+            "proofHash": "be8b11c46db57094c2da54add2ed0a822671e277b31bf2e9123428f8c45d52c2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "runtime-u3-direction-audit-zero-han-string-literal-surfaces",
+      "pass": true,
+      "detail": {
+        "scannedFiles": 25,
+        "hanStringHits": []
+      }
+    },
+    {
+      "id": "candidate-admission-and-view-build-failures-converge-deterministically",
+      "pass": true,
+      "detail": {
+        "admissionReason": "CANDIDATE_PACK_SET_ADMISSION_INVALID",
+        "viewReason": "CANDIDATE_VIEW_BUILD_FAILED"
+      }
+    },
+    {
+      "id": "o2-p2db-structural-inputs-hash-frozen-and-detects-mutation",
+      "pass": true,
+      "detail": {
+        "p2dbBase": "0578e85ee7e0c8ca2812705efa78b53af60db24a7abf399ebf061206507b5c1c",
+        "p2dbMutated": "e9414ddac0ee2e6ce3a43df5ce65b71ddcfdf2c77ee23eead60f85e0abe6bd11"
+      }
+    }
+  ],
+  "protectedGolden": {
+    "vectorCount": 59,
+    "checkedCount": 59,
+    "failedCount": 0,
+    "vectorsHash": "cf490b5f518ed0cbdc09886c55b7b563f24d2d0efd6acd073d803c5cf90f8a8f",
+    "pass": true
+  },
+  "transformClasses": [
+    "blocker-disjunctive-append",
+    "positive-independent-member-remove",
+    "equivalent-multiproof-normalization"
+  ],
+  "counterexamples": {
+    "requiredCount": 22,
+    "testedCount": 22,
+    "rejectedCount": 22,
+    "allRejected": true,
+    "results": [
+      {
+        "id": "CE1-blocker-removal-relax-claiming-tighten",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "relax",
+        "effectiveReason": "RELAXATION_NOT_ALLOWED:REMOVED_IDS_NOT_EMPTY",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE2-adjust-entry-always-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "ADJUST_ENTRY_ALWAYS_REJECTED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE3-shared-or-core-set-member-removal-not-independent",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "CLASS2_SHARED_OR_CORE_CONSUMER",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE4-relaxation-hard-blocked-even-if-config-true",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "relax",
+        "effectiveReason": "CANONICAL_RELAXATION_HARD_BLOCKED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": false,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": true,
+        "pass": true
+      },
+      {
+        "id": "CE5-O2-p2db-input-mutation-blocks-canonical-auto-promote",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "O2_P2DB_INPUT_SET_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": false,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE6-positive-surface-addition-is-relaxation",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "relax",
+        "effectiveReason": "CANONICAL_RELAXATION_HARD_BLOCKED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": false,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE7-positive-template-removal",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "tighten",
+        "effectiveReason": "REMOVED_IDS_NOT_EMPTY",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "trap-s3-suffix-protected-golden",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "positive-independent-member-remove",
+        "direction": "tighten",
+        "effectiveReason": "PROTECTED_GOLDEN_REGRESSION",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE8-mixed-remove-add-i-to-we-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "CLASS2_NOT_STRICT_ORDERED_SUBSEQUENCE",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE8b-pure-reorder-of-positive-set-not-removal-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "CLASS2_NOT_STRICT_ORDERED_SUBSEQUENCE",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE9-possessive-owner-exempt-append-with-harmless-blocker-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "EXISTING_ENTRIES_MODIFIED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE10-lit-now-append-with-harmless-blocker-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "EXISTING_ENTRIES_MODIFIED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE11-positiveAssertionTemplateOrder-append-disguised-as-blocker-tighten",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "NON_BLOCKER_SCHEDULE_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE12-positiveSkillTemplateOrder-append-disguised-as-blocker-tighten",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "NON_BLOCKER_SCHEDULE_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE13-equivalent-witness-missing-w2-fingerprint-fails-closed",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "fingerprint_witness_missing",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE14-pack-metadata-builtAt-change-never-equivalent-never-auto-promoted",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "PACK_ENVELOPE_METADATA_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": false,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE15-exclusion-slot-surface-set-removal-is-not-tightening-class2",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "CLASS2_EXCLUSION_SLOT_NOT_TIGHTENING",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": true,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE18-class1-piggyback-builtAt-plus1-rejected-even-under-test-tightening",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "PACK_ENVELOPE_METADATA_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": false,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE19-class1-piggyback-packVersion-change-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "PACK_ENVELOPE_METADATA_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": false,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE20-class1-piggyback-compatibility-hashes-rewrite-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "PACK_ENVELOPE_METADATA_CHANGED",
+        "protectedGoldenPass": true,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": false,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE21-class2-piggyback-builtAt-plus1-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "PACK_ENVELOPE_METADATA_CHANGED",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": false,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      },
+      {
+        "id": "CE22-class2-piggyback-pack-budget-envelope-change-rejected",
+        "expectedRejected": true,
+        "rejected": true,
+        "classEligible": false,
+        "autoPromoteAllowedEffective": false,
+        "transformClass": "none",
+        "direction": "unknown",
+        "effectiveReason": "PACK_ENVELOPE_METADATA_CHANGED",
+        "protectedGoldenPass": false,
+        "p2dbInputsFrozen": true,
+        "packEnvelopeMetadataFrozen": false,
+        "configRelaxationTrueIgnored": false,
+        "pass": true
+      }
+    ]
+  },
+  "t1ConditionalTheoremBoundary": "T1 protects authorization non-proliferation only, not recall availability; ProtectedGolden is an independent test-sample regression gate, not the T1 proof."
+}

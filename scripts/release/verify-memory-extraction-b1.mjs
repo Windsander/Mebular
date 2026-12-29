@@ -35,16 +35,18 @@ const SCRIPT_PATH = relative(ROOT, __filename).split(sep).join('/');
 const DESIGN_CONTRACT_SHA256 = '5d886fdd6e29412780ed1f98b3ca314457fa60e4e06569feef82fdf4395e8d53';
 // U1 K=13 preview formula: source = 86 + K = 99; all emitted files = 4 * (86 + K) = 396.
 // Final layout/counts are re-frozen only at FREEZE-LAYOUT after U1/U2/U3/N1 (N1 is post-U1).
-const UNIFIED_LEXICON_MODULE_COUNT_K = 18;
+const UNIFIED_LEXICON_MODULE_COUNT_K = 25;
 const EXPECTED_SIDECAR_JS_FILES = 86 + UNIFIED_LEXICON_MODULE_COUNT_K;
 const EXPECTED_SIDECAR_ALL_FILES = 4 * (86 + UNIFIED_LEXICON_MODULE_COUNT_K);
 const EXPECTED_SIDECAR_ROOT_TS_FILES = 45;
 const UNIFIED_LEXICON_MODULE_PATHS = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/lexicon/blockers-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/decision-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/direction-classifier.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/engine-singleton.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/grammar-view-helpers.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/gray-core.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/gray-governance.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/hard-limits.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/hash-arena.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/index.ts',
@@ -53,8 +55,13 @@ const UNIFIED_LEXICON_MODULE_PATHS = Object.freeze([
   'packages/memory-runtime/src/sidecar/evidence/lexicon/lru-and-budget.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/pack-registry-loader.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/pack-validator.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-gate.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/proposal-store.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/rollout-state-machine.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/rules-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/seed-packs.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-daemon.ts',
+  'packages/memory-runtime/src/sidecar/evidence/lexicon/self-learning-proposer.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/step-budget.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/structure-core.ts',
   'packages/memory-runtime/src/sidecar/evidence/lexicon/tokenizer-core.ts',
@@ -143,6 +150,24 @@ const U2_VERIFICATION_FILES = Object.freeze([
   'scripts/evidence/u2-verify-control-plane.mjs',
   'scripts/evidence/u2-verify-differential.mjs',
 ]);
+const U3_VERIFICATION_FILES = Object.freeze([
+  'docs/design/0.4.0-unified-lexicon/u3/g-u3-1-t2-gray-noninterference-o4.json',
+  'docs/design/0.4.0-unified-lexicon/u3/g-u3-2-privacy-six-gates-impact-hint.json',
+  'docs/design/0.4.0-unified-lexicon/u3/g-u3-3-t1-closed-transforms-22-counterexamples-protected-golden.json',
+  'docs/design/0.4.0-unified-lexicon/u3/g-u3-4-rollout-state-machine-fault-injection-storage.json',
+  'docs/design/0.4.0-unified-lexicon/u3/g-u3-5-p1-4-credential-0600-hmac-ajv-proof-rerun.json',
+  'docs/design/0.4.0-unified-lexicon/u3/layout-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u3/jest-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u3/clean-archive-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u3/differential-verification.json',
+  'docs/design/0.4.0-unified-lexicon/u3/verify-memory-extraction-manifest.json',
+  'docs/design/0.4.0-unified-lexicon/u3/u3-verification-summary.json',
+  'docs/design/0.4.0-unified-lexicon/u3/u3-verification-report.md',
+  'scripts/evidence/u3-verify-self-learning.mjs',
+  'scripts/evidence/u3-build-evidence-summary.mjs',
+  'scripts/evidence/u3-build-jest-summary.mjs',
+  'scripts/evidence/u3-verify-differential.mjs',
+]);
 const U1_CI_WORKFLOW_REL = '.github/workflows/ci.yml';
 const U1_CI_WORKFLOW_SHA256 = '16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7';
 const U1_CI_SCOPE_FILES = Object.freeze([
@@ -201,6 +226,11 @@ const W1_AUTHORIZED_FILES_17 = Object.freeze([
   'packages/memory-runtime/tests/sidecar/evidence-u2-perf.test.ts',
   'scripts/evidence/verify-external-pack-release-policy-ci.mjs',
   ...U2_VERIFICATION_FILES,
+  // U3 self-learning modules/tests/evidence/scripts (temporary K=25; not FREEZE-LAYOUT).
+  'packages/memory-runtime/tests/sidecar/evidence-u3-self-learning.test.ts',
+  'packages/memory-runtime/tests/sidecar/evidence-u3-store-rollout-daemon.test.ts',
+  'packages/memory-runtime/tests/sidecar/evidence-u3-perf.test.ts',
+  ...U3_VERIFICATION_FILES,
 ]);
 const W1_INTEGRATION_TEST_REL = 'tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs';
 const W1_INTEGRATION_BASE_SHA256 = '7cedbeaee9cac78a5344a98ad8026dfaaaf58bdfb96df392422b0ef2390e6cf7';
@@ -1446,7 +1476,7 @@ async function verifyConformance(fixturesDir, tempOutDir) {
   }
   assert(packTamperRejected, 'U1 tampered pack contentHash rejected (PACK_HASH_MISMATCH)');
   const lexiconModuleCountK = readdirSync(join(ROOT, 'packages/memory-runtime/src/sidecar/evidence/lexicon')).filter((name) => name.endsWith('.ts')).length;
-  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1/U2 K=18 lexicon module count');
+  assert(lexiconModuleCountK === UNIFIED_LEXICON_MODULE_COUNT_K, 'U1/U2/U3 K=25 lexicon module count');
   const v4ContractSha = sha256File(join(ROOT, UNIFIED_LEXICON_CONTRACT_REL));
   assert(v4ContractSha === UNIFIED_LEXICON_CONTRACT_SHA256, 'U1 frozen v4 contract sha256');
   checks.push({

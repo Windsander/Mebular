@@ -1,0 +1,454 @@
+{
+  "schemaVersion": "u3-layout-verification-v1",
+  "section": "layout",
+  "generatedAt": "2026-12-29T04:44:20.985Z",
+  "pass": true,
+  "totalChecks": 7,
+  "passedChecks": 7,
+  "failedChecks": [],
+  "checks": [
+    {
+      "id": "u3-temporary-k25-lexicon-layout-and-sidecar-root-zero-new-ts",
+      "pass": true,
+      "detail": {
+        "temporaryK": 25,
+        "lexiconModules": [
+          "blockers-core.ts",
+          "decision-core.ts",
+          "direction-classifier.ts",
+          "engine-singleton.ts",
+          "grammar-view-helpers.ts",
+          "gray-core.ts",
+          "gray-governance.ts",
+          "hard-limits.ts",
+          "hash-arena.ts",
+          "index.ts",
+          "integrity-credential.ts",
+          "lexicon-view.ts",
+          "lru-and-budget.ts",
+          "pack-registry-loader.ts",
+          "pack-validator.ts",
+          "proposal-gate.ts",
+          "proposal-store.ts",
+          "rollout-state-machine.ts",
+          "rules-core.ts",
+          "seed-packs.ts",
+          "self-learning-daemon.ts",
+          "self-learning-proposer.ts",
+          "step-budget.ts",
+          "structure-core.ts",
+          "tokenizer-core.ts"
+        ],
+        "sidecarRootTsCount": 45,
+        "sidecarAllTsCount": 111,
+        "distJsCount": 111,
+        "distAllCount": 444
+      }
+    },
+    {
+      "id": "preview-manifest-k25-paths-and-86-plus-k-formula",
+      "pass": true,
+      "detail": {
+        "previewK": 25,
+        "paths": 25
+      }
+    },
+    {
+      "id": "hot-path-import-closure-excludes-u3-control-plane-and-io",
+      "pass": true,
+      "detail": {
+        "closure": [
+          "evidence.ts",
+          "evidence/blockers.ts",
+          "evidence/decision.ts",
+          "evidence/grammar.ts",
+          "evidence/lexicon/blockers-core.ts",
+          "evidence/lexicon/decision-core.ts",
+          "evidence/lexicon/engine-singleton.ts",
+          "evidence/lexicon/grammar-view-helpers.ts",
+          "evidence/lexicon/gray-core.ts",
+          "evidence/lexicon/hard-limits.ts",
+          "evidence/lexicon/index.ts",
+          "evidence/lexicon/lexicon-view.ts",
+          "evidence/lexicon/rules-core.ts",
+          "evidence/lexicon/seed-packs.ts",
+          "evidence/lexicon/step-budget.ts",
+          "evidence/lexicon/structure-core.ts",
+          "evidence/lexicon/tokenizer-core.ts",
+          "evidence/rules.ts",
+          "evidence/structure.ts",
+          "evidence/tokenizer.ts",
+          "evidence/types.ts",
+          "normalization.ts"
+        ],
+        "controlInClosure": [],
+        "closureViolations": []
+      }
+    },
+    {
+      "id": "rollout-state-machine-only-imports-node-fs-and-node-path",
+      "pass": true,
+      "detail": {
+        "stateMachineImports": [
+          "from 'node:fs'",
+          "from 'node:path'"
+        ]
+      }
+    },
+    {
+      "id": "u3-strict-typescript-no-nocheck-no-any-escape",
+      "pass": true,
+      "detail": {
+        "nocheck": [],
+        "anyTypeHits": []
+      }
+    },
+    {
+      "id": "protected-files-ledger-fixtures-frozen-docs-pins-unchanged",
+      "pass": true,
+      "detail": {
+        "ledgerOk": true,
+        "ledgerSha256": "82e6c0479b715028f803f43328377e33d992257dee17797cc762c8bd310c41ea",
+        "protectedFiles": [
+          {
+            "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+            "expected": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+            "actual": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+            "expected": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+            "actual": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+            "expected": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+            "actual": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+            "expected": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+            "actual": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+            "expected": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+            "actual": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+            "expected": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+            "actual": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+            "expected": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+            "actual": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+            "pass": true
+          },
+          {
+            "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+            "expected": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+            "actual": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+            "pass": true
+          },
+          {
+            "path": "tests/mcp/memory-capability-ab.test.mjs",
+            "expected": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+            "actual": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+            "pass": true
+          },
+          {
+            "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+            "expected": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+            "actual": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+            "pass": true
+          }
+        ],
+        "fixtures": [
+          {
+            "path": "tests/fixtures/memory-extraction-b1/b1-r12-redaction-b1-rules-1.json",
+            "expected": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+            "actual": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+            "pass": true
+          },
+          {
+            "path": "tests/fixtures/memory-extraction-b1/b1-r10-tuple-allowlist-v1.json",
+            "expected": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+            "actual": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+            "pass": true
+          },
+          {
+            "path": "tests/fixtures/memory-extraction-b1/b1-r10-normalization-vectors.json",
+            "expected": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+            "actual": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+            "pass": true
+          },
+          {
+            "path": "tests/fixtures/memory-extraction-b1/b1-r10-hmac-canonical-vectors.json",
+            "expected": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+            "actual": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+            "pass": true
+          }
+        ],
+        "frozenDocs": [
+          {
+            "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+            "expected": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+            "actual": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+            "pass": true
+          },
+          {
+            "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json",
+            "expected": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+            "actual": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+            "pass": true
+          },
+          {
+            "path": "docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json",
+            "expected": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+            "actual": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+            "pass": true
+          },
+          {
+            "path": "docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json",
+            "expected": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+            "actual": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+            "pass": true
+          }
+        ],
+        "pins": [
+          {
+            "path": "packages/memory-runtime/package.json",
+            "expected": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699",
+            "actual": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699",
+            "pass": true
+          },
+          {
+            "path": "package-lock.json",
+            "expected": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c",
+            "actual": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c",
+            "pass": true
+          },
+          {
+            "path": ".github/workflows/ci.yml",
+            "expected": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+            "actual": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+            "pass": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "honest-n1-ledger-71-of-71-matches-ca48adbe-and-historical-summary-preserved",
+      "pass": true,
+      "detail": {
+        "n1LedgerSha": "e29d9642a6aefdec50d9cbb3daacde3d4134b14dbe79874ec81fff9d2008e39b",
+        "n1SummarySha": "7f0bf6f0f42adf282fa0c608bebb6861620f3379321802317564ae0c573c95e9",
+        "changedFiles": 71,
+        "n1BlobMatches": 71,
+        "n1MissingPaths": [],
+        "summaryCommit": "f5ef8af6e6c00016d8758fb6391feecbd040c1ee"
+      }
+    }
+  ],
+  "temporaryK": 25,
+  "lexiconModules": [
+    "blockers-core.ts",
+    "decision-core.ts",
+    "direction-classifier.ts",
+    "engine-singleton.ts",
+    "grammar-view-helpers.ts",
+    "gray-core.ts",
+    "gray-governance.ts",
+    "hard-limits.ts",
+    "hash-arena.ts",
+    "index.ts",
+    "integrity-credential.ts",
+    "lexicon-view.ts",
+    "lru-and-budget.ts",
+    "pack-registry-loader.ts",
+    "pack-validator.ts",
+    "proposal-gate.ts",
+    "proposal-store.ts",
+    "rollout-state-machine.ts",
+    "rules-core.ts",
+    "seed-packs.ts",
+    "self-learning-daemon.ts",
+    "self-learning-proposer.ts",
+    "step-budget.ts",
+    "structure-core.ts",
+    "tokenizer-core.ts"
+  ],
+  "sidecarRootTsCount": 45,
+  "sidecarRootNewTsCount": 0,
+  "sidecarAllTsCount": 111,
+  "distJsCount": 111,
+  "distAllCount": 444,
+  "emittedDistFilesFormula": "4 * (86 + 25) = 444",
+  "hotPathClosure": [
+    "evidence.ts",
+    "evidence/blockers.ts",
+    "evidence/decision.ts",
+    "evidence/grammar.ts",
+    "evidence/lexicon/blockers-core.ts",
+    "evidence/lexicon/decision-core.ts",
+    "evidence/lexicon/engine-singleton.ts",
+    "evidence/lexicon/grammar-view-helpers.ts",
+    "evidence/lexicon/gray-core.ts",
+    "evidence/lexicon/hard-limits.ts",
+    "evidence/lexicon/index.ts",
+    "evidence/lexicon/lexicon-view.ts",
+    "evidence/lexicon/rules-core.ts",
+    "evidence/lexicon/seed-packs.ts",
+    "evidence/lexicon/step-budget.ts",
+    "evidence/lexicon/structure-core.ts",
+    "evidence/lexicon/tokenizer-core.ts",
+    "evidence/rules.ts",
+    "evidence/structure.ts",
+    "evidence/tokenizer.ts",
+    "evidence/types.ts",
+    "normalization.ts"
+  ],
+  "protectedFiles": [
+    {
+      "path": "packages/memory-runtime/src/sidecar/role-policy.ts",
+      "expected": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "actual": "29cf26ad45c99774b5b49e0925a58e1331012b4846e02ed4be6829d2247b5b34",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/trust-score.ts",
+      "expected": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "actual": "c6ba06afefff5e4f3c9dfda2d6c7b91051525de1552756637c4143e143e1bb22",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/normalization.ts",
+      "expected": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "actual": "301d2beaf52aa498f6e476ec691190d4db492b49ba068ae92d62300dbbd3c3d0",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/model-tuple.ts",
+      "expected": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "actual": "1fea0a3c899e4dc78181336c5f42c0700c4e01ea17d01d242f1d100619b3f767",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
+      "expected": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "actual": "1210a241b8a05f771f63eaebe23ba53e4368fa185f1dfb86c6f01e79bc4e26ba",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/supersede-policy.ts",
+      "expected": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "actual": "ec324fab93bd5882d23dbc4f7d2b9bb5ecd5dea51324a5238da54a73cf0e11e6",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/provenance-attestation.ts",
+      "expected": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "actual": "3c6310eb456484e4ff481d21ca25bf5fffea59e14ed9a2cba0ca28679296a025",
+      "pass": true
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/atomic-json.ts",
+      "expected": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "actual": "087ba0b8c76332eb236a9bffa473a7187574e2c721950a8a3ed5bd4a75658764",
+      "pass": true
+    },
+    {
+      "path": "tests/mcp/memory-capability-ab.test.mjs",
+      "expected": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "actual": "44d9e9c0a6e06b9a86f6cdb1100a1c4dc1dad653c5c9e2bd5ab284ec7edeb18a",
+      "pass": true
+    },
+    {
+      "path": "tests/integration/memory-extraction-b1/b1-pr2-integration.test.mjs",
+      "expected": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "actual": "3fa9bf2b626c6044fac1f0a845a147ebdf622a6daeb92393dc1e29be276b85b2",
+      "pass": true
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r12-redaction-b1-rules-1.json",
+      "expected": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "actual": "fa70430fe7b29293a89d7c04879dd38e50a367819e26970391ac03efb018208c",
+      "pass": true
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-tuple-allowlist-v1.json",
+      "expected": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "actual": "38805d3b2fde314208cc77b1dc6a14b5e6a05fa6c8dd64d66f5fd2a2b8ae944e",
+      "pass": true
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-normalization-vectors.json",
+      "expected": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "actual": "dd3562e1b387750728a34f7980ce83e4657f2ea980e23477d6055b9b9f6429ae",
+      "pass": true
+    },
+    {
+      "path": "tests/fixtures/memory-extraction-b1/b1-r10-hmac-canonical-vectors.json",
+      "expected": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "actual": "0cc3db1a4788cb5dc31e59a47f4f46f3a849cae95c0dd888b72442f5277b2cd9",
+      "pass": true
+    }
+  ],
+  "frozenDocs": [
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4-final.md",
+      "expected": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "actual": "9878b3ad7df7aacab9129a0726dcf1c7967aa8a0bc06b01dfcfdb73790cb79e8",
+      "pass": true
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/W1-evidence-unified-lexicon-contract-v4.manifest.json",
+      "expected": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+      "actual": "22da72a6123799dbbb41a1e7b78ce803aaf0365bc83042fee4958e2a7596bdc8",
+      "pass": true
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/canonical-artifacts-ledger.json",
+      "expected": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+      "actual": "5e0a4dad589202937e779ff262f5f074223f3bd03ff3ae06f09b11f67713ecff",
+      "pass": true
+    },
+    {
+      "path": "docs/design/0.4.0-unified-lexicon/G0-FORMAL-FREEZE-RECORD-20261225.json",
+      "expected": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+      "actual": "2858ccfffd0f91a3d22014397f8567d5ee24261c1aae580c8e288e0356f38627",
+      "pass": true
+    }
+  ],
+  "pins": [
+    {
+      "path": "packages/memory-runtime/package.json",
+      "expected": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699",
+      "actual": "2c59aba5c3b4acca989658569c2e07ea7d329c04c514239d4f40ce88e55ad699",
+      "pass": true
+    },
+    {
+      "path": "package-lock.json",
+      "expected": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c",
+      "actual": "3d92ee42fa7594f2d0773cf45bd8f3cf523cd6548ea10840b64425c7a5b5de4c",
+      "pass": true
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "expected": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+      "actual": "16ad03052945a8d19fe91db3c67c26680fa8922f7aae4d584af77a112c4c9bc7",
+      "pass": true
+    }
+  ],
+  "note": "U3 TEMPORARY K=25 (not FREEZE-LAYOUT); final layout/counts freeze occurs at FREEZE-LAYOUT later."
+}

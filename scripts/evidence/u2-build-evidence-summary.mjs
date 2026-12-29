@@ -86,9 +86,9 @@ const evidenceCommitSemantics = {
   finalEvidenceCommit: 'reported separately in Chief session.send (cannot embed own commit sha without self-reference)',
   codeHashConsistency: verifyManifest?.dirty === false
     && cleanArchive?.pass === true
-    && verifyManifest?.sourceBuild?.expectedFiles === 104
-    && verifyManifest?.sourceBuild?.expectedAllFiles === 416
-    && verifyManifest?.checks?.some((c) => c.name === 'u1-unified-lexicon-v4' && c.lexiconModuleCountK === 18 && c.sidecarRootNewTsCount === 0),
+    && verifyManifest?.sourceBuild?.expectedFiles === 111
+    && verifyManifest?.sourceBuild?.expectedAllFiles === 444
+    && verifyManifest?.checks?.some((c) => c.name === 'u1-unified-lexicon-v4' && c.lexiconModuleCountK === 25 && c.sidecarRootNewTsCount === 0),
 };
 
 const protectedLedger = readAndValidateProtectedLedger(ROOT);

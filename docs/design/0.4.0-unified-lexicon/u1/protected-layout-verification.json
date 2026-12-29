@@ -200,8 +200,8 @@
       "id": "n1-migrated-test-sha:packages/memory-runtime/tests/sidecar/evidence-static-gate.test.ts",
       "pass": true,
       "detail": {
-        "expectedSha": "e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984",
-        "nowSha": "e3fca505de466212cd33815ce5ed9e3f3cc823598f548c69247f19da199ea984"
+        "expectedSha": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472",
+        "nowSha": "5a36ff8ff54bc2bb93998e3d078c2bcf3935c75a69d1a1762a9ff10ce8383472"
       }
     },
     {
@@ -245,15 +245,17 @@
       }
     },
     {
-      "id": "lexicon-K18-module-paths-exact",
+      "id": "lexicon-K25-module-paths-exact",
       "pass": true,
       "detail": {
         "lexiconTs": [
           "blockers-core.ts",
           "decision-core.ts",
+          "direction-classifier.ts",
           "engine-singleton.ts",
           "grammar-view-helpers.ts",
           "gray-core.ts",
+          "gray-governance.ts",
           "hard-limits.ts",
           "hash-arena.ts",
           "index.ts",
@@ -262,8 +264,13 @@
           "lru-and-budget.ts",
           "pack-registry-loader.ts",
           "pack-validator.ts",
+          "proposal-gate.ts",
+          "proposal-store.ts",
+          "rollout-state-machine.ts",
           "rules-core.ts",
           "seed-packs.ts",
+          "self-learning-daemon.ts",
+          "self-learning-proposer.ts",
           "step-budget.ts",
           "structure-core.ts",
           "tokenizer-core.ts"
@@ -271,9 +278,11 @@
         "expectedLexiconNames": [
           "blockers-core.ts",
           "decision-core.ts",
+          "direction-classifier.ts",
           "engine-singleton.ts",
           "grammar-view-helpers.ts",
           "gray-core.ts",
+          "gray-governance.ts",
           "hard-limits.ts",
           "hash-arena.ts",
           "index.ts",
@@ -282,29 +291,34 @@
           "lru-and-budget.ts",
           "pack-registry-loader.ts",
           "pack-validator.ts",
+          "proposal-gate.ts",
+          "proposal-store.ts",
+          "rollout-state-machine.ts",
           "rules-core.ts",
           "seed-packs.ts",
+          "self-learning-daemon.ts",
+          "self-learning-proposer.ts",
           "step-budget.ts",
           "structure-core.ts",
           "tokenizer-core.ts"
         ],
-        "temporaryK": 18
+        "temporaryK": 25
       }
     },
     {
       "id": "preview-manifest-86-plus-K-formula",
       "pass": true,
       "detail": {
-        "sidecarTsCount": 104,
-        "expected": 104,
-        "derived": 416,
-        "temporaryK": 18
+        "sidecarTsCount": 111,
+        "expected": 111,
+        "derived": 444,
+        "temporaryK": 25
       }
     },
     {
       "id": "preview-module-paths-under-lexicon-dir",
       "pass": true,
-      "detail": 18
+      "detail": 25
     },
     {
       "id": "no-ts-nocheck-in-evidence-sources",
@@ -415,9 +429,11 @@
   "lexiconModules": [
     "blockers-core.ts",
     "decision-core.ts",
+    "direction-classifier.ts",
     "engine-singleton.ts",
     "grammar-view-helpers.ts",
     "gray-core.ts",
+    "gray-governance.ts",
     "hard-limits.ts",
     "hash-arena.ts",
     "index.ts",
@@ -426,8 +442,13 @@
     "lru-and-budget.ts",
     "pack-registry-loader.ts",
     "pack-validator.ts",
+    "proposal-gate.ts",
+    "proposal-store.ts",
+    "rollout-state-machine.ts",
     "rules-core.ts",
     "seed-packs.ts",
+    "self-learning-daemon.ts",
+    "self-learning-proposer.ts",
     "step-budget.ts",
     "structure-core.ts",
     "tokenizer-core.ts"

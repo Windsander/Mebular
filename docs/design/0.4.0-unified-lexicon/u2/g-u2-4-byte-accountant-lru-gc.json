@@ -145,7 +145,7 @@
         "roundTripEqual": true,
         "limitCode": "GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED",
         "bomb4CompressedBytes": 4098,
-        "limitElapsedMs": 4.13
+        "limitElapsedMs": 3.82
       }
     },
     {
@@ -156,10 +156,10 @@
         "compressedBytes": 260934,
         "uncompressedBombBytes": 268435456,
         "limitErrorCode": "GUNZIP_UNCOMPRESSED_LIMIT_EXCEEDED",
-        "elapsedMs": 4.83,
-        "rssBeforeBytes": 47271936,
-        "rssAfterBytes": 48836608,
-        "rssDeltaBytes": 1564672,
+        "elapsedMs": 3.83,
+        "rssBeforeBytes": 47394816,
+        "rssAfterBytes": 48857088,
+        "rssDeltaBytes": 1462272,
         "heapDeltaBytes": 292496
       }
     },
@@ -168,11 +168,11 @@
       "pass": true,
       "detail": {
         "exitCode": 0,
-        "base": 17843408,
-        "after1": 18268568,
-        "after2": 18543440,
-        "deltaBytes": 274872,
-        "after2MiB": 17.68,
+        "base": 17853296,
+        "after1": 18277888,
+        "after2": 18552376,
+        "deltaBytes": 274488,
+        "after2MiB": 17.69,
         "deltaMiB": 0.26,
         "hugeReason": "SCOPE_OR_TOKEN_CAP",
         "hugeCapped": true,
@@ -193,7 +193,7 @@
       "pass": true,
       "detail": {
         "error": "DUPLICATE_CANONICAL_PACK_REGISTRATION:zz-standby-dup@1.0.0@97ffd239374751cdda8ea60c3c3d0e725262c87b28df55057d647d18d7298edb",
-        "elapsedMs": 0.7
+        "elapsedMs": 0.68
       }
     },
     {
@@ -263,7 +263,7 @@
       "id": "budget-p1-2-lifecycle-100-duplicate-standby-fail-closed-bounded",
       "pass": true,
       "detail": {
-        "elapsedMs": 723.3,
+        "elapsedMs": 368.77,
         "standbyCompiled": 0,
         "fallbackReason": "ROLLBACK_TO_SEED:DUPLICATE_CANONICAL_PACK_REGISTRATION:zz-standby-dup@1.0.0@97ffd239374751cdda8ea60c3c3d0e725262c87b28df55057d647d18d7298edb",
         "residentBytes": 32300

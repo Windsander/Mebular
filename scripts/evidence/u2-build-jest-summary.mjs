@@ -36,7 +36,8 @@ const u2Raw = fs.existsSync(u2RawPath) ? JSON.parse(fs.readFileSync(u2RawPath, '
 const vrRaw = JSON.parse(fs.readFileSync(path.join(rawDir, 'jest-verify-runner.json'), 'utf8'));
 const intRaw = JSON.parse(fs.readFileSync(path.join(rawDir, 'jest-integration.json'), 'utf8'));
 const isU2File = (rel) => rel.includes('/evidence-u2-');
-const existing = suiteSummary(evRaw, (rel) => !isU2File(rel));
+const isU3File = (rel) => rel.includes('/evidence-u3-');
+const existing = suiteSummary(evRaw, (rel) => !isU2File(rel) && !isU3File(rel));
 const u2 = suiteSummary(u2Raw, isU2File);
 const vr = suiteSummary(vrRaw);
 const integration = suiteSummary(intRaw);

@@ -888,5 +888,13 @@
     "sidecarAllTsCount": 104,
     "sidecarDistAllFileCount": 416,
     "notFinalLayoutFreeze": true
+  },
+  "u3Refresh": {
+    "note": "U3 temporary K=25 count refresh only; N1 slice facts and protected pins unchanged.",
+    "lexiconModuleCountK": 25,
+    "sidecarAllTsCount": 111,
+    "sidecarDistAllFileCount": 444,
+    "notFinalLayoutFreeze": true,
+    "refreshedAt": "2026-12-29T02:14:45.585Z"
   }
 }

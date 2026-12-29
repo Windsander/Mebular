@@ -2,7 +2,7 @@
   "schemaVersion": "u2-verification-summary-v1",
   "branch": "feat/0.4-u2-pack-registry-loader",
   "baseCommit": "b39c191426d626153155b3f987eccc67e5dbf352",
-  "generatedAt": "2026-12-29T02:53:22.922Z",
+  "generatedAt": "2026-12-29T05:07:09.193Z",
   "temporaryLayout": {
     "status": "U2 TEMPORARY K=18 (not FREEZE-LAYOUT; final layout/counts frozen later)",
     "lexiconModuleCountK": 25,
@@ -157,9 +157,9 @@
   },
   "evidenceCommitSemantics": {
     "note": "Self-referential commit fields: verify-memory-extraction-manifest.json commit is recorded at generation time on a clean tree before this final evidence commit; clean-archive-verification.json commitSha is the code/evidence commit archived and tested (verify manifest commit); this summary is committed afterwards, so final branch evidence commit HEAD is reported separately by session.send and cannot embed its own commit sha without self-reference.",
-    "codeCommitTestedByCleanArchive": "cdcfd094e4aef5c60d989efa10ac454b3f50b45a",
-    "verifyManifestCommit": "cdcfd094e4aef5c60d989efa10ac454b3f50b45a",
-    "headAtSummaryGeneration": "cdcfd094e4aef5c60d989efa10ac454b3f50b45a",
+    "codeCommitTestedByCleanArchive": "e5961443103eff64d6b92bf721fd7bb592f7ed02",
+    "verifyManifestCommit": "e5961443103eff64d6b92bf721fd7bb592f7ed02",
+    "headAtSummaryGeneration": "e5961443103eff64d6b92bf721fd7bb592f7ed02",
     "finalEvidenceCommit": "reported separately in Chief session.send (cannot embed own commit sha without self-reference)",
     "codeHashConsistency": true
   },
@@ -310,7 +310,7 @@
     },
     "differential-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/differential-verification.json",
-      "sha256": "225c88a76a8170544cc4bb0ad636f69f5e9b8acaa11da928c5863a8a439130c1",
+      "sha256": "98bc8e65b225186d6f439f075bf323af172ab39d0442616851f6b999d82081ba",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-differential-verification-v1",
@@ -358,7 +358,7 @@
     },
     "verify-memory-extraction-manifest.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/verify-memory-extraction-manifest.json",
-      "sha256": "dcbd55ae88d3dee61bddf5507b3df62d63a371179bca2a19a4fc5fbbc07cf89b",
+      "sha256": "d32423315d6379b7ca74e0c5c9761d40da757a264567ce5407e46adf577aa9a6",
       "pass": true,
       "summary": {
         "schemaVersion": null,
@@ -370,7 +370,7 @@
     },
     "clean-archive-verification.json": {
       "path": "docs/design/0.4.0-unified-lexicon/u2/clean-archive-verification.json",
-      "sha256": "3308f58cab512f129851aa7e42908c0340340c4c060f1347a35522a3aefbc0f1",
+      "sha256": "7a5f0d4bc5deaf64cc2d80cc6803a95813836cbd6c5a620187951a0e1f7df242",
       "pass": true,
       "summary": {
         "schemaVersion": "u2-clean-archive-verification-v1",

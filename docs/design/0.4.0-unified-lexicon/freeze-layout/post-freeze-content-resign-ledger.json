@@ -56,7 +56,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/ingest.ts",
       "baseSha256AtFrozenRuntime": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf",
-      "approvedSha256": "8bf665f0c9f804e3f4e6e69d256a645305b15abe46c271f402595695c17dd97a",
+      "approvedSha256": "0dc4afecc1208ac2881a47d6637eaae050a2e7065a13fbbe0a05ed0b0b175eab",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -64,7 +64,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
       "baseSha256AtFrozenRuntime": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8",
-      "approvedSha256": "758cefe368ef33bc71fed4582272b90b3a0d1d257cf1c7f58d08752e787e4450",
+      "approvedSha256": "1ecfed22c593e2372775b3e8a5ff6b21e702d243aefb0cb8f32e8649cfeed830",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -72,7 +72,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox/codec.ts",
       "baseSha256AtFrozenRuntime": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88",
-      "approvedSha256": "a7995750307cbe2917a30c16cc3413d581bdc7fb4dea19dba18820048b233100",
+      "approvedSha256": "44881779a8ce4f0a3208ba0b8fe9587ced326dcfff8428ad879ef6c087aa081e",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -136,7 +136,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/settlement.ts",
       "baseSha256AtFrozenRuntime": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2",
-      "approvedSha256": "c65b72acab1366fe9e5e30cf7c408f183da80b0acae17216df94e132f5ba77d1",
+      "approvedSha256": "1b76e10c77f1643b35e66f1d5b66a65ba76ba571cc31b48f7629e83cb0f434ef",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -227,7 +227,7 @@
     },
     {
       "path": "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
-      "sha256": "cf271986a9032403d92dafe71bf6be6dd72eebbb2feb8a4499ffc55dd071c151",
+      "sha256": "6e63c62efd4831305a349ae0cfe415a91262985d6d4f06a0d64cbedf0b7a57da",
       "slice": "S2",
       "sliceOrder": 3
     },

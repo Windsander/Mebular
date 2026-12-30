@@ -125,7 +125,7 @@ const FROZEN_RUNTIME_COMMIT_SHA = RUNTIME_COMMIT_PIN;
 const FROZEN_RUNTIME_TREE_SHA = RUNTIME_TREE_PIN;
 const FROZEN_LAYOUT_MANIFEST_SHA256 = '6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d';
 const POST_FREEZE_LEDGER_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/post-freeze-content-resign-ledger.json';
-const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = 'c0d298fa02ac6f09b8eada87277837afb969465b59a56cd83b8465fa051851df';
+const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = 'bacadfce66b58bbfb4f38c7338a9598ff875ef8f528ef50a35e4c4d7461552a5';
 const P0_OVERLAY_META_FILES = Object.freeze([
   "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-negative-cases.json",
   "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json",

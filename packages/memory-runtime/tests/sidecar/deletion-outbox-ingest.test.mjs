@@ -673,6 +673,19 @@ const SRC_LIVE = `c_${'d'.repeat(40)}`;
 const SRC_SIB = `c_${'e'.repeat(40)}`;
 const SRC_ON_SHARED = `c_${'1'.repeat(40)}`;
 const SRC_ON_LIVE = `c_${'2'.repeat(40)}`;
+const B1_OPEN_VALID_TO = 9_999_999_999_999;
+
+function b1Extraction(overrides = {}) {
+  return {
+    batchId: 'b_old',
+    promptVersion: null,
+    schemaVersion: 'b1',
+    extractor: 'heuristic',
+    degraded: false,
+    fallbackReason: null,
+    ...overrides,
+  };
+}
 
 function b1Evidence(source, messageId = 'm_b1', role = 'user') {
   const contentHash = core.sha256Hex(`content:${messageId}`);
@@ -802,15 +815,19 @@ describe('G1 P1-1 outbox partial 409 fixpoint and schema audit', () => {
     };
     const itemA = {
       clientItemId: 'ci_a', domain: 'user', kind: 'fact', content: { a: 2 },
+      validFrom: 400, validTo: B1_OPEN_VALID_TO,
       provenance: {
         evidenceVersion: 1, at: 400, sourceChunkId: SRC_A, evidenceStatus: 'verified', trustScore: '0.8800',
+        confirmation: 'explicit', extraction: b1Extraction(),
         evidence: [b1Evidence(SRC_SHARED, 'm_shared', 'user')],
       },
     };
     const itemB = {
       clientItemId: 'ci_b', domain: 'user', kind: 'fact', content: { a: 3 },
+      validFrom: 400, validTo: B1_OPEN_VALID_TO,
       provenance: {
-        evidenceVersion: 1, at: 410, sourceChunkId: SRC_B, evidenceStatus: 'verified', trustScore: '0.8800',
+        evidenceVersion: 1, at: 400, sourceChunkId: SRC_B, evidenceStatus: 'verified', trustScore: '0.8800',
+        confirmation: 'explicit', extraction: b1Extraction(),
         evidence: [b1Evidence(SRC_B, 'm_b', 'user')],
       },
     };
@@ -1293,8 +1310,10 @@ describe('G1 P1-3 sibling rebatch restart and online detail partial', () => {
         { clientItemId: 'ci_sib_leg_live', domain: 'user', kind: 'fact', content: { a: 2 }, provenance: { at: 410 } },
         {
           clientItemId: 'ci_sib_b1_live', domain: 'user', kind: 'fact', content: { a: 3 },
+          validFrom: 400, validTo: B1_OPEN_VALID_TO,
           provenance: {
             evidenceVersion: 1, at: 420, sourceChunkId: SRC_SIB, evidenceStatus: 'verified', trustScore: '0.8800',
+            confirmation: 'explicit', extraction: b1Extraction(),
             evidence: [b1Evidence(SRC_SIB, 'm_sib_b1', 'user')],
           },
         },
@@ -1486,15 +1505,19 @@ describe('G1 P1-1 online write partial 409 B1 fixpoint', () => {
       },
       {
         clientItemId: 'ci_on_empty', domain: 'user', kind: 'fact', content: { a: 2 },
+        validFrom: 400, validTo: B1_OPEN_VALID_TO,
         provenance: {
           evidenceVersion: 1, at: 400, sourceChunkId: SRC_A,
+          evidenceStatus: 'verified', trustScore: '0.8800', confirmation: 'explicit', extraction: b1Extraction(),
           evidence: [b1Evidence(SRC_ON_SHARED, 'm_shared', 'user')],
         },
       },
       {
         clientItemId: 'ci_on_live', domain: 'user', kind: 'fact', content: { a: 3 },
+        validFrom: 400, validTo: B1_OPEN_VALID_TO,
         provenance: {
           evidenceVersion: 1, at: 410, sourceChunkId: SRC_ON_LIVE,
+          evidenceStatus: 'verified', trustScore: '0.8800', confirmation: 'explicit', extraction: b1Extraction(),
           evidence: [b1Evidence(SRC_ON_LIVE, 'm_live', 'user')],
         },
       },
@@ -1718,8 +1741,10 @@ describe('Chief REOPEN-01 R1/R2/R3 regressions', () => {
           },
           {
             clientItemId: 'ci_r1_b1_live', domain: 'user', kind: 'fact', content: { a: 3 },
+            validFrom: 400, validTo: B1_OPEN_VALID_TO,
             provenance: {
               evidenceVersion: 1, at: 420, sourceChunkId: SRC_SIB, evidenceStatus: 'verified', trustScore: '0.8800',
+              confirmation: 'explicit', extraction: b1Extraction(),
               evidence: [b1Evidence(SRC_SIB, 'm_r1_b1', 'user')],
             },
           },
@@ -2014,12 +2039,18 @@ describe('Chief REOPEN-01 R1/R2/R3 regressions', () => {
         },
         {
           clientItemId: 'ci_r3_w_bad', domain: 'user', kind: 'fact', content: { secret: 'BAD_EVIDENCE_BODY' },
-          provenance: { evidenceVersion: 1, at: 400, evidence: [{}] },
+          validFrom: 400, validTo: B1_OPEN_VALID_TO,
+          provenance: {
+            evidenceVersion: 1, at: 400, evidence: [{}],
+            confirmation: 'explicit', extraction: b1Extraction(),
+          },
         },
         {
           clientItemId: 'ci_r3_w_live', domain: 'user', kind: 'fact', content: { a: 3 },
+          validFrom: 400, validTo: B1_OPEN_VALID_TO,
           provenance: {
             evidenceVersion: 1, at: 410, sourceChunkId: SRC_LIVE, evidenceStatus: 'verified', trustScore: '0.8800',
+            confirmation: 'explicit', extraction: b1Extraction(),
             evidence: [b1Evidence(SRC_LIVE, 'm_r3_live', 'user')],
           },
         },
@@ -2221,5 +2252,706 @@ describe('Chief REOPEN-01 R1/R2/R3 regressions', () => {
     )).toBe(true);
     expect(childReq.rawBody).not.toContain('ci_r3_d_bad_spans');
     expect(childReq.rawBody).not.toContain('ci_r3_d_bad_refs');
+  });
+});
+
+
+function makeR4DetailClient() {
+  const client = {
+    tokenId: () => null,
+    post: async (endpoint, body) => {
+      const items = Array.isArray(body?.items) ? body.items : [];
+      if (items.some((item) => item.clientItemId === 'ci_r4_a')) {
+        throw new CapabilityClientError('deleted_tombstone_prevents_resurrection', 'deleted', { status: 409, retryable: false });
+      }
+      return {
+        data: {
+          created: items.length, duplicates: 0, failed: 0,
+          results: items.map((item) => ({
+            clientItemId: item.clientItemId,
+            domain: item.domain,
+            status: 'created',
+            id: `det_${item.clientItemId}`,
+          })),
+        },
+      };
+    },
+    detailGet: async ({ id }) => ({
+      data: {
+        detail: {
+          id, domain: 'user', detailKind: 'raw_chunk',
+          recordIds: ['rec_r4'], availability: ['available'],
+        },
+      },
+    }),
+  };
+  return client;
+}
+
+async function setupR4RebatchScenario() {
+  const nowRef = { value: 10_000 };
+  const now = () => nowRef.value;
+  const dir = tempDir();
+  const local = new SidecarLocalLayer({ root: dir, now });
+  await local.init();
+  await local.store.putStagingChunk('c', stagingChunk('rc_r4_a', 'deleted r4 A'));
+  await local.store.putStagingChunk('c', stagingChunk('rc_r4_b', 'surviving r4 B'));
+  writeLedger(dir, [committedRecord({ operationId: 'op_r4_a', clientItemId: 'ci_r4_a', deletedAt: 2000 })]);
+  await local.cache.set('extraction:v1:ext_r4', {
+    version: 1, id: 'ext_r4', status: 'pending', extractor: 'heuristic',
+    records: [], detailIds: [], warnings: [], degraded: false,
+    expiresAt: 1_000_000, createdAt: 1000, agentId: 'opencode', threadId: 't',
+    domain: 'user', stagingChunkIds: ['rc_r4_a', 'rc_r4_b'], rawChunkIds: ['rc_r4_a', 'rc_r4_b'],
+    messageIds: ['m1'], outboxIds: ['ob_r4_parent'],
+  }, { ttlMs: 990_000 });
+  const detailItem = (ci, text) => ({
+    clientItemId: ci, domain: 'user', detailKind: 'raw_chunk', recordIds: ['rec_r4'],
+    role: 'user', text, mime: 'text/plain',
+    provenance: { source: 'runtime', extractor: 'heuristic', at: 400 },
+  });
+  await local.outbox.enqueue({
+    id: 'ob_r4_parent',
+    requestId: 'req_r4_parent',
+    endpoint: '/detail',
+    method: 'POST',
+    body: {
+      requestId: 'req_r4_parent',
+      actor: { type: 'agent', agentId: 'opencode' },
+      op: 'write',
+      items: [detailItem('ci_r4_a', 'deleted r4 A'), detailItem('ci_r4_b', 'surviving r4 B')],
+    },
+    createdAt: 500,
+    meta: {
+      kind: 'detail',
+      domain: 'user',
+      stagingChunkIds: ['rc_r4_a', 'rc_r4_b'],
+      evidence: {
+        ci_r4_a: { stagingChunkIds: ['rc_r4_a'], messageIds: [] },
+        ci_r4_b: { stagingChunkIds: ['rc_r4_b'], messageIds: [] },
+      },
+      extractionIds: ['ext_r4'],
+      originCreatedAt: 400,
+      originExplicit: false,
+    },
+  });
+  const client = makeR4DetailClient();
+  const service = new IngestService({
+    config: defaultSidecarConfig(),
+    local,
+    client,
+    identity: { cloudId: 'c', profileId: 'p', hostId: 'h' },
+    deletionDataDir: dir,
+    now,
+  });
+  await service.init();
+  const makeReplayer = (localX, ingestX, extraOptions = {}) => new OutboxReplayer({
+    outbox: localX.outbox,
+    client,
+    now,
+    deletionMirror: ingestX.deletionMirror,
+    sleep: async () => undefined,
+    onDeletionRebatch: (parent, children, removedStagingIds) => (
+      ingestX.applyDeletionRebatch(parent, children, removedStagingIds)
+    ),
+    onDeletionSettled: (item) => ingestX.finalizeDeletedOutbox(item),
+    onSettled: (item, data) => ingestX.applyReplayedOutbox(item, data),
+    onComplete: async (item, outcome) => { await ingestX.finalizeReplayedOutbox(item, outcome); },
+    ...extraOptions,
+  });
+  return {
+    dir,
+    nowRef,
+    local,
+    service,
+    client,
+    makeReplayer,
+    replayer: makeReplayer(local, service),
+    markerPath: join(dir, 'deletion-staging-cleanup.json'),
+    replacedPath: join(dir, 'outbox', 'replaced', 'ob_r4_parent.json'),
+  };
+}
+
+describe('Chief REBUILD-01 R4 cleanup marker before replaceForDeletion', () => {
+  it('R4a: marker persistence failure fails before replaceForDeletion, preserves parent body/staging, and recovery replay completes normally', async () => {
+    const h = await setupR4RebatchScenario();
+    let failOnce = true;
+    const originalSave = h.service.saveDeletionStagingCleanupJobs.bind(h.service);
+    h.service.saveDeletionStagingCleanupJobs = (jobs) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('injected marker write failure');
+      }
+      return originalSave(jobs);
+    };
+    const first = await h.replayer.replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 1, dead: 0, remaining: 1 });
+    expect(first.errors[0]).toMatchObject({ code: 'staging_cleanup_failed', retryable: true });
+    expect(existsSync(h.markerPath)).toBe(false);
+    expect(existsSync(h.replacedPath)).toBe(false);
+    const active = await h.local.outbox.list();
+    expect(active).toHaveLength(1);
+    expect(active[0].id).toBe('ob_r4_parent');
+    expect(active[0].body.items.map((item) => item.clientItemId)).toEqual(['ci_r4_a', 'ci_r4_b']);
+    expect(active[0].meta.stagingChunkIds).toEqual(['rc_r4_a', 'rc_r4_b']);
+    expect((await h.local.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id).sort())
+      .toEqual(['rc_r4_a', 'rc_r4_b']);
+    const extBefore = await h.local.cache.get('extraction:v1:ext_r4');
+    expect(extBefore.stagingChunkIds).toEqual(['rc_r4_a', 'rc_r4_b']);
+    expect(extBefore.outboxIds).toEqual(['ob_r4_parent']);
+
+    h.nowRef.value = 20_000;
+    const second = await h.replayer.replayOnce();
+    expect(second).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(existsSync(h.markerPath)).toBe(false);
+    const replaced = JSON.parse(readFileSync(h.replacedPath, 'utf8'));
+    expect(replaced).toMatchObject({ state: 'replaced', body: {}, replacedReason: 'deletion_rebatch' });
+    const activeAfter = await h.local.outbox.list();
+    expect(activeAfter).toHaveLength(1);
+    const child = activeAfter[0];
+    expect(child.body.items.map((item) => item.clientItemId)).toEqual(['ci_r4_b']);
+    expect(child.meta.stagingChunkIds).toEqual(['rc_r4_b']);
+    expect((await h.local.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id))
+      .toEqual(['rc_r4_b']);
+    const extMid = await h.local.cache.get('extraction:v1:ext_r4');
+    expect(extMid).toMatchObject({
+      status: 'pending', stagingChunkIds: ['rc_r4_b'], rawChunkIds: ['rc_r4_b'],
+    });
+    expect(extMid.outboxIds).toEqual([child.id]);
+
+    h.nowRef.value = 30_000;
+    const third = await h.replayer.replayOnce();
+    expect(third).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+    expect(await h.local.store.countStagingChunks({ includeExpired: true })).toBe(0);
+    const extDone = await h.local.cache.get('extraction:v1:ext_r4');
+    expect(extDone.status).toBe('completed');
+    expect(extDone.outboxIds).toEqual([child.id]);
+    expect(existsSync(h.markerPath)).toBe(false);
+  });
+
+  it('R4b-pre: prepare-only marker (crash before replaceForDeletion) is discarded idempotently on restart; normal replay then completes', async () => {
+    const h = await setupR4RebatchScenario();
+    const parent = await h.local.outbox.get('ob_r4_parent');
+    await h.service.persistDeletionRebatchJob(
+      parent,
+      [{ id: 'ob_r4_child_probe', meta: { stagingChunkIds: ['rc_r4_b'] } }],
+      ['rc_r4_a'],
+    );
+    expect(existsSync(h.markerPath)).toBe(true);
+    const marker = JSON.parse(readFileSync(h.markerPath, 'utf8'));
+    expect(marker.jobs[0]).toMatchObject({
+      parentId: 'ob_r4_parent',
+      childIds: ['ob_r4_child_probe'],
+      stagingIds: ['rc_r4_a'],
+    });
+
+    const local2 = new SidecarLocalLayer({ root: h.dir, now: () => h.nowRef.value });
+    await local2.init();
+    const client2 = makeR4DetailClient();
+    const service2 = new IngestService({
+      config: defaultSidecarConfig(),
+      local: local2,
+      client: client2,
+      identity: { cloudId: 'c', profileId: 'p', hostId: 'h' },
+      deletionDataDir: h.dir,
+      now: () => h.nowRef.value,
+    });
+    await service2.init();
+    expect(existsSync(h.markerPath)).toBe(false);
+    const active = await local2.outbox.list();
+    expect(active).toHaveLength(1);
+    expect(active[0].id).toBe('ob_r4_parent');
+    expect(active[0].body.items).toHaveLength(2);
+    expect((await local2.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id).sort())
+      .toEqual(['rc_r4_a', 'rc_r4_b']);
+    const ext = await local2.cache.get('extraction:v1:ext_r4');
+    expect(ext.stagingChunkIds).toEqual(['rc_r4_a', 'rc_r4_b']);
+    expect(ext.outboxIds).toEqual(['ob_r4_parent']);
+
+    h.nowRef.value = 20_000;
+    const replayer2 = h.makeReplayer(local2, service2);
+    // 新 service/client 需共享同一 client2 时重建 replayer，确保 detailGet 来自同一对象。
+    const replayer3 = new OutboxReplayer({
+      outbox: local2.outbox,
+      client: client2,
+      now: () => h.nowRef.value,
+      deletionMirror: service2.deletionMirror,
+      sleep: async () => undefined,
+      onDeletionRebatch: (parentItem, children, removedStagingIds) => (
+        service2.applyDeletionRebatch(parentItem, children, removedStagingIds)
+      ),
+      onDeletionSettled: (item) => service2.finalizeDeletedOutbox(item),
+      onSettled: (item, data) => service2.applyReplayedOutbox(item, data),
+      onComplete: async (item, outcome) => { await service2.finalizeReplayedOutbox(item, outcome); },
+    });
+    void replayer2;
+    const r1 = await replayer3.replayOnce();
+    expect(r1).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(existsSync(h.markerPath)).toBe(false);
+    const activeAfter = await local2.outbox.list();
+    expect(activeAfter).toHaveLength(1);
+    expect(activeAfter[0].body.items.map((item) => item.clientItemId)).toEqual(['ci_r4_b']);
+    expect((await local2.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id))
+      .toEqual(['rc_r4_b']);
+    const extMid = await local2.cache.get('extraction:v1:ext_r4');
+    expect(extMid).toMatchObject({
+      status: 'pending', stagingChunkIds: ['rc_r4_b'], rawChunkIds: ['rc_r4_b'],
+    });
+    expect(extMid.outboxIds).toEqual([activeAfter[0].id]);
+    const r2 = await replayer3.replayOnce();
+    expect(r2).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+    expect(await local2.store.countStagingChunks({ includeExpired: true })).toBe(0);
+    expect((await local2.cache.get('extraction:v1:ext_r4')).status).toBe('completed');
+  });
+
+  it('R4b-post: marker persisted before replace survives crash after replace before cleanup; restart init retries extraction/staging and child settles with 0 residue', async () => {
+    const h = await setupR4RebatchScenario();
+    const crashReplayer = h.makeReplayer(h.local, h.service, {
+      onDeletionRebatchPrepare: (parent, children, removedStagingIds) => (
+        h.service.persistDeletionRebatchJob(parent, children, removedStagingIds)
+      ),
+      onDeletionRebatch: undefined,
+    });
+    const first = await crashReplayer.replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(existsSync(h.markerPath)).toBe(true);
+    const marker = JSON.parse(readFileSync(h.markerPath, 'utf8'));
+    expect(marker.jobs).toHaveLength(1);
+    expect(marker.jobs[0]).toMatchObject({
+      parentId: 'ob_r4_parent',
+      stagingIds: ['rc_r4_a'],
+      extractionRecons: [
+        {
+          extractionId: 'ext_r4',
+          parentId: 'ob_r4_parent',
+          survivingStagingIds: ['rc_r4_b'],
+        },
+      ],
+    });
+    expect(existsSync(h.replacedPath)).toBe(true);
+    const activeAfterCrash = await h.local.outbox.list();
+    expect(activeAfterCrash).toHaveLength(1);
+    const child = activeAfterCrash[0];
+    expect(marker.jobs[0].childIds).toEqual([child.id]);
+    expect(child.body.items.map((item) => item.clientItemId)).toEqual(['ci_r4_b']);
+    expect((await h.local.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id).sort())
+      .toEqual(['rc_r4_a', 'rc_r4_b']);
+    const extBeforeRestart = await h.local.cache.get('extraction:v1:ext_r4');
+    expect(extBeforeRestart.stagingChunkIds).toEqual(['rc_r4_a', 'rc_r4_b']);
+    expect(extBeforeRestart.outboxIds).toEqual(['ob_r4_parent']);
+
+    h.nowRef.value = 20_000;
+    const local2 = new SidecarLocalLayer({ root: h.dir, now: () => h.nowRef.value });
+    await local2.init();
+    const client2 = makeR4DetailClient();
+    const service2 = new IngestService({
+      config: defaultSidecarConfig(),
+      local: local2,
+      client: client2,
+      identity: { cloudId: 'c', profileId: 'p', hostId: 'h' },
+      deletionDataDir: h.dir,
+      now: () => h.nowRef.value,
+    });
+    await service2.init();
+    expect(existsSync(h.markerPath)).toBe(false);
+    expect((await local2.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id))
+      .toEqual(['rc_r4_b']);
+    const extAfterInit = await local2.cache.get('extraction:v1:ext_r4');
+    expect(extAfterInit).toMatchObject({
+      status: 'pending', stagingChunkIds: ['rc_r4_b'], rawChunkIds: ['rc_r4_b'],
+    });
+    expect(extAfterInit.outboxIds).toEqual([child.id]);
+    expect(extAfterInit.outboxIds).not.toContain('ob_r4_parent');
+    const replayer2 = new OutboxReplayer({
+      outbox: local2.outbox,
+      client: client2,
+      now: () => h.nowRef.value,
+      deletionMirror: service2.deletionMirror,
+      sleep: async () => undefined,
+      onDeletionRebatch: (parentItem, children, removedStagingIds) => (
+        service2.applyDeletionRebatch(parentItem, children, removedStagingIds)
+      ),
+      onDeletionSettled: (item) => service2.finalizeDeletedOutbox(item),
+      onSettled: (item, data) => service2.applyReplayedOutbox(item, data),
+      onComplete: async (item, outcome) => { await service2.finalizeReplayedOutbox(item, outcome); },
+    });
+    const second = await replayer2.replayOnce();
+    expect(second).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+    expect(await local2.store.countStagingChunks({ includeExpired: true })).toBe(0);
+    expect((await local2.cache.get('extraction:v1:ext_r4')).status).toBe('completed');
+    expect(existsSync(h.markerPath)).toBe(false);
+  });
+
+  it('R4b-fake: impossible marker job without replacement evidence is discarded without touching staging or extraction', async () => {
+    const dir = tempDir();
+    const local = new SidecarLocalLayer({ root: dir, now: () => 10_000 });
+    await local.init();
+    await local.store.putStagingChunk('c', stagingChunk('rc_fake', 'fake job staging'));
+    const markerPath = join(dir, 'deletion-staging-cleanup.json');
+    writeFileSync(markerPath, JSON.stringify({
+      version: 1,
+      jobs: [{
+        id: 'cl_fake', parentId: 'ob_missing', childIds: ['ob_child_missing'],
+        stagingIds: ['rc_fake'], excludeOutboxIds: [], excludeExtractionIds: [],
+        extractionRecons: [{
+          extractionId: 'ext_missing', parentId: 'ob_missing',
+          childIds: ['ob_child_missing'], survivingStagingIds: [],
+        }],
+        createdAt: 1000,
+      }],
+    }), { mode: 0o600 });
+    const service = new IngestService({
+      config: defaultSidecarConfig(),
+      local,
+      client: null,
+      identity: { cloudId: 'c', profileId: 'p', hostId: 'h' },
+      deletionDataDir: dir,
+      now: () => 10_000,
+    });
+    await service.init();
+    expect(existsSync(markerPath)).toBe(false);
+    expect((await local.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id))
+      .toEqual(['rc_fake']);
+  });
+
+  it('R4c: replaceForDeletion failure after marker persist aborts marker and keeps parent active/body; next replay succeeds', async () => {
+    const h = await setupR4RebatchScenario();
+    let failReplace = true;
+    h.local.outbox.deletionReplacementFault = (phase) => {
+      if (failReplace && phase === 'children-written') throw new Error('injected replace failure');
+    };
+    const replayer = h.makeReplayer(h.local, h.service, {
+      onDeletionRebatchPrepare: (parent, children, removedStagingIds) => (
+        h.service.persistDeletionRebatchJob(parent, children, removedStagingIds)
+      ),
+      onDeletionRebatchAbort: (parent) => h.service.abortDeletionRebatchJob(parent.id),
+    });
+    const first = await replayer.replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 1, dead: 0, remaining: 1 });
+    expect(existsSync(h.markerPath)).toBe(false);
+    expect(existsSync(h.replacedPath)).toBe(false);
+    const active = await h.local.outbox.list();
+    expect(active).toHaveLength(1);
+    expect(active[0].id).toBe('ob_r4_parent');
+    expect(active[0].body.items).toHaveLength(2);
+    expect((await h.local.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id).sort())
+      .toEqual(['rc_r4_a', 'rc_r4_b']);
+
+    failReplace = false;
+    h.nowRef.value = 20_000;
+    const second = await replayer.replayOnce();
+    expect(second).toMatchObject({ settled: 0, retried: 0, dead: 0, remaining: 1 });
+    expect(existsSync(h.markerPath)).toBe(false);
+    const activeAfter = await h.local.outbox.list();
+    expect(activeAfter).toHaveLength(1);
+    expect(activeAfter[0].body.items.map((item) => item.clientItemId)).toEqual(['ci_r4_b']);
+    expect((await h.local.store.listStagingChunks({ includeExpired: true })).map((entry) => entry.id))
+      .toEqual(['rc_r4_b']);
+    const ext = await h.local.cache.get('extraction:v1:ext_r4');
+    expect(ext).toMatchObject({ status: 'pending', stagingChunkIds: ['rc_r4_b'] });
+    expect(ext.outboxIds).toEqual([activeAfter[0].id]);
+  });
+});
+
+
+function makeLegalB1WriteItem(ci, source, contentValue = 'ok') {
+  return {
+    clientItemId: ci,
+    domain: 'user',
+    kind: 'fact',
+    content: { a: contentValue },
+    validFrom: 400,
+    validTo: B1_OPEN_VALID_TO,
+    provenance: {
+      source: 'runtime',
+      extractor: 'heuristic',
+      model: null,
+      agentId: 'opencode',
+      agentName: null,
+      threadId: 'th',
+      messageIds: ['m_r3res'],
+      rawChunkIds: [],
+      confirmation: 'explicit',
+      evidenceVersion: 1,
+      evidenceStatus: 'verified',
+      trustScore: '0.8800',
+      at: 400,
+      sourceChunkId: source,
+      extraction: b1Extraction(),
+      evidence: [b1Evidence(source, 'm_r3res', 'user')],
+    },
+  };
+}
+
+async function runR3ResidualCase({ withBad, mutateBad, expectedReason, secretHex }) {
+  const { dir, outboxRoot, outbox } = await makeOutbox();
+  writeLedger(dir, [committedRecord({ operationId: 'op_r3r_dead', clientItemId: 'ci_r3r_dead', deletedAt: 2000 })]);
+  const secretPath = join(dir, 'provenance-attestation-secret');
+  writeFileSync(secretPath, secretHex, { mode: 0o600 });
+  try { chmodSync(secretPath, 0o600); } catch { /* ignore */ }
+  const mirror = createSidecarDeletionMirror({ dataDir: dir });
+  const good = makeLegalB1WriteItem('ci_r3r_good', SRC_LIVE, 'good-body');
+  const bad = makeLegalB1WriteItem('ci_r3r_bad', SRC_B, 'BAD_BODY_R3R');
+  if (withBad && mutateBad) mutateBad(bad);
+  const items = [
+    {
+      clientItemId: 'ci_r3r_dead', domain: 'user', kind: 'fact', content: { a: 0 },
+      provenance: { at: 400, sourceChunkId: SRC_SHARED },
+    },
+    ...(withBad ? [bad] : []),
+    good,
+  ];
+  await outbox.enqueue(writeItem({
+    id: `ob_r3r_${withBad ? 'stress' : 'control'}`,
+    requestId: `req_r3r_${withBad ? 'stress' : 'control'}`,
+    items,
+    meta: {
+      stagingChunkIds: ['st_r3r_dead', 'st_r3r_good'],
+      evidence: {
+        ci_r3r_dead: { stagingChunkIds: ['st_r3r_dead'], messageIds: [] },
+        ci_r3r_good: { stagingChunkIds: ['st_r3r_good'], messageIds: [] },
+      },
+    },
+  }));
+  let calls = 0;
+  const server = await startJsonServer(({ body }) => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        status: 409,
+        body: { ok: false, error: { code: 'deleted_tombstone_prevents_resurrection', message: 'deleted', retryable: false } },
+      };
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true, requestId: 'req_server', capabilityVersion: 1,
+        data: {
+          created: body.items.length, duplicates: 0, failed: 0, partial: false,
+          results: body.items.map((item) => ({
+            clientItemId: item.clientItemId, status: 'created', id: `rec_${item.clientItemId}`,
+          })),
+        },
+      },
+    };
+  });
+  const client = new CapabilityClient({
+    baseUrl: server.baseUrl,
+    token: 'cap-token',
+    retries: 0,
+    enableProvenanceAttestation: true,
+    attestationSecretPath: secretPath,
+    now: () => 10_000,
+  });
+  const replayer = new OutboxReplayer({
+    outbox, client, now: () => 10_000, deletionMirror: mirror, sleep: async () => undefined,
+  });
+  const first = await replayer.replayOnce();
+  expect(first).toMatchObject({ settled: 0, retried: 0, dead: 0 });
+  const active = await outbox.list();
+  expect(active).toHaveLength(1);
+  const child = active[0];
+  expect(child.body.items.map((item) => item.clientItemId)).toEqual(['ci_r3r_good']);
+  expect(JSON.stringify(child.body)).not.toContain('BAD_BODY_R3R');
+  const auditFile = join(outboxRoot, 'deletion-rebatch-audit.jsonl');
+  if (withBad) {
+    expect(child.meta.deletionRebatchAudit).toEqual([
+      { index: 1, clientItemId: 'ci_r3r_bad', reason: expectedReason },
+    ]);
+    const replaced = JSON.parse(readFileSync(join(outboxRoot, 'replaced', `ob_r3r_stress.json`), 'utf8'));
+    expect(replaced.deletionRebatchAudit).toEqual([
+      { index: 1, clientItemId: 'ci_r3r_bad', reason: expectedReason },
+    ]);
+    const auditText = readFileSync(auditFile, 'utf8');
+    expect(auditText).not.toContain('BAD_BODY_R3R');
+  } else {
+    expect(child.meta.deletionRebatchAudit).toBeUndefined();
+    expect(existsSync(auditFile)).toBe(false);
+  }
+  const second = await replayer.replayOnce();
+  expect(second).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+  expect(await outbox.list()).toEqual([]);
+  expect(await outbox.deadStats()).toMatchObject({ items: 0 });
+  expect(server.requests).toHaveLength(2);
+  const childReq = server.requests[1];
+  expect(childReq.body.items.map((item) => item.clientItemId)).toEqual(['ci_r3r_good']);
+  expect(verifyAttestation(
+    childReq.headers['x-mebular-provenance-attestation'],
+    childReq.rawBody,
+    Buffer.from(secretHex, 'hex'),
+    '/write',
+    childReq.headers['idempotency-key'],
+  )).toBe(true);
+}
+
+describe('Chief ADDENDUM R3 residual field/constraint validation', () => {
+  it('R3-residual: five field variants each paired with control and legal sibling are dropped with audit; legal sibling replays with real HMAC', async () => {
+    const variants = [
+      {
+        label: 'dupEvidence',
+        reason: 'b1_evidence_duplicate',
+        mutate: (bad) => {
+          bad.provenance.evidence.push(JSON.parse(JSON.stringify(bad.provenance.evidence[0])));
+        },
+      },
+      {
+        label: 'badValidTo',
+        reason: 'b1_valid_to_invalid',
+        mutate: (bad) => { bad.validTo = 12345; },
+      },
+      {
+        label: 'badExtractor',
+        reason: 'b1_extraction_extractor_invalid',
+        mutate: (bad) => { bad.provenance.extraction.extractor = 'bogus-extractor'; },
+      },
+      {
+        label: 'topConfirmationMismatch',
+        reason: 'confirmation_mismatch',
+        mutate: (bad) => { bad.confirmation = 'none'; },
+      },
+      {
+        label: 'evidenceStatusVerifiedWithSummary',
+        reason: 'b1_evidence_status_invalid',
+        mutate: (bad) => {
+          bad.provenance.evidenceStatus = 'verified';
+          bad.provenance.evidence = [{
+            ...bad.provenance.evidence[0],
+            quoteKind: 'summary',
+            verification: 'summary_only',
+            quoteHash: null,
+          }];
+        },
+      },
+    ];
+    for (let i = 0; i < variants.length; i += 1) {
+      const variant = variants[i];
+      const secretHex = `${(i + 5).toString(16).padStart(2, '0')}`.repeat(32);
+      await runR3ResidualCase({ withBad: false, secretHex });
+      await runR3ResidualCase({
+        withBad: true,
+        mutateBad: variant.mutate,
+        expectedReason: variant.reason,
+        secretHex,
+      });
+    }
+  });
+
+  it('R3-residual natural public completeExtraction offline queue → tombstone 409 → bad validTo dropped audited, good sibling delivered', async () => {
+    const dir = tempDir();
+    const local = new SidecarLocalLayer({ root: dir, now: () => Date.now() });
+    await local.init();
+    let stage = 'offline';
+    let deadCi = '';
+    const server = await startJsonServer(({ body }) => {
+      if (stage === 'offline') {
+        return {
+          status: 503,
+          body: { ok: false, error: { code: 'capability_unavailable', message: 'offline', retryable: true } },
+        };
+      }
+      const items = Array.isArray(body?.items) ? body.items : [];
+      if (deadCi && items.some((item) => item.clientItemId === deadCi)) {
+        return {
+          status: 409,
+          body: { ok: false, error: { code: 'deleted_tombstone_prevents_resurrection', message: 'deleted', retryable: false } },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true, requestId: 'req_server', capabilityVersion: 1,
+          data: {
+            created: items.length, duplicates: 0, failed: 0, partial: false,
+            results: items.map((item) => ({
+              clientItemId: item.clientItemId, status: 'created', id: `rec_${item.clientItemId}`,
+            })),
+          },
+        },
+      };
+    });
+    const client = new CapabilityClient({
+      baseUrl: server.baseUrl, token: 'cap-token', retries: 0, retryDelayMs: 0, now: () => Date.now(),
+    });
+    const service = new IngestService({
+      config: defaultSidecarConfig(),
+      local,
+      client,
+      identity: { cloudId: 'c', profileId: 'p', hostId: 'h' },
+      deletionDataDir: dir,
+      now: () => Date.now(),
+    });
+    await service.init();
+    const pending = await service.ingest({
+      requestId: 'req_nat_offline',
+      agentId: 'opencode',
+      threadId: 'th_nat_offline',
+      extractor: 'host',
+      chunks: [{ role: 'user', text: 'NAT离线抽取原文', messageId: 'm_nat_offline', chunkIndex: 0 }],
+    });
+    expect(pending.status).toBe(202);
+    expect(pending.data.extraction.status).toBe('pending');
+    const completed = await service.completeExtraction(pending.data.extraction.id, [
+      {
+        kind: 'fact', domain: 'default',
+        content: { subject: 'nat-tomb-target', predicate: 'has', object: 'NAT-TOMB-TARGET-OBJ' },
+      },
+      {
+        kind: 'fact', domain: 'default',
+        content: { subject: 'nat-bad-validto', predicate: 'has', object: 'NAT-BAD-VALIDTO-OBJ' },
+        validTo: 12345,
+      },
+      {
+        kind: 'fact', domain: 'default',
+        content: { subject: 'nat-good-sibling', predicate: 'has', object: 'NAT-GOOD-SIBLING-OBJ' },
+      },
+    ]);
+    expect(completed.queued).toBe(true);
+    const queued = await local.outbox.list();
+    expect(queued).toHaveLength(1);
+    const parent = queued[0];
+    expect(parent.body.items).toHaveLength(3);
+    const badQueued = parent.body.items.find((item) => item.content?.object === 'NAT-BAD-VALIDTO-OBJ');
+    expect(badQueued).toBeTruthy();
+    expect(badQueued.validTo).toBe(12345);
+    expect(badQueued.validFrom ?? null).toBeNull();
+    deadCi = parent.body.items.find((item) => item.content?.object === 'NAT-TOMB-TARGET-OBJ')?.clientItemId ?? '';
+    expect(deadCi).toMatch(/^cand_/);
+    const goodCi = parent.body.items.find((item) => item.content?.object === 'NAT-GOOD-SIBLING-OBJ')?.clientItemId ?? '';
+    const badCi = badQueued.clientItemId;
+    writeLedger(dir, [committedRecord({
+      operationId: 'op_nat_dead', clientItemId: deadCi, domain: 'default', deletedAt: 2000,
+    })]);
+
+    stage = 'online';
+    const replayer = new OutboxReplayer({
+      outbox: local.outbox,
+      client,
+      now: () => Date.now(),
+      deletionMirror: service.deletionMirror,
+      sleep: async () => undefined,
+    });
+    const first = await replayer.replayOnce();
+    expect(first).toMatchObject({ settled: 0, retried: 0, dead: 0 });
+    const active = await local.outbox.list();
+    expect(active).toHaveLength(1);
+    const child = active[0];
+    expect(child.body.items.map((item) => item.clientItemId)).toEqual([goodCi]);
+    expect(JSON.stringify(child.body)).not.toContain('NAT-BAD-VALIDTO-OBJ');
+    const auditText = readFileSync(join(dir, 'outbox', 'deletion-rebatch-audit.jsonl'), 'utf8');
+    expect(auditText).not.toContain('NAT-BAD-VALIDTO-OBJ');
+    expect(JSON.parse(auditText.trim().split('\n')[0]).entries).toEqual([
+      { index: 1, clientItemId: badCi, reason: 'valid_to_before_valid_from' },
+    ]);
+    const second = await replayer.replayOnce();
+    expect(second).toMatchObject({ settled: 1, retried: 0, dead: 0, remaining: 0 });
+    expect(await local.outbox.list()).toEqual([]);
+    expect(await local.outbox.deadStats()).toMatchObject({ items: 0 });
+    const childRequests = server.requests.filter((req) => (
+      Array.isArray(req.body?.items) && req.body.items.some((item) => item.clientItemId === goodCi)
+    ));
+    expect(childRequests.length).toBeGreaterThan(0);
+    const lastGoodRequest = childRequests[childRequests.length - 1];
+    expect(lastGoodRequest.body.items.map((item) => item.clientItemId)).toEqual([goodCi]);
+    expect(lastGoodRequest.body.items.some((item) => item.clientItemId === badCi)).toBe(false);
+    expect(lastGoodRequest.body.items.some((item) => item.clientItemId === deadCi)).toBe(false);
   });
 });

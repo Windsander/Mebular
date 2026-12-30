@@ -568,6 +568,10 @@ export class SettlementRuntime {
       outbox: options.local.outbox,
       client: options.client,
       deletionMirror: this.ingest.deletionMirror,
+      onDeletionRebatchPrepare: (parent, children, removedStagingIds) => (
+        this.ingest.persistDeletionRebatchJob(parent, children, removedStagingIds)
+      ),
+      onDeletionRebatchAbort: (parent) => this.ingest.abortDeletionRebatchJob(parent.id),
       onDeletionRebatch: (parent, children, removedStagingIds) => (
         this.ingest.applyDeletionRebatch(parent, children, removedStagingIds)
       ),

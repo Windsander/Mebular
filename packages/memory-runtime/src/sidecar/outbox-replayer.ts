@@ -95,6 +95,14 @@ export interface OutboxReplayerOptions {
   lifecycle?: LifecycleGate | null;
   /** S2：只读删除账本镜像（409 刷新/分类/preflight）。 */
   deletionMirror?: SidecarDeletionMirrorStore | null;
+  /** S2 R4：replaceForDeletion 前持久化 cleanup/extraction 对账 marker；失败则不替换父项（fail-closed retry）。 */
+  onDeletionRebatchPrepare?: (
+    parent: OutboxItem,
+    children: readonly DeletionRebatchChild[],
+    removedStagingIds: readonly string[],
+  ) => void | Promise<void>;
+  /** S2 R4：replaceForDeletion 失败且父项仍 active 时撤回预持久化 marker（幂等；失败由 stale-job 清理兜底）。 */
+  onDeletionRebatchAbort?: (parent: OutboxItem) => void | Promise<void>;
   /** S2 部分 409 rebatch 后更新 extraction/清理已删 staging；失败返回 retry。 */
   onDeletionRebatch?: (
     parent: OutboxItem,
@@ -280,6 +288,12 @@ export class OutboxReplayer {
   ) => void | boolean | Promise<void | boolean>;
   private readonly lifecycle: LifecycleGate | null;
   private readonly deletionMirror: SidecarDeletionMirrorStore | null;
+  private readonly onDeletionRebatchPrepare?: (
+    parent: OutboxItem,
+    children: readonly DeletionRebatchChild[],
+    removedStagingIds: readonly string[],
+  ) => void | Promise<void>;
+  private readonly onDeletionRebatchAbort?: (parent: OutboxItem) => void | Promise<void>;
   private readonly onDeletionRebatch?: (
     parent: OutboxItem,
     children: readonly OutboxItem[],
@@ -318,6 +332,8 @@ export class OutboxReplayer {
     this.onComplete = options.onComplete;
     this.lifecycle = options.lifecycle ?? null;
     this.deletionMirror = options.deletionMirror ?? null;
+    this.onDeletionRebatchPrepare = options.onDeletionRebatchPrepare;
+    this.onDeletionRebatchAbort = options.onDeletionRebatchAbort;
     this.onDeletionRebatch = options.onDeletionRebatch;
     this.onDeletionSettled = options.onDeletionSettled;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => {
@@ -989,7 +1005,7 @@ export class OutboxReplayer {
       if (!mirror.available || mirror.ledgerState === 'unavailable') {
         return retryFailure('deletion_ledger_unavailable', '删除账本不可用', 503, true);
       }
-      const plan = classifyReplayDeletionPlan(mirror, leased);
+      const plan = classifyReplayDeletionPlan(mirror, leased, this.now());
       if (plan.mirrorUnavailable) {
         return retryFailure('deletion_ledger_unavailable', '删除账本不可用', 503, true);
       }
@@ -1067,6 +1083,29 @@ export class OutboxReplayer {
           error: view,
         };
       }
+      // R4：replaceForDeletion 之前先持久化 cleanup/extraction 对账 job（marker 失败则不替换父项）。
+      // 兼容旧单回调接线：无 prepare 回调时先以候选 children 调用 onDeletionRebatch，由
+      // applyDeletionRebatch 依据 parent 仍 active 识别 prepare 阶段（仅落 marker）。
+      if (this.onDeletionRebatchPrepare || this.onDeletionRebatch) {
+        try {
+          if (this.onDeletionRebatchPrepare) {
+            await this.onDeletionRebatchPrepare(leased, children, plan.removedStagingIds);
+          } else {
+            await this.onDeletionRebatch?.(
+              leased,
+              children as unknown as OutboxItem[],
+              plan.removedStagingIds,
+            );
+          }
+        } catch (prepareError) {
+          const code = prepareError instanceof SidecarSettlementError
+            ? prepareError.code
+            : prepareError instanceof LocalLayerError
+              ? prepareError.code
+              : 'staging_cleanup_failed';
+          return retryFailure(code, 'deletion rebatch marker 持久化失败，未替换父项，保持 retry', 503, true);
+        }
+      }
       let result;
       try {
         result = await replaceForDeletion(host, leased.id, children, {
@@ -1075,6 +1114,11 @@ export class OutboxReplayer {
           ...(plan.audit.length > 0 ? { audit: plan.audit } : {}),
         });
       } catch (replaceError) {
+        // 仅当父项仍 active（未退休）时撤回预持久化 marker；若父项已 replaced 则保留 marker 供重试。
+        const activeAfterFailure = await this.outbox.get(leased.id).catch(() => null);
+        if (activeAfterFailure) {
+          try { await this.onDeletionRebatchAbort?.(leased); } catch { /* stale job 由 retry 状态校验丢弃 */ }
+        }
         const code = replaceError instanceof LocalLayerError ? replaceError.code : 'storage_full';
         const view: ReplayErrorView = {
           code,
@@ -1098,7 +1142,13 @@ export class OutboxReplayer {
           error: view,
         };
       }
-      if (result.outcome === 'skipped') return { outcome: 'skipped' };
+      if (result.outcome === 'skipped') {
+        const activeAfterSkip = await this.outbox.get(leased.id).catch(() => null);
+        if (activeAfterSkip) {
+          try { await this.onDeletionRebatchAbort?.(leased); } catch { /* stale job 由 retry 状态校验丢弃 */ }
+        }
+        return { outcome: 'skipped' };
+      }
       try {
         await this.onDeletionRebatch?.(leased, result.children, plan.removedStagingIds);
       } catch (callbackError) {
@@ -1398,6 +1448,7 @@ interface ReplayDeletionPlan {
 function classifyReplayDeletionPlan(
   mirror: SidecarDeletionMirrorStore,
   item: OutboxItem,
+  now: number,
 ): ReplayDeletionPlan {
   const empty: ReplayDeletionPlan = {
     mirrorUnavailable: false,
@@ -1420,6 +1471,7 @@ function classifyReplayDeletionPlan(
     endpoint,
     items,
     item,
+    now,
     mirror: {
       available: mirror.available,
       ledgerState: mirror.ledgerState,

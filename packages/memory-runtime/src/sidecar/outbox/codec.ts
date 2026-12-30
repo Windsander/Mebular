@@ -421,6 +421,7 @@ const B1_REF_ALLOWED_KEYS = new Set([
   'recordId', 'sourceChunkId', 'messageId', 'role', 'quoteHash', 'quoteLength',
 ]);
 const B1_ALLOWED_ROLES = new Set(['user', 'assistant']);
+const B1_OPEN_VALID_TO = 9_999_999_999_999;
 
 function isNonNegativeSafeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -597,6 +598,7 @@ function validateB1DetailEvidenceRef(
 export function validateDeletionBatchItem(
   endpoint: 'write' | 'detail',
   raw: unknown,
+  now: number = Date.now(),
 ): { ok: true } | { ok: false; reason: string } {
   if (!codecPlainObject(raw)) return { ok: false, reason: 'item_not_object' };
   const item = raw;
@@ -610,13 +612,92 @@ export function validateDeletionBatchItem(
   if (endpoint === 'write') {
     if (deletionCore.safeStr(item.kind, 64) === undefined) return { ok: false, reason: 'kind_invalid' };
     if (!codecPlainObject(item.content)) return { ok: false, reason: 'content_invalid' };
+    // capability validateWriteItem 先于 provenance 校验有效时间：缺省 validFrom=now()/validTo=OPEN，且 validTo<validFrom 即 422。
+    if (item.validFrom !== undefined && item.validFrom !== null
+      && (typeof item.validFrom !== 'number' || !Number.isFinite(item.validFrom))) {
+      return { ok: false, reason: 'valid_from_invalid' };
+    }
+    if (item.validTo !== undefined && item.validTo !== null
+      && (typeof item.validTo !== 'number' || !Number.isFinite(item.validTo))) {
+      return { ok: false, reason: 'valid_to_invalid' };
+    }
+    const capNow = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+    const capValidFrom = item.validFrom === undefined || item.validFrom === null
+      ? capNow
+      : item.validFrom as number;
+    const capValidTo = item.validTo === undefined || item.validTo === null
+      ? B1_OPEN_VALID_TO
+      : item.validTo as number;
+    if (capValidTo < capValidFrom) return { ok: false, reason: 'valid_to_before_valid_from' };
     if (prov.evidenceVersion === 1) {
       if (!Array.isArray(prov.evidence) || prov.evidence.length === 0) {
         return { ok: false, reason: 'b1_evidence_empty' };
       }
+      const seenEvidence = new Set<string>();
       for (const entry of prov.evidence) {
         const checked = validateB1WriteEvidenceEntry(entry, itemDomain);
         if (!checked.ok) return checked;
+        const ev = entry as Record<string, unknown>;
+        const key = [
+          String(ev.sourceChunkId ?? ''), String(ev.messageId ?? ''), String(ev.role ?? ''),
+          String(ev.quoteKind ?? ''), String(ev.spanStart ?? ''), String(ev.spanEnd ?? ''),
+          String(ev.quoteHash ?? ''),
+        ].join('\u0000');
+        if (seenEvidence.has(key)) return { ok: false, reason: 'b1_evidence_duplicate' };
+        seenEvidence.add(key);
+      }
+      const evidenceStatus = prov.evidenceStatus === undefined ? 'summary_only' : prov.evidenceStatus;
+      if (evidenceStatus !== 'verified' && evidenceStatus !== 'partial'
+        && evidenceStatus !== 'summary_only' && evidenceStatus !== 'legacy_unverified') {
+        return { ok: false, reason: 'b1_evidence_status_invalid' };
+      }
+      const entries = prov.evidence as Array<Record<string, unknown>>;
+      if (evidenceStatus === 'verified' && entries.some((entry) => (
+        entry.verification !== 'verified' || entry.quoteKind !== 'quote'
+      ))) {
+        return { ok: false, reason: 'b1_evidence_status_invalid' };
+      }
+      if (evidenceStatus === 'summary_only' && entries.some((entry) => (
+        entry.quoteKind === 'quote' && entry.verification === 'verified'
+      ))) {
+        return { ok: false, reason: 'b1_evidence_status_invalid' };
+      }
+      const confirmation = prov.confirmation;
+      if (confirmation !== 'explicit' && confirmation !== 'policy' && confirmation !== 'none') {
+        return { ok: false, reason: 'b1_confirmation_invalid' };
+      }
+      if (Object.prototype.hasOwnProperty.call(item, 'confirmation')
+        && item.confirmation !== undefined && item.confirmation !== confirmation) {
+        return { ok: false, reason: 'confirmation_mismatch' };
+      }
+      if (!codecPlainObject(prov.extraction)) return { ok: false, reason: 'b1_extraction_invalid' };
+      const extraction = prov.extraction;
+      if (extraction.extractor !== 'host' && extraction.extractor !== 'local'
+        && extraction.extractor !== 'api' && extraction.extractor !== 'heuristic') {
+        return { ok: false, reason: 'b1_extraction_extractor_invalid' };
+      }
+      if (typeof extraction.degraded !== 'boolean') return { ok: false, reason: 'b1_extraction_degraded_invalid' };
+      if (extraction.fallbackReason !== null && typeof extraction.fallbackReason !== 'string') {
+        return { ok: false, reason: 'b1_extraction_fallback_invalid' };
+      }
+      if (item.validTo !== undefined && item.validTo !== null && item.validTo !== B1_OPEN_VALID_TO) {
+        return { ok: false, reason: 'b1_valid_to_invalid' };
+      }
+      const userAts = entries
+        .filter((entry) => entry.role === 'user' && entry.quoteKind === 'quote')
+        .map((entry) => entry.at as number)
+        .filter((at) => isPositiveSafeInt(at));
+      const effectiveValidTo = item.validTo === undefined || item.validTo === null
+        ? B1_OPEN_VALID_TO
+        : item.validTo as number;
+      if (userAts.length > 0) {
+        // rebuildB1WriteItem/finalize 会把 item.validFrom 归一为 min(user quote evidence.at)。
+        if (effectiveValidTo < Math.min(...userAts)) return { ok: false, reason: 'b1_valid_to_invalid' };
+      } else {
+        if (typeof item.validFrom !== 'number' || !Number.isSafeInteger(item.validFrom) || item.validFrom <= 0) {
+          return { ok: false, reason: 'b1_valid_from_invalid' };
+        }
+        if (effectiveValidTo < item.validFrom) return { ok: false, reason: 'b1_valid_to_invalid' };
       }
     }
     return { ok: true };
@@ -749,8 +830,9 @@ export function classifyDeletionBatchItems(params: {
   items: readonly unknown[];
   item: OutboxItem;
   mirror: DeletionBatchMirrorView;
+  now?: number;
 }): DeletionBatchClassification {
-  const { endpoint, items, item, mirror } = params;
+  const { endpoint, items, item, mirror, now } = params;
   const liveParentIds = new Map<string, string[]>();
   const audit: DeletionBatchAuditEntry[] = [];
   const base: DeletionBatchClassification = {
@@ -778,7 +860,7 @@ export function classifyDeletionBatchItems(params: {
   };
   // 1) schema 校验 + 首轮 deletion 裁决
   for (let i = 0; i < items.length; i += 1) {
-    const validation = validateDeletionBatchItem(endpoint, items[i]);
+    const validation = validateDeletionBatchItem(endpoint, items[i], now);
     if (!validation.ok) {
       status[i] = 'schema';
       const raw = codecPlainObject(items[i]) ? items[i] as Record<string, unknown> : {};

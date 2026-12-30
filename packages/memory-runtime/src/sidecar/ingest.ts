@@ -1180,12 +1180,11 @@ export class IngestService {
     }
   }
 
-  /** outbox replay 部分 409 rebatch 后：先持久化对账 job（extraction 更新 + strict staging 清理）再执行，失败可重试。 */
-  async applyDeletionRebatch(
-    parent: OutboxItem,
-    children: readonly OutboxItem[],
+  private buildDeletionRebatchJob(
+    parent: Pick<OutboxItem, 'id'> & { meta?: OutboxItem['meta'] },
+    children: readonly DeletionRebatchChildLike[],
     removedStagingIds: readonly string[],
-  ): Promise<void> {
+  ): DeletionStagingCleanupJob | null {
     const extractionIds = [...new Set(parent.meta?.extractionIds ?? [])];
     const childIds = children.map((child) => child.id);
     const survivingStaging = new Set<string>();
@@ -1193,7 +1192,7 @@ export class IngestService {
       for (const id of child.meta?.stagingChunkIds ?? []) survivingStaging.add(id);
     }
     const stagingIds = [...new Set(removedStagingIds)];
-    if (stagingIds.length === 0 && extractionIds.length === 0) return;
+    if (stagingIds.length === 0 && extractionIds.length === 0) return null;
     const extractionRecons: DeletionExtractionReconcile[] = extractionIds.map((extractionId) => ({
       extractionId,
       parentId: parent.id,
@@ -1202,18 +1201,65 @@ export class IngestService {
     }));
     const jobKey = [...stagingIds].sort().concat(extractionIds.slice().sort(), childIds.slice().sort()).join('\u0000');
     const jobId = `cl_${parent.id}_${deletionCore.sha256Hex(jobKey).slice(0, 16)}`;
-    const job: DeletionStagingCleanupJob = {
+    return {
       id: jobId,
+      parentId: parent.id,
+      childIds,
       stagingIds,
       excludeOutboxIds: [...new Set([...childIds, parent.id])],
       excludeExtractionIds: extractionIds,
       extractionRecons,
       createdAt: this.now(),
     };
+  }
+
+  /** R4：replaceForDeletion 之前持久化 cleanup/extraction 对账 job（写失败则抛错，父项保持 active 可重试）。 */
+  async persistDeletionRebatchJob(
+    parent: Pick<OutboxItem, 'id'> & { meta?: OutboxItem['meta'] },
+    children: readonly DeletionRebatchChildLike[],
+    removedStagingIds: readonly string[],
+  ): Promise<void> {
+    const job = this.buildDeletionRebatchJob(parent, children, removedStagingIds);
+    if (!job) return;
     const jobs = this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id);
     jobs.push(job);
-    // 关键顺序：任何 extraction/清理 mutation 之前先落持久 marker，保证后续任一步失败都可重试。
     this.saveDeletionStagingCleanupJobs(jobs);
+  }
+
+  /** R4：replaceForDeletion 失败且父项仍 active 时撤回预持久化 job（幂等；stale job 亦由 retry 状态校验回收）。 */
+  async abortDeletionRebatchJob(parentId: string): Promise<void> {
+    if (!parentId) return;
+    const jobs = this.loadDeletionStagingCleanupJobs();
+    const remaining = jobs.filter((job) => job.parentId !== parentId
+      && !(job.extractionRecons ?? []).some((entry) => entry.parentId === parentId));
+    if (remaining.length !== jobs.length) {
+      this.saveDeletionStagingCleanupJobs(remaining);
+    }
+  }
+
+  /** outbox replay 部分 409 rebatch 后：应用已持久化 job（更新 extraction + strict 清理已删 staging），完成后收敛 marker。 */
+  async applyDeletionRebatch(
+    parent: OutboxItem,
+    children: readonly OutboxItem[],
+    removedStagingIds: readonly string[],
+  ): Promise<void> {
+    const job = this.buildDeletionRebatchJob(parent, children, removedStagingIds);
+    if (!job) return;
+    const activeParent = await this.local.outbox.get(parent.id).catch(() => null);
+    if (activeParent) {
+      // 兼容旧单回调接线：replace 前先调用 applyDeletionRebatch 时只持久化 marker（prepare 阶段）。
+      const jobs = this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id);
+      jobs.push(job);
+      this.saveDeletionStagingCleanupJobs(jobs);
+      return;
+    }
+    const existing = this.loadDeletionStagingCleanupJobs();
+    if (!existing.some((entry) => entry.id === job.id)) {
+      // 直接调用/极端丢失 marker 时补持久化，仍保持任何 mutation 之前落盘。
+      const jobs = existing.filter((entry) => entry.id !== job.id);
+      jobs.push(job);
+      this.saveDeletionStagingCleanupJobs(jobs);
+    }
     await this.reconcileDeletionExtractions(job.extractionRecons ?? []);
     if (job.stagingIds.length > 0) {
       await this.clearStagingForDeletionStrict(job.stagingIds, {
@@ -1289,8 +1335,16 @@ export class IngestService {
           }
         }
         if (stagingIds.length === 0 && extractionRecons.length === 0) continue;
+        const parentId = typeof raw.parentId === 'string' && raw.parentId.length > 0
+          ? raw.parentId
+          : extractionRecons[0]?.parentId;
+        const childIds = Array.isArray(raw.childIds)
+          ? raw.childIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          : (extractionRecons[0]?.childIds ?? []);
         jobs.push({
           id: raw.id,
+          ...(parentId !== undefined ? { parentId } : {}),
+          ...(childIds.length > 0 ? { childIds } : {}),
           stagingIds: [...new Set(stagingIds)],
           excludeOutboxIds: Array.isArray(raw.excludeOutboxIds)
             ? raw.excludeOutboxIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -1317,6 +1371,21 @@ export class IngestService {
     batchLedgerAtomicWrite(file, `${JSON.stringify({ version: 1, jobs }, null, 2)}\n`);
   }
 
+  /** R4：仅当替换证据存在（父项已 replaced 或子项 active）才应用 job；prepare-only/失败/伪造 job 幂等丢弃。 */
+  private async deletionRebatchJobApplies(job: DeletionStagingCleanupJob): Promise<boolean> {
+    const parentId = job.parentId ?? job.extractionRecons?.[0]?.parentId ?? '';
+    const childIds = job.childIds ?? job.extractionRecons?.[0]?.childIds ?? [];
+    if (!parentId || childIds.length === 0) return true; // 旧格式/无状态 job：保守沿用应用逻辑
+    const activeParent = await this.local.outbox.get(parentId).catch(() => null);
+    if (activeParent) return false; // 父项仍 active：replace 未发生（marker 预写或 replace 失败）
+    if (existsSync(join(this.local.root, 'outbox', 'replaced', `${parentId}.json`))) return true;
+    for (const childId of childIds) {
+      const child = await this.local.outbox.get(childId).catch(() => null);
+      if (child) return true;
+    }
+    return false; // 无替换证据的 fake/impossible/过期 job：丢弃，不触碰 staging/extraction
+  }
+
   /** §3.3/§3.5：已删独占 staging 清理失败后的可重试/可恢复收口（含重启/沉降重试）。 */
   async retryPendingDeletionStagingCleanup(): Promise<number> {
     const jobs = this.loadDeletionStagingCleanupJobs();
@@ -1324,6 +1393,14 @@ export class IngestService {
     const remaining: DeletionStagingCleanupJob[] = [];
     let cleaned = 0;
     for (const job of jobs) {
+      let applies = true;
+      try {
+        applies = await this.deletionRebatchJobApplies(job);
+      } catch {
+        remaining.push(job);
+        continue;
+      }
+      if (!applies) continue; // 幂等回收 prepare-only / replace 失败 / fake job，不产生错误 mutation
       try {
         if ((job.extractionRecons?.length ?? 0) > 0) {
           await this.reconcileDeletionExtractions(job.extractionRecons ?? []);
@@ -1353,6 +1430,7 @@ export class IngestService {
     requestId: string,
     meta: Record<string, unknown>,
   ): Promise<DeletionBatchPlan> {
+    const now = this.now();
     const pseudoItem: OutboxItem = {
       version: 1,
       id: 'online',
@@ -1360,13 +1438,13 @@ export class IngestService {
       endpoint: `/${endpoint}`,
       method: 'POST',
       body,
-      createdAt: this.now(),
+      createdAt: now,
       attempts: 0,
       lastAttemptAt: null,
       lastError: null,
       meta: meta as OutboxItem['meta'],
     };
-    return classifyDeletionBatch(this.deletionMirror, endpoint, items, pseudoItem);
+    return classifyDeletionBatch(this.deletionMirror, endpoint, items, pseudoItem, now);
   }
 
   private async markPendingExtractionFailedDeleted(
@@ -6867,8 +6945,15 @@ interface DeletionExtractionReconcile {
   survivingStagingIds: string[];
 }
 
+interface DeletionRebatchChildLike {
+  id: string;
+  meta?: { stagingChunkIds?: string[] };
+}
+
 interface DeletionStagingCleanupJob {
   id: string;
+  parentId?: string;
+  childIds?: string[];
   stagingIds: string[];
   excludeOutboxIds: string[];
   excludeExtractionIds: string[];
@@ -6898,12 +6983,14 @@ function classifyDeletionBatch(
   endpoint: 'write' | 'detail',
   items: readonly Record<string, unknown>[],
   item: OutboxItem,
+  now: number = Date.now(),
 ): DeletionBatchPlan {
   mirror.refreshIfFileChanged();
   const classification = classifyDeletionBatchItems({
     endpoint,
     items,
     item,
+    now,
     mirror: {
       available: mirror.available,
       ledgerState: mirror.ledgerState,

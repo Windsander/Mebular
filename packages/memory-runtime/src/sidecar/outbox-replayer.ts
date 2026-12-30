@@ -1777,6 +1777,18 @@ function buildDeletionRebatchChildren(
     delete nextMeta.ledgerRequestId;
     delete nextMeta.extractionBatchId;
     delete nextMeta.capabilityScope;
+    // C1 retry-child 的旧 lineage 边不得被并行 deletion sibling 继承（否则 enforceSingleExecutableLeaf 仍会合并）。
+    for (const legacyLineageKey of [
+      'replacementOf',
+      'replacedBy',
+      'replacedReason',
+      'supersedesLineageRootId',
+      'reintentOf',
+      'reintentKey',
+      'lineageNormalizationError',
+    ]) {
+      delete nextMeta[legacyLineageKey];
+    }
     nextMeta.requestId = newRequestId;
     nextMeta.batchId = newBatchId;
     nextMeta.rebatch = true;

@@ -192,7 +192,7 @@ const FROZEN_LAYOUT_MANIFEST_SELF_SHA256 = 'e706d39f418721490a0578cfc5e680627d43
 const FROZEN_LAYOUT_W2_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json';
 const FROZEN_LAYOUT_W2_FILE_SHA256 = '8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba';
 const FROZEN_LAYOUT_VERIFICATION_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json';
-const FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256 = '32671648deb69c1fcc941f77271190454a1fed0a780b7f496270ba1546eb7f77';
+const FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256 = '24edf70d48a116b427b2703519af80ab8bc5f3ef1f371142277175c92bd1c030';
 const FROZEN_LAYOUT_CHECK_IDS = Object.freeze([
   'manifest-status-final-self-hash-and-contract-sha',
   'frozen-runtime-commit-tree-and-evidence-semantics',
@@ -405,7 +405,7 @@ function gitRefExists(ref) {
 }
 
 const POST_FREEZE_LEDGER_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/post-freeze-content-resign-ledger.json';
-const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = '3646e8227d24966d23a323c1b14e3d9f4979c091278bd7de18eaa6262b6a6756';
+const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = 'c0d298fa02ac6f09b8eada87277837afb969465b59a56cd83b8465fa051851df';
 const P0_OVERLAY_META_FILES = Object.freeze([
   "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-negative-cases.json",
   "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json",

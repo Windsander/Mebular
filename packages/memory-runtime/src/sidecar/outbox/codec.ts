@@ -1,5 +1,6 @@
 // Outbox item 编解码/脱敏/定义比较（纯函数）。
 import { OUTBOX_FAILURE_HISTORY_MAX, type OutboxAmbiguity } from '../outbox-rotation.js';
+import { B1_NORMALIZATION_UNICODE_VERSION, B1_NORMALIZATION_VERSION } from '../normalization.js';
 import { redactText } from '../text.js';
 import { type OutboxCommitted, type OutboxCommittedObject, type OutboxDetailFailure, type OutboxEnqueueInput, type OutboxFailureView, type OutboxItem, type OutboxReplacementIntent, type StoredRevivalIntent } from './types.js';
 import * as deletionCore from './types.js';
@@ -396,6 +397,202 @@ export function buildDeletionOriginForItem(
   }) as Record<string, unknown>;
 }
 
+// B1 嵌套 provenance 字段级校验（对齐 capability validateEvidenceMetaStrict /
+// validateDetailSpan / validateEvidenceRef 的必填字段与类型；legacy 无 evidence 不误杀）。
+const B1_SOURCE_CHUNK_ID_RE = /^c_[0-9a-f]{40}$/u;
+const B1_SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+const B1_EVIDENCE_ALLOWED_KEYS = new Set([
+  'sourceChunkId', 'messageId', 'role', 'at', 'chunkIndex', 'contentHash',
+  'quoteHash', 'spanStart', 'spanEnd', 'quoteLength', 'normalizationVersion',
+  'unicodeVersion', 'detailRef', 'verification', 'quoteKind',
+]);
+const B1_DETAIL_REF_KEYS = new Set([
+  'detailDomain', 'detailKind', 'threadId', 'chunkIndex', 'contentHash',
+  'sourceChunkId', 'messageId', 'role',
+]);
+const B1_FORBIDDEN_PLAINTEXT_KEYS = new Set([
+  'quote', 'text', 'content', 'rawText', 'snippet', 'body', 'plaintext', 'contentText',
+]);
+const B1_SPAN_ALLOWED_KEYS = new Set([
+  'recordId', 'sourceChunkId', 'messageId', 'role', 'spanStart', 'spanEnd',
+  'quoteLength', 'quoteHash', 'normalizationVersion', 'unicodeVersion',
+]);
+const B1_REF_ALLOWED_KEYS = new Set([
+  'recordId', 'sourceChunkId', 'messageId', 'role', 'quoteHash', 'quoteLength',
+]);
+const B1_ALLOWED_ROLES = new Set(['user', 'assistant']);
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function validateB1WriteEvidenceEntry(
+  raw: unknown,
+  itemDomain: string | undefined,
+): { ok: true } | { ok: false; reason: string } {
+  if (!codecPlainObject(raw)) return { ok: false, reason: 'b1_evidence_invalid' };
+  const entry = raw;
+  for (const key of Object.keys(entry)) {
+    if (B1_FORBIDDEN_PLAINTEXT_KEYS.has(key)) return { ok: false, reason: 'b1_evidence_plaintext_key' };
+    if (!B1_EVIDENCE_ALLOWED_KEYS.has(key)) return { ok: false, reason: 'b1_evidence_unknown_key' };
+  }
+  if (typeof entry.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(entry.sourceChunkId)) {
+    return { ok: false, reason: 'b1_evidence_source_chunk_id_invalid' };
+  }
+  if (typeof entry.messageId !== 'string' || entry.messageId.length === 0 || entry.messageId.length > 256) {
+    return { ok: false, reason: 'b1_evidence_message_id_invalid' };
+  }
+  if (typeof entry.role !== 'string' || !B1_ALLOWED_ROLES.has(entry.role)) {
+    return { ok: false, reason: 'b1_evidence_role_invalid' };
+  }
+  if (!isPositiveSafeInt(entry.at)) return { ok: false, reason: 'b1_evidence_at_invalid' };
+  if (!isNonNegativeSafeInt(entry.chunkIndex)) return { ok: false, reason: 'b1_evidence_chunk_index_invalid' };
+  if (typeof entry.contentHash !== 'string' || !B1_SHA256_HEX_RE.test(entry.contentHash)) {
+    return { ok: false, reason: 'b1_evidence_content_hash_invalid' };
+  }
+  if (entry.normalizationVersion !== B1_NORMALIZATION_VERSION) {
+    return { ok: false, reason: 'b1_evidence_normalization_invalid' };
+  }
+  if (entry.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) {
+    return { ok: false, reason: 'b1_evidence_unicode_invalid' };
+  }
+  if (entry.quoteKind !== 'quote' && entry.quoteKind !== 'summary') {
+    return { ok: false, reason: 'b1_evidence_quote_kind_invalid' };
+  }
+  if (entry.verification !== 'verified' && entry.verification !== 'summary_only' && entry.verification !== 'unverified') {
+    return { ok: false, reason: 'b1_evidence_verification_invalid' };
+  }
+  if (!isNonNegativeSafeInt(entry.spanStart)
+    || !isNonNegativeSafeInt(entry.spanEnd)
+    || !isNonNegativeSafeInt(entry.quoteLength)) {
+    return { ok: false, reason: 'b1_evidence_span_invalid' };
+  }
+  if (entry.spanEnd < entry.spanStart || entry.spanEnd - entry.spanStart !== entry.quoteLength) {
+    return { ok: false, reason: 'b1_evidence_span_invalid' };
+  }
+  if (entry.quoteKind === 'quote') {
+    if (entry.quoteLength <= 0) return { ok: false, reason: 'b1_evidence_span_invalid' };
+    if (typeof entry.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(entry.quoteHash)) {
+      return { ok: false, reason: 'b1_evidence_quote_hash_invalid' };
+    }
+  } else if (entry.quoteHash !== null && entry.quoteHash !== undefined) {
+    if (typeof entry.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(entry.quoteHash)) {
+      return { ok: false, reason: 'b1_evidence_quote_hash_invalid' };
+    }
+  }
+  if (!codecPlainObject(entry.detailRef)) return { ok: false, reason: 'b1_evidence_detail_ref_missing' };
+  const detailRef = entry.detailRef;
+  for (const key of Object.keys(detailRef)) {
+    if (!B1_DETAIL_REF_KEYS.has(key)) return { ok: false, reason: 'b1_evidence_detail_ref_invalid' };
+  }
+  if (!isNonNegativeSafeInt(detailRef.chunkIndex)) {
+    return { ok: false, reason: 'b1_evidence_detail_ref_invalid' };
+  }
+  if (detailRef.sourceChunkId !== entry.sourceChunkId
+    || detailRef.messageId !== entry.messageId
+    || detailRef.role !== entry.role
+    || detailRef.chunkIndex !== entry.chunkIndex
+    || detailRef.contentHash !== entry.contentHash) {
+    return { ok: false, reason: 'b1_evidence_detail_ref_mismatch' };
+  }
+  if (typeof detailRef.detailDomain !== 'string' || detailRef.detailDomain.length === 0) {
+    return { ok: false, reason: 'b1_evidence_detail_ref_invalid' };
+  }
+  if (itemDomain !== undefined && detailRef.detailDomain !== itemDomain) {
+    return { ok: false, reason: 'b1_evidence_detail_ref_domain_mismatch' };
+  }
+  if (typeof detailRef.detailKind !== 'string' || detailRef.detailKind.length === 0) {
+    return { ok: false, reason: 'b1_evidence_detail_ref_invalid' };
+  }
+  if (typeof detailRef.threadId !== 'string' || detailRef.threadId.length === 0) {
+    return { ok: false, reason: 'b1_evidence_detail_ref_invalid' };
+  }
+  return { ok: true };
+}
+
+function validateB1DetailSpan(
+  raw: unknown,
+  recordIds: readonly string[],
+): { ok: true } | { ok: false; reason: string } {
+  if (!codecPlainObject(raw)) return { ok: false, reason: 'spans_invalid' };
+  const span = raw;
+  for (const key of Object.keys(span)) {
+    if (B1_FORBIDDEN_PLAINTEXT_KEYS.has(key) || !B1_SPAN_ALLOWED_KEYS.has(key)) {
+      return { ok: false, reason: 'spans_invalid' };
+    }
+  }
+  if (typeof span.recordId !== 'string' || span.recordId.length === 0) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (recordIds.length > 0 && !recordIds.includes(span.recordId)) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (typeof span.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(span.sourceChunkId)) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (typeof span.messageId !== 'string' || span.messageId.length === 0) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (typeof span.role !== 'string' || !B1_ALLOWED_ROLES.has(span.role)) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (!isNonNegativeSafeInt(span.spanStart)
+    || !isNonNegativeSafeInt(span.spanEnd)
+    || !isNonNegativeSafeInt(span.quoteLength)) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (span.spanEnd <= span.spanStart || span.spanEnd - span.spanStart !== span.quoteLength) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (typeof span.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(span.quoteHash)) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  if (span.normalizationVersion !== B1_NORMALIZATION_VERSION || span.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) {
+    return { ok: false, reason: 'spans_invalid' };
+  }
+  return { ok: true };
+}
+
+function validateB1DetailEvidenceRef(
+  raw: unknown,
+  recordIds: readonly string[],
+): { ok: true } | { ok: false; reason: string } {
+  if (!codecPlainObject(raw)) return { ok: false, reason: 'evidence_refs_invalid' };
+  const ref = raw;
+  for (const key of Object.keys(ref)) {
+    if (B1_FORBIDDEN_PLAINTEXT_KEYS.has(key) || !B1_REF_ALLOWED_KEYS.has(key)) {
+      return { ok: false, reason: 'evidence_refs_invalid' };
+    }
+  }
+  if (typeof ref.recordId !== 'string' || ref.recordId.length === 0) {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  if (recordIds.length > 0 && !recordIds.includes(ref.recordId)) {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  if (typeof ref.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(ref.sourceChunkId)) {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  if (ref.messageId !== undefined && typeof ref.messageId !== 'string') {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  if (ref.role !== undefined && (typeof ref.role !== 'string' || !B1_ALLOWED_ROLES.has(ref.role))) {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  if (ref.quoteHash !== undefined
+    && (typeof ref.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(ref.quoteHash))) {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  if (ref.quoteLength !== undefined && !isNonNegativeSafeInt(ref.quoteLength)) {
+    return { ok: false, reason: 'evidence_refs_invalid' };
+  }
+  return { ok: true };
+}
+
 /** 逐项 schema 校验（非删除致坏 item 按项剔除并记无正文审计，不生成坏子项）。 */
 export function validateDeletionBatchItem(
   endpoint: 'write' | 'detail',
@@ -409,6 +606,7 @@ export function validateDeletionBatchItem(
     return { ok: false, reason: 'provenance_invalid' };
   }
   const prov = codecPlainObject(item.provenance) ? item.provenance : {};
+  const itemDomain = typeof item.domain === 'string' ? item.domain : undefined;
   if (endpoint === 'write') {
     if (deletionCore.safeStr(item.kind, 64) === undefined) return { ok: false, reason: 'kind_invalid' };
     if (!codecPlainObject(item.content)) return { ok: false, reason: 'content_invalid' };
@@ -416,8 +614,9 @@ export function validateDeletionBatchItem(
       if (!Array.isArray(prov.evidence) || prov.evidence.length === 0) {
         return { ok: false, reason: 'b1_evidence_empty' };
       }
-      if (prov.evidence.some((entry) => !codecPlainObject(entry))) {
-        return { ok: false, reason: 'b1_evidence_invalid' };
+      for (const entry of prov.evidence) {
+        const checked = validateB1WriteEvidenceEntry(entry, itemDomain);
+        if (!checked.ok) return checked;
       }
     }
     return { ok: true };
@@ -431,8 +630,46 @@ export function validateDeletionBatchItem(
   if (prov.sourceChunkId !== undefined && deletionCore.safeStr(prov.sourceChunkId, 256) === undefined) {
     return { ok: false, reason: 'source_chunk_id_invalid' };
   }
-  if (prov.evidenceVersion === 1 && deletionCore.safeStr(prov.sourceChunkId, 256) === undefined) {
-    return { ok: false, reason: 'b1_source_chunk_id_missing' };
+  if (prov.evidenceVersion === 1) {
+    if (deletionCore.safeStr(prov.sourceChunkId, 256) === undefined) {
+      return { ok: false, reason: 'b1_source_chunk_id_missing' };
+    }
+    if (typeof prov.sourceChunkId !== 'string' || !B1_SOURCE_CHUNK_ID_RE.test(prov.sourceChunkId)) {
+      return { ok: false, reason: 'b1_detail_source_chunk_id_invalid' };
+    }
+    for (const key of Object.keys(prov)) {
+      if (B1_FORBIDDEN_PLAINTEXT_KEYS.has(key)) return { ok: false, reason: 'b1_detail_plaintext_key' };
+    }
+    if (typeof prov.messageId !== 'string' || prov.messageId.length === 0) {
+      return { ok: false, reason: 'b1_detail_message_id_invalid' };
+    }
+    if (typeof prov.role !== 'string' || !B1_ALLOWED_ROLES.has(prov.role)) {
+      return { ok: false, reason: 'b1_detail_role_invalid' };
+    }
+    if (prov.quoteHash !== null && prov.quoteHash !== undefined
+      && (typeof prov.quoteHash !== 'string' || !B1_SHA256_HEX_RE.test(prov.quoteHash))) {
+      return { ok: false, reason: 'b1_detail_quote_hash_invalid' };
+    }
+    if (prov.normalizationVersion !== B1_NORMALIZATION_VERSION) {
+      return { ok: false, reason: 'b1_detail_normalization_invalid' };
+    }
+    if (prov.unicodeVersion !== B1_NORMALIZATION_UNICODE_VERSION) {
+      return { ok: false, reason: 'b1_detail_unicode_invalid' };
+    }
+    const recordIds = Array.isArray(item.recordIds)
+      ? (item.recordIds as unknown[]).filter((id): id is string => typeof id === 'string')
+      : [];
+    for (const field of ['spans', 'evidenceRefs']) {
+      if (prov[field] === undefined) continue;
+      if (!Array.isArray(prov[field])) return { ok: false, reason: `${field}_invalid` };
+      for (const entry of prov[field] as unknown[]) {
+        const checked = field === 'spans'
+          ? validateB1DetailSpan(entry, recordIds)
+          : validateB1DetailEvidenceRef(entry, recordIds);
+        if (!checked.ok) return checked;
+      }
+    }
+    return { ok: true };
   }
   for (const field of ['spans', 'evidenceRefs']) {
     if (prov[field] !== undefined

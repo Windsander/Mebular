@@ -1468,7 +1468,9 @@ export async function enforceSingleExecutableLeaf(host: OutboxHost, now: number,
         && item.lineageRootId === item.id;
       if (typeof item.parentId === 'string' && !parallelDeletionRebatch) union(item.id, item.parentId);
       if (typeof item.replacedBy === 'string') union(item.id, item.replacedBy);
-      if (typeof item.meta?.replacementOf === 'string') union(item.id, item.meta.replacementOf);
+      if (typeof item.meta?.replacementOf === 'string' && !parallelDeletionRebatch) {
+        union(item.id, item.meta.replacementOf);
+      }
     }
     const groups = new Map<string, OutboxItem[]>();
     for (const item of active) {

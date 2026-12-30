@@ -1180,70 +1180,71 @@ export class IngestService {
     }
   }
 
-  /** outbox replay 部分 409 rebatch 后：更新 extraction（去父加子/保 pending）+ strict 清理已删 staging。 */
+  /** outbox replay 部分 409 rebatch 后：先持久化对账 job（extraction 更新 + strict staging 清理）再执行，失败可重试。 */
   async applyDeletionRebatch(
     parent: OutboxItem,
     children: readonly OutboxItem[],
     removedStagingIds: readonly string[],
   ): Promise<void> {
-    const extractionIds = parent.meta?.extractionIds ?? [];
+    const extractionIds = [...new Set(parent.meta?.extractionIds ?? [])];
     const childIds = children.map((child) => child.id);
     const survivingStaging = new Set<string>();
     for (const child of children) {
       for (const id of child.meta?.stagingChunkIds ?? []) survivingStaging.add(id);
     }
-    for (const extractionId of extractionIds) {
-      await this.updatePendingExtractionForDeletion(extractionId, (extraction) => ({
-        ...extraction,
-        outboxIds: [
-          ...new Set([
-            ...(extraction.outboxIds ?? []).filter((id) => id !== parent.id),
-            ...childIds,
-          ]),
-        ],
-        stagingChunkIds: extraction.stagingChunkIds.filter((id) => survivingStaging.has(id)),
-        rawChunkIds: extraction.stagingChunkIds.filter((id) => survivingStaging.has(id)),
-      }));
+    const stagingIds = [...new Set(removedStagingIds)];
+    if (stagingIds.length === 0 && extractionIds.length === 0) return;
+    const extractionRecons: DeletionExtractionReconcile[] = extractionIds.map((extractionId) => ({
+      extractionId,
+      parentId: parent.id,
+      childIds,
+      survivingStagingIds: [...survivingStaging],
+    }));
+    const jobKey = [...stagingIds].sort().concat(extractionIds.slice().sort(), childIds.slice().sort()).join('\u0000');
+    const jobId = `cl_${parent.id}_${deletionCore.sha256Hex(jobKey).slice(0, 16)}`;
+    const job: DeletionStagingCleanupJob = {
+      id: jobId,
+      stagingIds,
+      excludeOutboxIds: [...new Set([...childIds, parent.id])],
+      excludeExtractionIds: extractionIds,
+      extractionRecons,
+      createdAt: this.now(),
+    };
+    const jobs = this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id);
+    jobs.push(job);
+    // 关键顺序：任何 extraction/清理 mutation 之前先落持久 marker，保证后续任一步失败都可重试。
+    this.saveDeletionStagingCleanupJobs(jobs);
+    await this.reconcileDeletionExtractions(job.extractionRecons ?? []);
+    if (job.stagingIds.length > 0) {
+      await this.clearStagingForDeletionStrict(job.stagingIds, {
+        excludeOutboxIds: job.excludeOutboxIds,
+        excludeExtractionIds: job.excludeExtractionIds,
+      });
     }
-    if (removedStagingIds.length > 0) {
-      const stagingIds = [...new Set(removedStagingIds)];
-      const jobId = `cl_${parent.id}_${deletionCore.sha256Hex([...stagingIds].sort().join('\u0000')).slice(0, 16)}`;
-      const job: DeletionStagingCleanupJob = {
-        id: jobId,
-        stagingIds,
-        excludeOutboxIds: [...new Set([...childIds, parent.id])],
-        excludeExtractionIds: [...new Set(extractionIds)],
-        createdAt: this.now(),
-      };
-      const jobs = this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id);
-      jobs.push(job);
-      let markerPersisted = false;
-      try {
-        this.saveDeletionStagingCleanupJobs(jobs);
-        markerPersisted = true;
-      } catch {
-        // marker 持久化失败不阻止本次清理；若清理也失败则重试落盘并向上抛。
-      }
-      try {
-        await this.clearStagingForDeletionStrict(stagingIds, {
-          excludeOutboxIds: job.excludeOutboxIds,
-          excludeExtractionIds: job.excludeExtractionIds,
-        });
-      } catch (cleanupError) {
-        if (!markerPersisted) {
-          try {
-            this.saveDeletionStagingCleanupJobs(
-              [...this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id), job],
-            );
-          } catch {
-            // marker 二次落盘仍失败：向上抛出 cleanup 错误，保持可重试诊断。
-          }
-        }
-        throw cleanupError;
-      }
-      this.saveDeletionStagingCleanupJobs(
-        this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id),
-      );
+    this.saveDeletionStagingCleanupJobs(
+      this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id),
+    );
+  }
+
+  private async reconcileDeletionExtractions(
+    entries: readonly DeletionExtractionReconcile[],
+  ): Promise<void> {
+    for (const entry of entries) {
+      const surviving = new Set(entry.survivingStagingIds);
+      await this.updatePendingExtractionForDeletion(entry.extractionId, (extraction) => {
+        const nextStaging = extraction.stagingChunkIds.filter((id) => surviving.has(id));
+        return {
+          ...extraction,
+          outboxIds: [
+            ...new Set([
+              ...(extraction.outboxIds ?? []).filter((id) => id !== entry.parentId),
+              ...entry.childIds,
+            ]),
+          ],
+          stagingChunkIds: nextStaging,
+          rawChunkIds: nextStaging,
+        };
+      });
     }
   }
 
@@ -1264,7 +1265,30 @@ export class IngestService {
         const stagingIds = Array.isArray(raw.stagingIds)
           ? raw.stagingIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
           : [];
-        if (stagingIds.length === 0) continue;
+        const extractionRecons: DeletionExtractionReconcile[] = [];
+        if (Array.isArray(raw.extractionRecons)) {
+          for (const candidate of raw.extractionRecons) {
+            if (!isObject(candidate)) continue;
+            const extractionId = typeof candidate.extractionId === 'string' && candidate.extractionId.length > 0
+              ? candidate.extractionId
+              : '';
+            const parentId = typeof candidate.parentId === 'string' && candidate.parentId.length > 0
+              ? candidate.parentId
+              : '';
+            if (!extractionId || !parentId) continue;
+            extractionRecons.push({
+              extractionId,
+              parentId,
+              childIds: Array.isArray(candidate.childIds)
+                ? candidate.childIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+                : [],
+              survivingStagingIds: Array.isArray(candidate.survivingStagingIds)
+                ? candidate.survivingStagingIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+                : [],
+            });
+          }
+        }
+        if (stagingIds.length === 0 && extractionRecons.length === 0) continue;
         jobs.push({
           id: raw.id,
           stagingIds: [...new Set(stagingIds)],
@@ -1274,6 +1298,7 @@ export class IngestService {
           excludeExtractionIds: Array.isArray(raw.excludeExtractionIds)
             ? raw.excludeExtractionIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
             : [],
+          extractionRecons,
           createdAt: deletionCore.isSafeTime(raw.createdAt) ? raw.createdAt as number : this.now(),
         });
       }
@@ -1300,15 +1325,20 @@ export class IngestService {
     let cleaned = 0;
     for (const job of jobs) {
       try {
-        await this.clearStagingForDeletionStrict(job.stagingIds, {
-          excludeOutboxIds: job.excludeOutboxIds,
-          excludeExtractionIds: job.excludeExtractionIds,
-        });
+        if ((job.extractionRecons?.length ?? 0) > 0) {
+          await this.reconcileDeletionExtractions(job.extractionRecons ?? []);
+        }
+        if (job.stagingIds.length > 0) {
+          await this.clearStagingForDeletionStrict(job.stagingIds, {
+            excludeOutboxIds: job.excludeOutboxIds,
+            excludeExtractionIds: job.excludeExtractionIds,
+          });
+        }
         cleaned += 1;
       } catch (error) {
         remaining.push(job);
         this.degraded = true;
-        this.lastError = nowView(this.now(), 'staging_cleanup_failed', '已删 staging 清理重试失败');
+        this.lastError = nowView(this.now(), 'staging_cleanup_failed', '已删 staging/对账清理重试失败');
         void error;
       }
     }
@@ -6830,11 +6860,19 @@ export function openExtractionDeletionBatchLedger(
 // S2 deletion batch classification helpers（online 409 / outbox replay 共用语义）
 // ---------------------------------------------------------------------------
 
+interface DeletionExtractionReconcile {
+  extractionId: string;
+  parentId: string;
+  childIds: string[];
+  survivingStagingIds: string[];
+}
+
 interface DeletionStagingCleanupJob {
   id: string;
   stagingIds: string[];
   excludeOutboxIds: string[];
   excludeExtractionIds: string[];
+  extractionRecons?: DeletionExtractionReconcile[];
   createdAt: number;
 }
 

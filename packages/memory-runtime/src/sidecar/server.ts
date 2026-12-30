@@ -361,6 +361,7 @@ export interface SidecarIngestApi {
   handleIngest(request: unknown, options: { idempotencyKey?: string | null; signal?: AbortSignal; deadlineAt?: number }): Promise<IngestHttpResult>;
   getExtraction(id: string): Promise<IngestExtractionView | null>;
   completeExtraction(id: string, candidates: unknown): Promise<IngestExtractionResult>;
+  readonly queryDeletionsForHttp?: (body: unknown) => Promise<{ status: number; data: unknown; warnings: string[]; degraded: boolean }>;
 }
 
 export interface SidecarNamespacesApi {
@@ -1784,6 +1785,23 @@ export class SidecarServer {
         req.resume();
         const result = await this.intervention.resetInterventionPolicy();
         this.send(res, 200, this.envelope(requestId, result, [], false));
+        return;
+      }
+
+      if (relative === 'deletions/query') {
+        if (!isPost) {
+          req.resume();
+          this.sendError(res, 405, requestId, 'method_not_allowed', 'deletions/query 仅接受 POST');
+          return;
+        }
+        if (!this.ingest || typeof this.ingest.queryDeletionsForHttp !== 'function') {
+          req.resume();
+          this.sendError(res, 503, requestId, 'deletion_ledger_unavailable', 'deletion ledger unavailable', undefined, true);
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this.ingest.queryDeletionsForHttp(body);
+        this.send(res, result.status, this.envelope(requestId, result.data, result.warnings, result.degraded));
         return;
       }
 

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
 import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } from '../outbox-rotation.js';
-import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
+import { blockedByParentOf, isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
@@ -1099,6 +1099,7 @@ export function hasExecutionFence(host: OutboxHost, item: OutboxItem): boolean {
 export function isNonExecutableItem(host: OutboxHost, item: OutboxItem): boolean {
     return !isExecutableOutboxState(item.state)
       || Boolean(item.replacedBy)
+      || blockedByParentOf(item) !== undefined
       || host.hasExecutionFence(item);
   }
 

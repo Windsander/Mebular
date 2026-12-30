@@ -27,6 +27,16 @@ import {
 export const CAPABILITY_API_PREFIX = '/internal/memory/v1';
 export const CAPABILITY_CLIENT_VERSION = 1;
 
+/** Q6 legacy outbox replay 内部头（仅 loopback 已认证 sidecar 通道采信）。 */
+export const OUTBOX_REPLAY_HEADER = 'x-mebular-outbox-replay';
+export const OUTBOX_ORIGIN_CREATED_AT_HEADER = 'x-mebular-origin-created-at';
+export const OUTBOX_ORIGIN_EXPLICIT_HEADER = 'x-mebular-origin-explicit';
+
+export interface CapabilityOutboxHeaderOptions {
+  originCreatedAt?: number;
+  originExplicit?: boolean;
+}
+
 export type CapabilityQueryValue =
   | string
   | number
@@ -232,6 +242,12 @@ export interface CapabilityRequestOptions {
   idempotencyKey?: string;
   /** 覆盖客户端默认重试次数。 */
   retries?: number;
+  /** 透传受限自定义头（仅 x-mebular-*；Q6 三头供 outbox replay 使用）。 */
+  headers?: Record<string, string>;
+  /** S2 Q6：outbox replay 三头快捷构造（replay:1 + origin-created-at + origin-explicit）。 */
+  outbox?: CapabilityOutboxHeaderOptions;
+  /** capability /deletions/query 等原始响应体（无 ok 包裹）按 2xx 原始对象透传。 */
+  allowUnwrappedSuccess?: boolean;
 }
 
 interface DecodedResponse {
@@ -491,6 +507,23 @@ export class CapabilityClient {
         'x-mebular-capability-version': String(CAPABILITY_CLIENT_VERSION),
       };
       if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
+      if (options.headers) {
+        for (const [key, value] of Object.entries(options.headers)) {
+          const lower = key.toLowerCase();
+          if (!lower.startsWith('x-mebular-') || typeof value !== 'string') continue;
+          if (lower === 'x-mebular-capability-version') continue;
+          headers[lower] = value;
+        }
+      }
+      if (options.outbox) {
+        headers[OUTBOX_REPLAY_HEADER] = '1';
+        if (typeof options.outbox.originCreatedAt === 'number'
+          && Number.isSafeInteger(options.outbox.originCreatedAt)
+          && options.outbox.originCreatedAt >= 0) {
+          headers[OUTBOX_ORIGIN_CREATED_AT_HEADER] = String(options.outbox.originCreatedAt);
+        }
+        headers[OUTBOX_ORIGIN_EXPLICIT_HEADER] = options.outbox.originExplicit === true ? '1' : '0';
+      }
       let bodyText: string | undefined;
       if (options.body !== undefined) {
         headers['content-type'] = 'application/json';
@@ -571,7 +604,12 @@ export class CapabilityClient {
       }
 
       const envelope = isObject(decoded.body) ? decoded.body : null;
-      if (decoded.status >= 200 && decoded.status < 300 && envelope?.ok === true) {
+      const unwrappedOk = options.allowUnwrappedSuccess === true
+        && decoded.status >= 200
+        && decoded.status < 300
+        && envelope !== null
+        && !Object.prototype.hasOwnProperty.call(envelope, 'ok');
+      if (decoded.status >= 200 && decoded.status < 300 && (envelope?.ok === true || unwrappedOk)) {
         if (mutating && this.lifecycle
           && (!this.lifecycle.acceptsWork() || this.lifecycle.generation() !== lifecycleGeneration)) {
           // 请求发出后生命周期已切换：成功结果不能再当作新提交结算。
@@ -583,13 +621,13 @@ export class CapabilityClient {
         }
         return {
           ok: true,
-          requestId: typeof envelope.requestId === 'string' ? envelope.requestId : requestId,
-          capabilityVersion: typeof envelope.capabilityVersion === 'number'
+          requestId: typeof envelope?.requestId === 'string' ? envelope.requestId : requestId,
+          capabilityVersion: typeof envelope?.capabilityVersion === 'number'
             ? envelope.capabilityVersion
             : CAPABILITY_CLIENT_VERSION,
-          data: envelope.data as T,
-          warnings: stringArray(envelope.warnings),
-          degraded: envelope.degraded === true,
+          data: (unwrappedOk ? envelope : envelope?.data) as T,
+          warnings: stringArray(envelope?.warnings),
+          degraded: envelope?.degraded === true,
           status: decoded.status,
         };
       }
@@ -713,5 +751,17 @@ export class CapabilityClient {
 
   sync<T = Record<string, unknown>>(body: unknown, options: { idempotencyKey?: string } = {}): Promise<CapabilityEnvelope<T>> {
     return this.post<T>('/sync', body, options);
+  }
+
+  /**
+   * S2 §4.3 `/deletions/query`（raw body，无统一 ok 包裹）。
+   * 保留 401 token 重读、信封错误映射与重试语义；2xx 原始响应对象放入 data。
+   */
+  queryDeletions<T = Record<string, unknown>>(body: unknown): Promise<CapabilityEnvelope<T>> {
+    return this.call<T>('/deletions/query', {
+      method: 'POST',
+      body,
+      allowUnwrappedSuccess: true,
+    });
   }
 }

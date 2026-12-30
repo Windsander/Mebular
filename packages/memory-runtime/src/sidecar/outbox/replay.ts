@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
 import { redactText } from '../text.js';
-import { ambiguityOfFailure, appendFailureHistory, finalizeSnapshot, isOutboxItem, itemBytes, mergeCommitted, mergeDetailFailures, minimizeOutboxValue } from './codec.js';
+import { ambiguityOfFailure, appendFailureHistory, blockedByParentOf, finalizeSnapshot, isOutboxItem, itemBytes, mergeCommitted, mergeDetailFailures, minimizeOutboxValue } from './codec.js';
 import { DAY_MS, OUTBOX_DEAD_RETENTION_DAYS, OUTBOX_REPLAY_LEASE_MS } from './paths.js';
 import { LocalLayerError, type OutboxCleanupResult, type OutboxCommitted, type OutboxDetailFailure, type OutboxFailureView, type OutboxFinalizeMarker, type OutboxItem, type OutboxReplayCompletion, type OutboxReplayLeaseResult, type OutboxStats, type StoredFinalizeMarker } from './types.js';
 import { deadCleanupProtection } from './reintent.js';
@@ -592,7 +592,7 @@ export async function acquireReplayLease(host: OutboxHost, id: string,
       // active 缺失可能是 rotation 已把 parent 移入 replaced/dead 或已被结算：
       // 一律 blocked/skipped，不能误报 expired 并触发 retention_expired。
       if (!isOutboxItem(initial)) return { state: 'blocked' };
-      if (host.isNonExecutableItem(initial)) return { state: 'blocked' };
+      if (host.isNonExecutableItem(initial) || blockedByParentOf(initial) !== undefined) return { state: 'blocked' };
       const lineageRootId = initial.lineageRootId ?? initial.id;
       const lineageOwner = `replay_lease_${randomUUID()}`;
       try {
@@ -606,7 +606,7 @@ export async function acquireReplayLease(host: OutboxHost, id: string,
           // re-read：父项可能刚被 rotation/replay 改过；不得据此重建/复活父项。
           const item = await readJsonFile<OutboxItem>(host.pathFor(id));
           if (!isOutboxItem(item)) return { state: 'blocked' };
-          if (host.isNonExecutableItem(item)) return { state: 'blocked' };
+          if (host.isNonExecutableItem(item) || blockedByParentOf(item) !== undefined) return { state: 'blocked' };
           if (host.deadlineOf(item) <= now) {
             await host.deadLetterUnlocked(item, 'retention_expired');
             return { state: 'expired' };

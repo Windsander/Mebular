@@ -164,7 +164,8 @@ export function finalizeSnapshot(source: OutboxItem): OutboxItem {
       ? { ambiguousUnresolved: minimizeOutboxValue(source.ambiguousUnresolved) as OutboxItem['ambiguousUnresolved'] }
       : {}),
     ...(source.replayLeaseOwner ? { replayLeaseOwner: source.replayLeaseOwner } : {}),
-  };
+    ...(blockedByParentOf(source) ? { blockedByParent: blockedByParentOf(source) } : {}),
+  } as OutboxItem;
 }
 
 export function isOutboxItem(value: unknown): value is OutboxItem {
@@ -177,6 +178,59 @@ export function isOutboxItem(value: unknown): value is OutboxItem {
     && (item.method === 'GET' || item.method === 'POST')
     && typeof item.createdAt === 'number'
     && typeof item.attempts === 'number';
+}
+
+/**
+ * S2 deletion rebatch 子项在父项完成替换前不可租/不可重放：
+ * `blockedByParent` 是持久化在 item JSON 上的临时 lineage fence（不进入 wire/body）。
+ * OutboxItem 类型由 S0 冻结（types.ts 不在 S2 修改面），因此通过窄访问器读写。
+ */
+export function blockedByParentOf(item: unknown): string | undefined {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+  const value = (item as Record<string, unknown>).blockedByParent;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+export function withBlockedByParent(item: OutboxItem, parentId: string): OutboxItem {
+  return { ...item, blockedByParent: parentId } as OutboxItem;
+}
+
+export function withoutBlockedByParent(item: OutboxItem): OutboxItem {
+  if (blockedByParentOf(item) === undefined) return item;
+  const copy: Record<string, unknown> = { ...(item as unknown as Record<string, unknown>) };
+  delete copy.blockedByParent;
+  return copy as unknown as OutboxItem;
+}
+
+/** 父项被 deletion rebatch 退休：清正文/证据/staging，只保留无正文审计与替换指针。 */
+export function deletionReplacedParent(
+  item: OutboxItem,
+  childIds: readonly string[],
+  now: number,
+): OutboxItem {
+  const meta = item.meta ? { ...item.meta } : undefined;
+  if (meta) {
+    delete meta.evidence;
+    delete meta.stagingChunkIds;
+  }
+  const record: Record<string, unknown> = {
+    ...(item as unknown as Record<string, unknown>),
+    body: {},
+    state: 'replaced',
+    replacedBy: childIds.length === 1 ? childIds[0]! : childIds.join(','),
+    replacedReason: 'deletion_rebatch',
+    replacedAt: now,
+    replacedChildren: [...childIds],
+    meta: meta ?? {},
+  };
+  delete record.replacementIntent;
+  delete record.rotationIntent;
+  delete record.replayLeaseUntil;
+  delete record.replayLeaseOwner;
+  delete record.replayLeaseMs;
+  delete record.replayLeaseGeneration;
+  delete record.blockedByParent;
+  return record as unknown as OutboxItem;
 }
 
 export function isAmbiguousItem(item: OutboxItem | null | undefined): boolean {

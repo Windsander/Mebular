@@ -16,6 +16,21 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import * as deletionCore from './outbox/types.js';
+import {
   buildB1EvidenceChunks,
   evaluateB1NormalizedCandidate,
   extractionMetaForRequest,
@@ -88,9 +103,17 @@ import type {
 } from './inference-provider.js';
 import { redactText } from './text.js';
 import type {
+  DeletionLedgerState,
   DetailRetentionClass,
+  ExtractionBatchLedgerEntry,
+  ExtractionBatchLedgerOptions,
+  ExtractionBatchLedgerPendingView,
+  ExtractionBatchLedgerRow,
+  ExtractionBatchLedgerStats,
   RawChunk,
   RuntimeDetailKind,
+  SidecarDeletionMirrorOptions,
+  SidecarDeletionMirrorStats,
 } from '../runtime/types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -272,6 +295,8 @@ export interface IngestServiceOptions {
   now?: () => number;
   idempotencyTtlMs?: number;
   extractionTtlMs?: number;
+  /** S2：删除 mirror/batch ledger 所在数据目录；缺省 local.root。 */
+  deletionDataDir?: string;
 }
 
 interface StoredExtraction {
@@ -301,6 +326,8 @@ interface StoredExtraction {
   /** 属于该 extraction 的 outbox 依赖；用于双向重放与终态收口。 */
   outboxIds?: string[];
   extractionMeta?: B1CandidateExtractionMeta;
+  originCreatedAt?: number;
+  originExplicit?: boolean;
 }
 
 interface IdempotencyEntry {
@@ -375,6 +402,9 @@ interface CandidateContext {
   b1?: B1RuntimeContext;
   b1Extraction?: B1CandidateExtractionMeta;
   receivedAt?: number;
+  /** W2 S2：最早合法 origin 时间与显式标志（仅显式 true 为真），随 outbox meta 持久化。 */
+  originCreatedAt?: number;
+  originExplicit?: boolean;
 }
 
 interface FactIdentity {
@@ -451,6 +481,16 @@ function capabilityScopeFor(
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function earliestSafeTime(...values: unknown[]): number | undefined {
+  let min: number | undefined;
+  for (const value of values) {
+    if (!deletionCore.isSafeTime(value)) continue;
+    const at = value as number;
+    if (min === undefined || at < min) min = at;
+  }
+  return min;
 }
 
 /** ingest 的统一最小化边界：候选、staging、模型输入与 outbox 共用相同脱敏规则。 */
@@ -794,6 +834,9 @@ export class IngestService {
   readonly config: SidecarConfig;
   readonly local: SidecarLocalLayer;
   readonly identity: IngestServiceOptions['identity'];
+  /** S2 只读删除账本镜像与 extraction 删除批账本（同 dataDir）。 */
+  readonly deletionMirror: SidecarDeletionMirrorStore;
+  readonly extractionBatchLedger: ExtractionDeletionBatchLedger;
 
   private readonly client: CapabilityClient | null;
   private readonly models: SidecarInferenceProvider | null;
@@ -836,6 +879,12 @@ export class IngestService {
     this.now = options.now ?? Date.now;
     this.idempotencyTtlMs = options.idempotencyTtlMs ?? IDEMPOTENCY_TTL_MS;
     this.extractionTtlMs = options.extractionTtlMs ?? EXTRACTION_TTL_MS;
+    const deletionDataDir = typeof options.deletionDataDir === 'string' && options.deletionDataDir.length > 0
+      ? options.deletionDataDir
+      : options.local.root;
+    this.deletionMirror = createSidecarDeletionMirror({ dataDir: deletionDataDir, now: this.now });
+    this.extractionBatchLedger = openExtractionDeletionBatchLedger({ dataDir: deletionDataDir, now: this.now });
+    try { this.deletionMirror.refreshIfFileChanged(); } catch { /* fail-closed evaluated on read */ }
     // putStagingChunk 已在 ingest chain 内；只能使用 unlocked 变体避免 self-chain 死锁。
     this.local.setStagingDependencyHandler((ids) => this.expireStagingDependenciesUnlocked(ids));
     this.local.setMaintenanceDependencyHandler((ids) => this.expireStagingDependencies(ids));
@@ -895,6 +944,505 @@ export class IngestService {
     if (!this.finalizeRetryTimer) return;
     clearTimeout(this.finalizeRetryTimer);
     this.finalizeRetryTimer = null;
+  }
+
+  // ------------------------------------------------------------------
+  // W2 S2：deletions/query（capability 权威优先 + Q7 transport-only mirror 回落）
+  // ------------------------------------------------------------------
+
+  async queryDeletionsForHttp(body: unknown): Promise<{
+    status: number;
+    data: unknown;
+    warnings: string[];
+    degraded: boolean;
+  }> {
+    if (this.client) {
+      try {
+        const response = await this.client.queryDeletions<Record<string, unknown>>(body);
+        const data = isObject(response.data) ? response.data : null;
+        if (response.status >= 200 && response.status < 300 && data && data.status === 'ok') {
+          return {
+            status: 200,
+            data,
+            warnings: response.warnings,
+            degraded: response.degraded,
+          };
+        }
+        // 任何已收到的权威 HTTP 响应（200 unavailable / 4xx / 5xx / 畸形 body）绝不回落本地 mirror。
+        return {
+          status: 503,
+          data: {
+            status: 'unavailable',
+            code: 'deletion_ledger_unavailable',
+            ledgerState: 'unavailable',
+            blocked: true,
+            retryable: true,
+          },
+          warnings: [],
+          degraded: true,
+        };
+      } catch (error) {
+        if (error instanceof CapabilityClientError
+          && error.status === 0
+          && (error.code === 'network_error' || error.code === 'timeout')) {
+          return this.queryDeletionsOffline(body);
+        }
+        // 401 重读后仍失败 / 其他权威 HTTP 错误信封 / 非 JSON 响应：统一 503，不调 mirror。
+        return {
+          status: 503,
+          data: {
+            status: 'unavailable',
+            code: 'deletion_ledger_unavailable',
+            ledgerState: 'unavailable',
+            blocked: true,
+            retryable: true,
+          },
+          warnings: [],
+          degraded: true,
+        };
+      }
+    }
+    return this.queryDeletionsOffline(body);
+  }
+
+  private queryDeletionsOffline(body: unknown): {
+    status: number;
+    data: unknown;
+    warnings: string[];
+    degraded: boolean;
+  } {
+    try {
+      const result = querySidecarDeletionViewsOffline(this.deletionMirror, body);
+      const httpStatus = typeof result.httpStatus === 'number' ? result.httpStatus : 200;
+      if (httpStatus >= 400) {
+        return {
+          status: httpStatus,
+          data: result,
+          warnings: [],
+          degraded: true,
+        };
+      }
+      return {
+        status: httpStatus,
+        data: result,
+        warnings: ['deletion_mirror_offline'],
+        degraded: true,
+      };
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'validation_failed') {
+        throw new SidecarSettlementError(
+          'validation_failed',
+          String((error as Error)?.message ?? 'validation failed'),
+          { status: 422, retryable: false },
+        );
+      }
+      return {
+        status: 503,
+        data: {
+          status: 'unavailable',
+          code: 'deletion_ledger_unavailable',
+          ledgerState: 'unavailable',
+          blocked: true,
+          retryable: true,
+        },
+        warnings: [],
+        degraded: true,
+      };
+    }
+  }
+
+  /**
+   * §3.3 strict staging 清理：protected = 其它 active outbox staging/evidence
+   * ∪ status==='pending' extraction staging；local.clearStaging 失败已回滚内存；
+   * 回读断言 0 残留，否则 503 staging_cleanup_failed。
+   */
+  async clearStagingForDeletionStrict(
+    ids: readonly string[],
+    options: {
+      excludeOutboxIds?: readonly string[];
+      excludeExtractionIds?: readonly string[];
+    } = {},
+  ): Promise<{ purged: string[] }> {
+    const targets = new Set(ids.filter((id) => typeof id === 'string' && id.length > 0));
+    if (targets.size === 0) return { purged: [] };
+    try {
+      const excludeOutbox = new Set(options.excludeOutboxIds ?? []);
+      const excludeExtractions = new Set(options.excludeExtractionIds ?? []);
+      const protectedIds = new Set<string>();
+      for (const entry of await this.local.outbox.list()) {
+        if (excludeOutbox.has(entry.id)) continue;
+        for (const id of entry.meta?.stagingChunkIds ?? []) protectedIds.add(id);
+        for (const evidence of Object.values(entry.meta?.evidence ?? {})) {
+          for (const id of evidence.stagingChunkIds ?? []) protectedIds.add(id);
+        }
+      }
+      const extractions = await this.local.cache.list<StoredExtraction>('extraction:v1:');
+      for (const { value } of extractions) {
+        if (!value || value.status !== 'pending' || excludeExtractions.has(value.id)) continue;
+        for (const id of value.stagingChunkIds ?? []) protectedIds.add(id);
+      }
+      const purge = [...targets].filter((id) => !protectedIds.has(id));
+      if (purge.length === 0) return { purged: [] };
+      await this.local.clearStaging(purge);
+      const remaining = await this.local.store.listStagingChunks({ includeExpired: true });
+      const purgeSet = new Set(purge);
+      const residual = remaining.filter((chunk) => purgeSet.has(chunk.id));
+      if (residual.length > 0) {
+        throw new SidecarSettlementError('staging_cleanup_failed', 'staging 清理后仍有残留', {
+          status: 503,
+          retryable: true,
+          details: { residual: residual.length },
+        });
+      }
+      return { purged: purge };
+    } catch (error) {
+      if (error instanceof SidecarSettlementError) throw error;
+      throw new SidecarSettlementError('staging_cleanup_failed', 'staging 清理失败', {
+        status: 503,
+        retryable: true,
+        details: { reason: safeErrorMessage(error) },
+      });
+    }
+  }
+
+  private outboxStagingIdsOf(item: OutboxItem): string[] {
+    const ids = new Set<string>();
+    for (const id of item.meta?.stagingChunkIds ?? []) ids.add(id);
+    for (const evidence of Object.values(item.meta?.evidence ?? {})) {
+      for (const id of evidence.stagingChunkIds ?? []) ids.add(id);
+    }
+    return [...ids];
+  }
+
+  private async updatePendingExtractionForDeletion(
+    extractionId: string,
+    update: (extraction: StoredExtraction) => StoredExtraction | null,
+    reason = 'deletion_rebatch',
+  ): Promise<void> {
+    const extraction = await this.loadExtraction(extractionId);
+    if (!extraction || extraction.status !== 'pending') return;
+    const next = update(extraction);
+    if (!next) return;
+    const ttlMs = next.expiresAt - this.now();
+    if (ttlMs <= 0) {
+      await this.local.cache.delete(this.extractionCacheKey(next.id));
+    } else {
+      await this.local.cache.set(this.extractionCacheKey(next.id), next, { ttlMs });
+    }
+    this.recordExtractionBatch(next, reason);
+  }
+
+  /** outbox replay 全删 409 收口：strict 清理 staging + extraction/BatchLedger 非 fallback 终态。 */
+  async finalizeDeletedOutbox(item: OutboxItem): Promise<void> {
+    const stagingIds = this.outboxStagingIdsOf(item);
+    const extractionIds = item.meta?.extractionIds ?? [];
+    await this.clearStagingForDeletionStrict(stagingIds, {
+      excludeOutboxIds: [item.id],
+      excludeExtractionIds: extractionIds,
+    });
+    for (const extractionId of extractionIds) {
+      const extraction = await this.loadExtraction(extractionId);
+      if (extraction && extraction.status === 'pending') {
+        const failed: StoredExtraction = {
+          ...extraction,
+          status: 'failed',
+          warnings: [...extraction.warnings, 'deleted_target_skipped'],
+          permanentFailures: [
+            ...(extraction.permanentFailures ?? []),
+            { code: 'deleted_target_skipped', retryable: false },
+          ],
+          stagingChunkIds: extraction.stagingChunkIds.filter((id) => !stagingIds.includes(id)),
+          rawChunkIds: extraction.stagingChunkIds.filter((id) => !stagingIds.includes(id)),
+          degraded: true,
+        };
+        const ttlMs = failed.expiresAt - this.now();
+        if (ttlMs > 0) {
+          await this.local.cache.set(this.extractionCacheKey(failed.id), failed, { ttlMs });
+        } else {
+          await this.local.cache.delete(this.extractionCacheKey(failed.id));
+        }
+      }
+      this.markExtractionBatchDeleted(extractionId, 'deleted_target_skipped');
+    }
+    if (extractionIds.length === 0) {
+      this.markExtractionBatchDeleted(item.requestId, 'deleted_target_skipped');
+    }
+  }
+
+  /** outbox replay 部分 409 rebatch 后：更新 extraction（去父加子/保 pending）+ strict 清理已删 staging。 */
+  async applyDeletionRebatch(
+    parent: OutboxItem,
+    children: readonly OutboxItem[],
+    removedStagingIds: readonly string[],
+  ): Promise<void> {
+    const extractionIds = parent.meta?.extractionIds ?? [];
+    const childIds = children.map((child) => child.id);
+    const survivingStaging = new Set<string>();
+    for (const child of children) {
+      for (const id of child.meta?.stagingChunkIds ?? []) survivingStaging.add(id);
+    }
+    for (const extractionId of extractionIds) {
+      await this.updatePendingExtractionForDeletion(extractionId, (extraction) => ({
+        ...extraction,
+        outboxIds: [
+          ...new Set([
+            ...(extraction.outboxIds ?? []).filter((id) => id !== parent.id),
+            ...childIds,
+          ]),
+        ],
+        stagingChunkIds: extraction.stagingChunkIds.filter((id) => survivingStaging.has(id)),
+        rawChunkIds: extraction.stagingChunkIds.filter((id) => survivingStaging.has(id)),
+      }));
+    }
+    if (removedStagingIds.length > 0) {
+      await this.clearStagingForDeletionStrict(removedStagingIds, {
+        excludeOutboxIds: [...childIds, parent.id],
+        excludeExtractionIds: extractionIds,
+      });
+    }
+  }
+
+  private async classifyOnlineDeletionBatch(
+    endpoint: 'write' | 'detail',
+    items: Record<string, unknown>[],
+    body: Record<string, unknown>,
+    requestId: string,
+    meta: Record<string, unknown>,
+  ): Promise<DeletionBatchPlan> {
+    const pseudoItem: OutboxItem = {
+      version: 1,
+      id: 'online',
+      requestId,
+      endpoint: `/${endpoint}`,
+      method: 'POST',
+      body,
+      createdAt: this.now(),
+      attempts: 0,
+      lastAttemptAt: null,
+      lastError: null,
+      meta: meta as OutboxItem['meta'],
+    };
+    return classifyDeletionBatch(this.deletionMirror, endpoint, items, pseudoItem);
+  }
+
+  private async markPendingExtractionFailedDeleted(
+    extractionId: string,
+    removedStagingIds: readonly string[],
+  ): Promise<void> {
+    const extraction = await this.loadExtraction(extractionId);
+    if (!extraction || extraction.status !== 'pending') {
+      this.markExtractionBatchDeleted(extractionId, 'deleted_target_skipped');
+      return;
+    }
+    const removed = new Set(removedStagingIds);
+    const failed: StoredExtraction = {
+      ...extraction,
+      status: 'failed',
+      warnings: [...extraction.warnings, 'deleted_target_skipped'],
+      permanentFailures: [
+        ...(extraction.permanentFailures ?? []),
+        { code: 'deleted_target_skipped', retryable: false },
+      ],
+      stagingChunkIds: extraction.stagingChunkIds.filter((id) => !removed.has(id)),
+      rawChunkIds: extraction.stagingChunkIds.filter((id) => !removed.has(id)),
+      degraded: true,
+    };
+    const ttlMs = failed.expiresAt - this.now();
+    if (ttlMs > 0) {
+      await this.local.cache.set(this.extractionCacheKey(failed.id), failed, { ttlMs });
+    } else {
+      await this.local.cache.delete(this.extractionCacheKey(failed.id));
+    }
+    this.markExtractionBatchDeleted(extractionId, 'deleted_target_skipped');
+  }
+
+  private async handleOnlineDetailDeletion409(params: {
+    batch: CapabilityDetailWriteItem[];
+    batchStagingIds: string[];
+    requestId: string;
+    actor: Record<string, unknown>;
+    outcome: DetailSettlementOutcome;
+    extractionIds: readonly string[];
+    context: CandidateContext;
+    detailChunkIds: Map<string, string>;
+  }): Promise<'all' | 'partial' | 'none' | 'mirror_unavailable'> {
+    const { batch, batchStagingIds, requestId, actor, outcome, extractionIds, context, detailChunkIds } = params;
+    const body = detailRequestBody(requestId, actor, batch);
+    const meta: Record<string, unknown> = {
+      ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+      originExplicit: context.b1?.releaseGate === true ? false : context.originExplicit === true,
+      ...(context.threadId ? { domain: context.threadId } : {}),
+      ...(context.b1Extraction ? { b1Extraction: { batchId: context.b1Extraction.batchId ?? null } } : {}),
+    };
+    const plan = await this.classifyOnlineDeletionBatch(
+      'detail',
+      batch as unknown as Record<string, unknown>[],
+      body,
+      requestId,
+      meta,
+    );
+    if (plan.mirrorUnavailable) return 'mirror_unavailable';
+    if (plan.removed.length === 0) return 'none';
+    const removedCIs = plan.removed
+      .map((index) => batch[index]?.clientItemId)
+      .filter((value): value is string => typeof value === 'string');
+    const removedStaging = new Set<string>();
+    for (const ci of removedCIs) {
+      const id = detailChunkIds.get(ci);
+      if (id) removedStaging.add(id);
+    }
+    const origin = {
+      ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+      originExplicit: context.originExplicit === true,
+      b1: context.b1?.releaseGate === true,
+    };
+    if (plan.kept.length === 0) {
+      await this.clearStagingForDeletionStrict(batchStagingIds, { excludeExtractionIds: extractionIds });
+      const purgeSet = new Set(batchStagingIds);
+      for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
+        if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
+      }
+      for (const extractionId of extractionIds) {
+        await this.markPendingExtractionFailedDeleted(extractionId, batchStagingIds);
+      }
+      appendWarnings(outcome.warnings, ['deleted_target_skipped']);
+      outcome.failures.push({ code: 'deleted_target_skipped', retryable: false });
+      outcome.failed += batch.length;
+      return 'all';
+    }
+    const purgeList = [...removedStaging];
+    if (purgeList.length > 0) {
+      await this.clearStagingForDeletionStrict(purgeList, { excludeExtractionIds: extractionIds });
+      const purgeSet = new Set(purgeList);
+      for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
+        if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
+      }
+      for (const extractionId of extractionIds) {
+        await this.updatePendingExtractionForDeletion(extractionId, (extraction) => ({
+          ...extraction,
+          stagingChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+          rawChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+        }));
+      }
+    }
+    const keptItems: CapabilityDetailWriteItem[] = [];
+    let survivingStagingCount = 0;
+    for (const index of plan.kept) {
+      const item = batch[index];
+      if (!item) continue;
+      const liveParents = plan.liveParentIds.get(item.clientItemId) ?? item.recordIds;
+      const pruned: CapabilityDetailWriteItem = {
+        ...item,
+        recordIds: [...liveParents],
+      };
+      keptItems.push(pruned);
+      survivingStagingCount += 1;
+    }
+    if (keptItems.length > 0) {
+      const retryRequestId = this.detailRequestId(keptItems);
+      const survivingStaging = keptItems
+        .map((item) => detailChunkIds.get(item.clientItemId))
+        .filter((id): id is string => typeof id === 'string');
+      await this.enqueueDetail(
+        retryRequestId,
+        actor,
+        keptItems,
+        survivingStaging,
+        outcome,
+        survivingStagingCount,
+        extractionIds,
+        origin,
+      );
+      appendWarnings(outcome.warnings, ['deleted_409_partial_rebatch']);
+    }
+    return 'partial';
+  }
+
+  private async handleOnlineWriteDeletion409(params: {
+    items: CapabilityWriteItem[];
+    requestBody: Record<string, unknown>;
+    requestId: string;
+    actor: Record<string, unknown>;
+    context: CandidateContext;
+    warnings: string[];
+  }): Promise<SettlementOutcome | null> {
+    const { items, requestBody, requestId, actor, context, warnings } = params;
+    const meta: Record<string, unknown> = {
+      ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+      originExplicit: context.b1?.releaseGate === true ? false : context.originExplicit === true,
+      ...(context.threadId ? { domain: context.threadId } : {}),
+      ...(context.b1Extraction ? { b1Extraction: { batchId: context.b1Extraction.batchId ?? null } } : {}),
+    };
+    const plan = await this.classifyOnlineDeletionBatch(
+      'write',
+      items as unknown as Record<string, unknown>[],
+      requestBody,
+      requestId,
+      meta,
+    );
+    if (plan.mirrorUnavailable) {
+      throw new SidecarSettlementError('deletion_ledger_unavailable', '删除账本不可用', {
+        status: 503,
+        retryable: true,
+      });
+    }
+    if (plan.removed.length === 0) return null;
+    const removedCis = plan.removed
+      .map((index) => (items[index] as unknown as Record<string, unknown>)?.clientItemId)
+      .filter((value): value is string => typeof value === 'string');
+    const removedStaging = new Set<string>();
+    for (const ci of removedCis) {
+      const evidence = context.evidenceByClientItemId?.get(ci);
+      for (const id of evidence?.stagingChunkIds ?? []) removedStaging.add(id);
+    }
+    const excludeExtractionIds = context.extractionId ? [context.extractionId] : [];
+    if (plan.kept.length === 0) {
+      const allStaging = [...new Set([...context.stagingChunkIds, ...removedStaging])];
+      await this.clearStagingForDeletionStrict(allStaging, { excludeExtractionIds });
+      context.stagingChunkIds.splice(0, context.stagingChunkIds.length);
+      if (context.extractionId) {
+        await this.markPendingExtractionFailedDeleted(context.extractionId, allStaging);
+      }
+      this.noteFailed({ code: 'deleted_target_skipped', message: '目标已删除，跳过写入' });
+      return {
+        records: [],
+        queued: false,
+        failed: Math.max(1, items.length),
+        permanentFailures: [{ code: 'deleted_target_skipped', retryable: false }],
+        degraded: true,
+        warnings: [...warnings, 'deleted_target_skipped'],
+        status: 'failed',
+      };
+    }
+    const purgeList = [...removedStaging];
+    if (purgeList.length > 0) {
+      await this.clearStagingForDeletionStrict(purgeList, { excludeExtractionIds });
+      const purgeSet = new Set(purgeList);
+      for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
+        if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
+      }
+      for (const ci of removedCis) context.evidenceByClientItemId?.delete(ci);
+      if (context.extractionId) {
+        await this.updatePendingExtractionForDeletion(context.extractionId, (extraction) => ({
+          ...extraction,
+          stagingChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+          rawChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+        }));
+      }
+    }
+    const keptItems = plan.kept.map((index) => items[index]!).filter(Boolean);
+    const retryRequestId = this.writeRequestId(context.agentId, keptItems);
+    await this.enqueueWriteSafe(retryRequestId, actor, keptItems, context);
+    this.noteQueued({ code: 'deleted_409_partial_rebatch', message: '部分候选已删除，存活项进入 outbox' });
+    return {
+      records: [],
+      queued: true,
+      failed: 0,
+      permanentFailures: [],
+      degraded: true,
+      warnings: [...warnings, 'deleted_409_partial_rebatch', 'queued_outbox'],
+      status: 'pending',
+    };
   }
 
   /** 启动后调用：已有 outbox 视为仍需重放的降级状态。 */
@@ -1635,6 +2183,11 @@ export class IngestService {
       }
     }
 
+    const contextOriginAt = earliestSafeTime(
+      deletionCore.isSafeTime(input.originCreatedAt) ? input.originCreatedAt as number : undefined,
+      receivedAt,
+      ...chunks.map((chunk) => chunk.at),
+    );
     const context: CandidateContext = {
       agentId,
       ...(agentName ? { agentName } : {}),
@@ -1646,6 +2199,8 @@ export class IngestService {
       model,
       source: resolvedExtractor === 'host' ? 'host' : 'runtime',
       evidenceByClientItemId,
+      ...(contextOriginAt !== undefined ? { originCreatedAt: contextOriginAt } : {}),
+      originExplicit: input.originExplicit === true,
       ...(b1GateOn ? { b1, b1Extraction: extractionMetaForRequest(input, {
         extractor: resolvedExtractor,
         degraded: degraded || fallbackReason !== null,
@@ -1709,6 +2264,8 @@ export class IngestService {
       ...(requestDomain ? { domain: requestDomain } : {}),
       stagingChunkIds,
       messageIds: this.messageIdsOf(chunks),
+      ...(contextOriginAt !== undefined ? { originCreatedAt: contextOriginAt } : {}),
+      originExplicit: input.originExplicit === true,
     });
     await this.linkExtractionToOutbox(stagingChunkIds, extraction.id);
 
@@ -1837,6 +2394,11 @@ export class IngestService {
       }
       this.models?.noteHostCandidates();
 
+      const extractionOriginAt = earliestSafeTime(
+        extraction.originCreatedAt,
+        extraction.createdAt,
+        ...staged.map((chunk) => chunk.at),
+      );
       const baseContext: CandidateContext = {
         agentId: extraction.agentId,
         ...(extraction.agentName ? { agentName: extraction.agentName } : {}),
@@ -1848,6 +2410,8 @@ export class IngestService {
         model: 'host-provided',
         source: 'host',
         evidenceByClientItemId,
+        ...(extractionOriginAt !== undefined ? { originCreatedAt: extractionOriginAt } : {}),
+        originExplicit: extraction.originExplicit === true,
         ...(b1GateOn ? { b1, b1Extraction: { ...extractionMeta, extractor: 'host' }, receivedAt: extraction.createdAt } : {}),
       };
       const outcome = await this.settle(routed, baseContext);
@@ -3106,11 +3670,15 @@ export class IngestService {
     for (const entry of await this.local.outbox.list()) {
       if (entry.id === excludeOutboxId) continue;
       for (const id of entry.meta?.stagingChunkIds ?? []) inUse.add(id);
+      for (const evidence of Object.values(entry.meta?.evidence ?? {})) {
+        for (const id of evidence.stagingChunkIds ?? []) inUse.add(id);
+      }
     }
     const excluded = new Set(excludeExtractionIds);
     const extractions = await this.local.cache.list<StoredExtraction>('extraction:v1:');
     for (const { value } of extractions) {
-      if (!value || (value.status !== 'pending' && value.status !== 'failed') || excluded.has(value.id)) continue;
+      // §3.3：只有 pending extraction 钉 staging；failed/completed 不保护。
+      if (!value || value.status !== 'pending' || excluded.has(value.id)) continue;
       for (const id of value.stagingChunkIds ?? []) inUse.add(id);
     }
     return inUse;
@@ -3438,7 +4006,11 @@ export class IngestService {
         .filter((id): id is string => typeof id === 'string'))];
       const requestId = this.detailRequestId(batch);
       if (!this.client) {
-        await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds);
+        await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds, {
+          ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+          originExplicit: context.originExplicit === true,
+          b1: context.b1?.releaseGate === true,
+        });
         continue;
       }
       try {
@@ -3538,6 +4110,11 @@ export class IngestService {
             requestId, actor, batch, batchStagingIds, outcome,
             outcome.unknown ? batch.length : failedItems.length,
             extractionIds,
+            {
+              ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+              originExplicit: context.originExplicit === true,
+              b1: context.b1?.releaseGate === true,
+            },
           );
         }
       } catch (error) {
@@ -3552,12 +4129,42 @@ export class IngestService {
             { status: 409, retryable: false, details: { reason: code } },
           );
         }
+        if (error instanceof CapabilityClientError
+          && error.status === 409
+          && isDeletionConflictCode(error.code)) {
+          const handled = await this.handleOnlineDetailDeletion409({
+            batch,
+            batchStagingIds,
+            requestId,
+            actor,
+            outcome,
+            extractionIds,
+            context,
+            detailChunkIds,
+          });
+          if (handled === 'all' || handled === 'partial') continue;
+          if (handled === 'mirror_unavailable') {
+            appendWarnings(outcome.warnings, ['detail_write_failed:deletion_ledger_unavailable']);
+            outcome.failures.push({ code: 'deletion_ledger_unavailable', retryable: true });
+            outcome.unknown = true;
+            await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds, {
+              ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+              originExplicit: context.originExplicit === true,
+              b1: context.b1?.releaseGate === true,
+            });
+            continue;
+          }
+        }
         const retryable = retryableCapabilityError(error) || code === 'detail_quota_exceeded';
         if (retryable) outcome.unknown = true;
         appendWarnings(outcome.warnings, [`detail_write_failed:${code}`]);
         outcome.failures.push({ code, retryable });
         if (retryable) {
-          await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds);
+          await this.enqueueDetail(requestId, actor, batch, batchStagingIds, outcome, batch.length, extractionIds, {
+            ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+            originExplicit: context.originExplicit === true,
+            b1: context.b1?.releaseGate === true,
+          });
         } else {
           outcome.failed += batch.length;
         }
@@ -3615,6 +4222,7 @@ export class IngestService {
     outcome: DetailSettlementOutcome,
     queuedCount = items.length,
     extractionIds: readonly string[] = [],
+    origin: { originCreatedAt?: number; originExplicit?: boolean; b1?: boolean } = {},
   ): Promise<void> {
     this.lifecycle?.assertAccepting('ingest.detail.outbox');
     const body = detailRequestBody(requestId, actor, items);
@@ -3623,6 +4231,15 @@ export class IngestService {
       .map((item) => item.expiresAt)
       .filter((value): value is number => typeof value === 'number' && value > 0);
     const operationExpiresAt = detailDeadlines.length > 0 ? Math.min(...detailDeadlines) : undefined;
+    const meta = {
+      kind: 'detail',
+      ...(items[0]?.domain ? { domain: items[0].domain } : {}),
+      stagingChunkIds: [...stagingChunkIds],
+      ...(extractionIds.length > 0 ? { extractionIds: [...new Set(extractionIds)] } : {}),
+      ...(origin.originCreatedAt !== undefined ? { originCreatedAt: origin.originCreatedAt } : {}),
+      originExplicit: origin.b1 === true ? false : origin.originExplicit === true,
+      ...(capabilityScopeFor(this.client, 'detail:write', requestId, body) ?? {}),
+    } as unknown as OutboxItem['meta'];
     try {
       await this.local.outbox.enqueue({
         id,
@@ -3632,13 +4249,7 @@ export class IngestService {
         body,
         createdAt: this.now(),
         ...(operationExpiresAt !== undefined ? { expiresAt: operationExpiresAt } : {}),
-        meta: {
-          kind: 'detail',
-          ...(items[0]?.domain ? { domain: items[0].domain } : {}),
-          stagingChunkIds: [...stagingChunkIds],
-          ...(extractionIds.length > 0 ? { extractionIds: [...new Set(extractionIds)] } : {}),
-          ...(capabilityScopeFor(this.client, 'detail:write', requestId, body) ?? {}),
-        },
+        meta,
       });
       outcome.queued += queuedCount;
       outcome.queuedRequestIds.push(requestId);
@@ -3783,6 +4394,19 @@ export class IngestService {
           { status: 409, retryable: false, details: { reason: error.code } },
         );
       }
+      if (error instanceof CapabilityClientError
+        && error.status === 409
+        && isDeletionConflictCode(error.code)) {
+        const handled = await this.handleOnlineWriteDeletion409({
+          items,
+          requestBody,
+          requestId,
+          actor,
+          context,
+          warnings,
+        });
+        if (handled) return handled;
+      }
       if (retryableCapabilityError(error)) {
         await this.enqueueWriteSafe(requestId, actor, items, context);
         this.noteQueued(error);
@@ -3920,6 +4544,35 @@ export class IngestService {
       }]))
       : undefined;
     const body = this.writeRequestBody(requestId, actor, items, context);
+    const meta = {
+      kind: 'record',
+      stagingChunkIds: [...context.stagingChunkIds],
+      ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
+      ...(evidence ? { evidence } : {}),
+      ...(context.b1 ? {
+        b1: {
+          releaseGate: context.b1.releaseGate === true,
+          runtimeUnicodeSupported: context.b1.runtimeUnicodeSupported === true,
+          runtimeUnicodeVersion: context.b1.runtimeUnicodeVersion,
+          provenanceAvailable: context.b1.provenanceAvailable !== false,
+          active: context.b1.active === true,
+        },
+      } : {}),
+      ...(context.b1Extraction ? {
+        b1Extraction: {
+          batchId: context.b1Extraction.batchId ?? null,
+          promptVersion: context.b1Extraction.promptVersion ?? null,
+          schemaVersion: context.b1Extraction.schemaVersion,
+          extractor: context.b1Extraction.extractor,
+          degraded: context.b1Extraction.degraded === true,
+          fallbackReason: context.b1Extraction.fallbackReason ?? null,
+        },
+      } : {}),
+      ...(context.threadId ? { domain: context.threadId } : {}),
+      ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+      originExplicit: context.b1?.releaseGate === true ? false : context.originExplicit === true,
+      ...(capabilityScopeFor(this.client, 'write', requestId, body) ?? {}),
+    } as unknown as OutboxItem['meta'];
     await this.local.outbox.enqueue({
       id,
       requestId,
@@ -3927,33 +4580,7 @@ export class IngestService {
       method: 'POST',
       body,
       createdAt: this.now(),
-      meta: {
-        kind: 'record',
-        stagingChunkIds: [...context.stagingChunkIds],
-        ...(context.extractionId ? { extractionIds: [context.extractionId] } : {}),
-        ...(evidence ? { evidence } : {}),
-        ...(context.b1 ? {
-          b1: {
-            releaseGate: context.b1.releaseGate === true,
-            runtimeUnicodeSupported: context.b1.runtimeUnicodeSupported === true,
-            runtimeUnicodeVersion: context.b1.runtimeUnicodeVersion,
-            provenanceAvailable: context.b1.provenanceAvailable !== false,
-            active: context.b1.active === true,
-          },
-        } : {}),
-        ...(context.b1Extraction ? {
-          b1Extraction: {
-            batchId: context.b1Extraction.batchId ?? null,
-            promptVersion: context.b1Extraction.promptVersion ?? null,
-            schemaVersion: context.b1Extraction.schemaVersion,
-            extractor: context.b1Extraction.extractor,
-            degraded: context.b1Extraction.degraded === true,
-            fallbackReason: context.b1Extraction.fallbackReason ?? null,
-          },
-        } : {}),
-        ...(context.threadId ? { domain: context.threadId } : {}),
-        ...(capabilityScopeFor(this.client, 'write', requestId, body) ?? {}),
-      },
+      meta,
     });
   }
 
@@ -4037,6 +4664,7 @@ export class IngestService {
     } else {
       await this.local.cache.set(this.extractionCacheKey(extraction.id), failed, { ttlMs });
     }
+    this.markExtractionBatchDeleted(extraction.id, code);
     this.noteFailed({ code, message: '抽取依赖的 staging 已过期' });
     return failed;
   }
@@ -4078,6 +4706,8 @@ export class IngestService {
     detailFailures?: ReadonlyArray<{ code: string; retryable: boolean }>;
     permanentFailures?: readonly PermanentFailure[];
     extractionMeta?: B1CandidateExtractionMeta;
+    originCreatedAt?: number;
+    originExplicit?: boolean;
   }): Promise<StoredExtraction> {
     // drain 后晚到的 ingest/finalize 流程不得再写 extraction cache。
     this.lifecycle?.assertAccepting('ingest.extraction.save');
@@ -4111,11 +4741,62 @@ export class IngestService {
         ? { outboxIds: [...new Set(input.outboxIds)] }
         : {}),
       ...(input.extractionMeta ? { extractionMeta: input.extractionMeta } : {}),
+      ...(input.originCreatedAt !== undefined ? { originCreatedAt: input.originCreatedAt } : {}),
+      ...(input.originExplicit !== undefined ? { originExplicit: input.originExplicit } : {}),
     };
     await this.local.cache.set(this.extractionCacheKey(extraction.id), extraction, {
       ttlMs: this.extractionTtlMs,
     });
+    this.recordExtractionBatch(extraction);
     return extraction;
+  }
+
+  /** S2：extraction 批账本 upsert（正文零落盘；失败不阻断正常沉降但记 degraded）。 */
+  private recordExtractionBatch(extraction: StoredExtraction, reason?: string): void {
+    try {
+      const existing = this.extractionBatchLedger.latest(extraction.id);
+      if (existing && existing.status !== 'pending' && extraction.status === existing.status) {
+        // 终态已记录（如 deleted_target_skipped）：后续同终态保存不得覆盖非 fallback 原因。
+        if (reason === undefined || reason === existing.reason) return;
+      }
+      if (existing
+        && existing.status === extraction.status
+        && existing.reason === reason
+        && existing.updatedAt === this.now()) {
+        return;
+      }
+      this.extractionBatchLedger.upsertBatch({
+        batchId: extraction.id,
+        extractionId: extraction.id,
+        status: extraction.status,
+        createdAt: extraction.createdAt,
+        updatedAt: this.now(),
+        ...(reason !== undefined ? { reason } : {}),
+        ...(extraction.outboxIds && extraction.outboxIds.length > 0 ? { requestIds: extraction.outboxIds } : {}),
+        ...(extraction.stagingChunkIds.length > 0 ? { stagingChunkIds: extraction.stagingChunkIds } : {}),
+      });
+    } catch (error) {
+      this.noteSettlementError(error);
+    }
+  }
+
+  /** S2：全删 409 终态 —— extraction 批账本记录非 fallback 失败原因（deleted_target_skipped）。 */
+  private markExtractionBatchDeleted(extractionId: string, reason = 'deleted_target_skipped'): void {
+    try {
+      const existing = this.extractionBatchLedger.latest(extractionId);
+      this.extractionBatchLedger.upsertBatch({
+        batchId: extractionId,
+        ...(existing?.extractionId ? { extractionId: existing.extractionId } : { extractionId }),
+        status: 'failed',
+        createdAt: existing?.createdAt ?? this.now(),
+        updatedAt: this.now(),
+        reason,
+        ...(existing?.requestIds ? { requestIds: existing.requestIds } : {}),
+        ...(existing?.stagingChunkIds ? { stagingChunkIds: existing.stagingChunkIds } : {}),
+      });
+    } catch (error) {
+      this.noteSettlementError(error);
+    }
   }
 
   private async loadExtraction(id: string): Promise<StoredExtraction | null> {
@@ -4233,4 +4914,1486 @@ function detailClientItemId(domain: string, chunk: RawChunk): string {
     chunk.messageId ?? '',
   ].join('\u0000')).slice(0, 40);
   return `det_${hash}`;
+}
+
+// ---------------------------------------------------------------------------
+// S2 deletion mirror（只读，0600 账本/guard-state，stat 缓存）与 offline 视图
+// ---------------------------------------------------------------------------
+
+const DELETION_LEDGER_FILE_NAME = 'deletion-ledger.jsonl';
+const DELETION_GUARD_STATE_FILE_NAME = 'deletion-guard-state.json';
+const MIRROR_FORBIDDEN_CONTENT_KEYS = new Set([
+  'content', 'text', 'quote', 'path', 'credential', 'credentials', 'token', 'password', 'secret',
+  'prompt', 'body', 'message', 'raw', 'bodyText', 'contentText', 'quoteText',
+]);
+const MIRROR_META_KEYS = new Set([
+  'event', 'recordType', 'ledgerVersion', 'schema', 'seq', 'prevHash', 'checksum', 'createdAt',
+]);
+const MIRROR_DATA_KEYS = new Set([
+  'event', 'recordType', 'ledgerVersion', 'seq', 'prevHash', 'checksum', 'scopeId', 'operationId',
+  'tombstoneId', 'scope', 'targetType', 'domain', 'threadId', 'actor', 'origin', 'deleteRequestId',
+  'reason', 'deletedBy', 'deletionEpoch', 'deletedAt', 'requestedAt', 'originIncomplete', 'recordId',
+  'detailId', 'recordIds', 'clientItemId', 'sourceChunkIds', 'batchIds', 'requestIds', 'contentHash',
+  'hashKind', 'targets',
+]);
+const MIRROR_EVENTS = new Set(['delete_intent', 'committed', 'aborted']);
+const MAX_MIRROR_LINE_BYTES = 64 * 1024;
+
+function mirrorStatSignature(filePath: string): string {
+  try {
+    const st = statSync(filePath, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === 'ENOENT' ? 'missing' : `stat_error:${String(code ?? 'unknown')}`;
+  }
+}
+
+function mirrorHasForbiddenKey(row: Record<string, unknown>): boolean {
+  for (const key of Object.keys(row)) {
+    if (MIRROR_FORBIDDEN_CONTENT_KEYS.has(key)) return true;
+  }
+  if (Array.isArray(row.targets)) {
+    for (const target of row.targets) {
+      if (!deletionCore.isPlainObject(target)) continue;
+      for (const key of Object.keys(target as Record<string, unknown>)) {
+        if (MIRROR_FORBIDDEN_CONTENT_KEYS.has(key)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function mirrorValidActor(actor: unknown): boolean {
+  if (!deletionCore.isPlainObject(actor)) return false;
+  if (!deletionCore.ACTOR_TYPES.includes((actor as Record<string, unknown>).type)) return false;
+  const a = actor as Record<string, unknown>;
+  if (a.agentId !== undefined && deletionCore.safeStr(a.agentId, 160) === undefined) return false;
+  if (a.userId !== undefined && deletionCore.safeStr(a.userId, 160) === undefined) return false;
+  return true;
+}
+
+function mirrorValidTargets(targets: unknown): boolean {
+  if (!Array.isArray(targets)) return false;
+  for (const target of targets) {
+    if (!deletionCore.isPlainObject(target)) return false;
+    const t = target as Record<string, unknown>;
+    if (t.targetType !== 'record' && t.targetType !== 'detail') return false;
+    if (deletionCore.safeStr(t.targetId, 256) === undefined) return false;
+    if (t.origin !== undefined && !deletionCore.isPlainObject(t.origin)) return false;
+  }
+  return true;
+}
+
+function validateMirrorLedgerRow(row: unknown, previous: Record<string, unknown> | null, index: number): string[] {
+  const errors: string[] = [];
+  if (!deletionCore.isPlainObject(row)) return ['row_not_object'];
+  const r = row as Record<string, unknown>;
+  if (r.recordType !== 'deletion') errors.push('recordType_invalid');
+  if (r.ledgerVersion !== 1) errors.push('ledgerVersion_invalid');
+  if (mirrorHasForbiddenKey(r)) errors.push('forbidden_content_key');
+  if (index === 0) {
+    if (r.event !== 'meta') errors.push('meta_event_required');
+    if (r.seq !== 0) errors.push('meta_seq_must_be_zero');
+    if (r.prevHash !== '0'.repeat(64)) errors.push('meta_prevhash_must_be_zero');
+    if (r.schema !== 1 && r.schema !== 2) errors.push('meta_schema_invalid');
+    for (const key of Object.keys(r)) if (!MIRROR_META_KEYS.has(key)) errors.push(`meta_unknown_key:${key}`);
+    if (r.createdAt !== undefined && !deletionCore.isSafeTime(r.createdAt)) errors.push('meta_created_at_invalid');
+    return errors;
+  }
+  if (!previous) return ['missing_previous_row'];
+  for (const key of Object.keys(r)) if (!MIRROR_DATA_KEYS.has(key)) errors.push(`unknown_key:${key}`);
+  if (!MIRROR_EVENTS.has(String(r.event))) errors.push('event_invalid');
+  if (r.seq !== (previous.seq as number) + 1) errors.push('seq_not_incremental');
+  if (r.prevHash !== previous.checksum) errors.push('prevHash_chain_mismatch');
+  if (deletionCore.safeStr(r.operationId, 160) === undefined) errors.push('operationId_invalid');
+  if (deletionCore.safeStr(r.tombstoneId, 160) === undefined) errors.push('tombstoneId_invalid');
+  if (deletionCore.normalizeDomainValue(r.domain) === undefined) errors.push('domain_invalid');
+  if (!deletionCore.SCOPES.includes(r.scope)) errors.push('scope_invalid');
+  if (r.reason !== undefined && !deletionCore.REASONS.includes(r.reason)) errors.push('reason_invalid');
+  if (r.event === 'committed') {
+    if (!deletionCore.isSafeTime(r.deletedAt)) errors.push('committed_deletedAt_invalid');
+    if (r.requestedAt !== undefined) errors.push('committed_requestedAt_forbidden');
+  } else if (r.event === 'delete_intent') {
+    if (!deletionCore.isSafeTime(r.requestedAt)) errors.push('intent_requestedAt_invalid');
+    if (r.deletedAt !== undefined) errors.push('intent_deletedAt_forbidden');
+  } else if (r.event === 'aborted') {
+    if (r.requestedAt !== undefined) errors.push('requestedAt_only_intent');
+    if (r.deletedAt !== undefined) errors.push('aborted_deletedAt_forbidden');
+  }
+  if (r.threadId !== undefined && deletionCore.safeStr(r.threadId, 160) === undefined) errors.push('threadId_invalid');
+  if (r.actor !== undefined && !mirrorValidActor(r.actor)) errors.push('actor_invalid');
+  if (r.deletionEpoch !== undefined && !deletionCore.isSafeTime(r.deletionEpoch)) errors.push('deletionEpoch_invalid');
+  if (r.originIncomplete !== undefined && typeof r.originIncomplete !== 'boolean') errors.push('originIncomplete_invalid');
+  if (r.recordId !== undefined && deletionCore.safeStr(r.recordId, 256) === undefined) errors.push('recordId_invalid');
+  if (r.detailId !== undefined && deletionCore.safeStr(r.detailId, 256) === undefined) errors.push('detailId_invalid');
+  if (r.recordIds !== undefined && !Array.isArray(r.recordIds)) errors.push('recordIds_invalid');
+  if (r.clientItemId !== undefined && deletionCore.safeStr(r.clientItemId, 256) === undefined) errors.push('clientItemId_invalid');
+  for (const field of ['sourceChunkIds', 'batchIds', 'requestIds']) {
+    const value = r[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value) || value.some((v) => deletionCore.safeStr(v, 256) === undefined)) errors.push(`${field}_invalid`);
+  }
+  if (r.contentHash !== undefined && typeof r.contentHash !== 'string') errors.push('contentHash_invalid');
+  if (r.hashKind !== undefined && typeof r.hashKind !== 'string') errors.push('hashKind_invalid');
+  if (r.targets !== undefined && !mirrorValidTargets(r.targets)) errors.push('targets_invalid');
+  if (r.targetType !== undefined && r.targetType !== 'record' && r.targetType !== 'detail') errors.push('targetType_invalid');
+  if (r.scopeId !== undefined && deletionCore.safeStr(r.scopeId, 160) === undefined) errors.push('scopeId_invalid');
+  return errors;
+}
+
+function validateMirrorLedgerRows(rows: unknown[]): { ok: boolean; errors: string[] } {
+  if (!Array.isArray(rows) || rows.length === 0) return { ok: false, errors: ['empty_ledger'] };
+  const errors: string[] = [];
+  let previous: Record<string, unknown> | null = null;
+  const opStates = new Map<unknown, Set<unknown>>();
+  const opTombstones = new Map<unknown, unknown>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    for (const err of validateMirrorLedgerRow(row, previous, i)) errors.push(`row${i}:${err}`);
+    if (i > 0 && deletionCore.isPlainObject(row)) {
+      const r = row as Record<string, unknown>;
+      const op = r.operationId;
+      const state = opStates.get(op) ?? new Set<unknown>();
+      const isTerminal = r.event === 'committed' || r.event === 'aborted';
+      if (isTerminal && state.has(r.event)) errors.push(`row${i}:duplicate_terminal_event`);
+      state.add(r.event);
+      opStates.set(op, state);
+      if (state.has('committed') && state.has('aborted')) errors.push(`row${i}:operation_committed_and_aborted`);
+      if (isTerminal) {
+        const prevTomb = opTombstones.get(op);
+        if (prevTomb !== undefined && prevTomb !== r.tombstoneId) errors.push(`row${i}:op_tombstone_mismatch`);
+        if (prevTomb === undefined) opTombstones.set(op, r.tombstoneId);
+      }
+    }
+    previous = deletionCore.isPlainObject(row) ? row as Record<string, unknown> : null;
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function parseMirrorLedgerLine(line: string): { ok: boolean; row?: Record<string, unknown>; reason?: string } {
+  if (typeof line !== 'string' || line.length === 0) return { ok: false, reason: 'empty_line' };
+  if (line.includes('\n') || line.includes('\r')) return { ok: false, reason: 'line_contains_newline' };
+  if (Buffer.byteLength(line, 'utf8') > MAX_MIRROR_LINE_BYTES) return { ok: false, reason: 'line_too_long' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return { ok: false, reason: 'invalid_json' };
+  }
+  if (!deletionCore.isPlainObject(parsed)) return { ok: false, reason: 'line_not_object' };
+  const row = parsed as Record<string, unknown>;
+  if (!deletionCore.isSafeTime(row.seq)) return { ok: false, reason: 'seq_invalid' };
+  if (typeof row.prevHash !== 'string' || !/^[0-9a-f]{64}$/.test(row.prevHash)) return { ok: false, reason: 'prev_hash_invalid' };
+  if (typeof row.checksum !== 'string' || !/^[0-9a-f]{64}$/.test(row.checksum)) return { ok: false, reason: 'checksum_invalid' };
+  let canonical: string;
+  try {
+    canonical = deletionCore.canonicalJsonStrict(row);
+  } catch {
+    return { ok: false, reason: 'canonical_invalid' };
+  }
+  if (canonical !== line) return { ok: false, reason: 'not_canonical_line' };
+  const withoutChecksum: Record<string, unknown> = { ...row };
+  delete withoutChecksum.checksum;
+  let expected: string;
+  try {
+    expected = deletionCore.sha256Hex(deletionCore.canonicalJsonStrict(withoutChecksum));
+  } catch {
+    return { ok: false, reason: 'checksum_input_invalid' };
+  }
+  if (expected !== row.checksum) return { ok: false, reason: 'checksum_mismatch' };
+  return { ok: true, row };
+}
+
+function parseMirrorLedgerBytes(buffer: Buffer): {
+  ok: boolean;
+  rows: Record<string, unknown>[];
+  reason?: string;
+  tornTail: boolean;
+} {
+  if (buffer.length === 0) return { ok: false, rows: [], reason: 'empty', tornTail: false };
+  const chunks: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (buffer[i] === 0x0a) {
+      chunks.push(buffer.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  const tail = buffer.subarray(start);
+  if (tail.length > 0) {
+    // mirror 对非 \n 尾 fail-closed；截断/修复后 stat 变化恢复。
+    return { ok: false, rows: [], reason: 'non_newline_tail', tornTail: true };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (const chunk of chunks) {
+    const text = chunk.toString('utf8');
+    if (Buffer.compare(Buffer.from(text, 'utf8'), chunk) !== 0) {
+      return { ok: false, rows: [], reason: 'invalid_utf8', tornTail: false };
+    }
+    const parsed = parseMirrorLedgerLine(text);
+    if (!parsed.ok || !parsed.row) return { ok: false, rows: [], reason: parsed.reason ?? 'invalid_line', tornTail: false };
+    rows.push(parsed.row);
+  }
+  const validation = validateMirrorLedgerRows(rows);
+  if (!validation.ok) {
+    return { ok: false, rows: [], reason: `validation_failed:${validation.errors.slice(0, 5).join(';')}`, tornTail: false };
+  }
+  return { ok: true, rows, tornTail: false };
+}
+
+function mirrorRowsToViews(rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  const views: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (!deletionCore.isPlainObject(row) || row.event !== 'committed') continue;
+    const view = deletionCore.normalizeEntryView(row) as Record<string, unknown>;
+    views.push(deletionCore.omitUndefinedKeys(view));
+  }
+  return views;
+}
+
+function mirrorPendingViews(rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  const abortedOps = new Set(
+    rows
+      .filter((row) => deletionCore.isPlainObject(row) && row.event === 'aborted' && typeof row.operationId === 'string')
+      .map((row) => row.operationId),
+  );
+  const committed = rows.filter((row) => deletionCore.isPlainObject(row) && row.event === 'committed');
+  const committedTombstones = new Set(committed.map((row) => row.tombstoneId));
+  const committedTargetKeys = new Set<string>();
+  for (const row of committed) {
+    if (!deletionCore.isPlainObject(row) || row.scope === 'domain' || row.scope === 'thread') continue;
+    const targetType = row.targetType ?? (row.detailId ? 'detail' : 'record');
+    const targetId = row.recordId ?? row.detailId;
+    if (typeof targetId === 'string') committedTargetKeys.add(`${String(targetType)}:${targetId}`);
+  }
+  const resolved = { tombstoneIds: [...committedTombstones], targetKeys: [...committedTargetKeys] };
+  const out: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (!deletionCore.isPlainObject(row) || row.event !== 'delete_intent') continue;
+    if (typeof row.operationId === 'string' && abortedOps.has(row.operationId)) continue;
+    for (const view of deletionCore.pendingViewsForIntent(row, resolved)) {
+      out.push(view as Record<string, unknown>);
+    }
+  }
+  return out;
+}
+
+function mirrorEmptyGuardState(): Record<string, unknown> {
+  return { version: 1, initializedAt: 0, incompleteNamespaces: {}, scopeGuardWatermark: {} };
+}
+
+function mirrorParseGuardState(filePath: string): {
+  ok: boolean;
+  missing: boolean;
+  state: Record<string, unknown>;
+  reason: string | null;
+} {
+  if (!existsSync(filePath)) return { ok: true, missing: true, state: mirrorEmptyGuardState(), reason: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return { ok: false, missing: false, state: mirrorEmptyGuardState(), reason: 'guard_state_invalid_json' };
+  }
+  if (!deletionCore.isPlainObject(parsed)) {
+    return { ok: false, missing: false, state: mirrorEmptyGuardState(), reason: 'guard_state_invalid' };
+  }
+  const raw = parsed as Record<string, unknown>;
+  const incomplete = raw.incompleteNamespaces;
+  if (incomplete !== undefined && !deletionCore.isPlainObject(incomplete)) {
+    return { ok: false, missing: false, state: mirrorEmptyGuardState(), reason: 'guard_state_invalid_incomplete' };
+  }
+  const watermark = raw.scopeGuardWatermark;
+  if (watermark !== undefined && !deletionCore.isPlainObject(watermark)) {
+    return { ok: false, missing: false, state: mirrorEmptyGuardState(), reason: 'guard_state_invalid_watermark' };
+  }
+  return {
+    ok: true,
+    missing: false,
+    reason: null,
+    state: {
+      version: 1,
+      initializedAt: deletionCore.isSafeTime(raw.initializedAt) ? raw.initializedAt : 0,
+      incompleteNamespaces: incomplete ?? {},
+      scopeGuardWatermark: watermark ?? {},
+    },
+  };
+}
+
+/**
+ * Sidecar 只读删除账本镜像：同步读取 `<dataDir>/deletion-ledger.jsonl` 与
+ * `deletion-guard-state.json`，stat 缓存 key `${ino}:${size}:${mtimeNs}:${ctimeNs}`，
+ * 绝不写入 ledger/guard-state。显式不可用（ENOENT/坏链/非 \n 尾/guard-state 坏）fail-closed。
+ */
+export class SidecarDeletionMirrorStore {
+  readonly dataDir: string;
+  readonly ledgerPath: string;
+  readonly guardStatePath: string;
+  private readonly nowFn: () => number;
+  private loaded = false;
+  private ledgerStatKey = 'uninitialized';
+  private guardStatKey = 'uninitialized';
+  private availableFlag = false;
+  private missingFlag = true;
+  private reasonFlag: string | null = 'not_loaded';
+  private tornTailFlag = false;
+  private rowsFlag: Record<string, unknown>[] = [];
+  private viewsFlag: Record<string, unknown>[] = [];
+  private pendingViewsFlag: Record<string, unknown>[] = [];
+  private indexFlag: Record<string, unknown> = deletionCore.indexViews([]);
+  private incompleteFlag: Record<string, unknown> = {};
+  private watermarkFlag: Record<string, unknown> = {};
+  private stateFlag: DeletionLedgerState = 'unavailable';
+  private refreshCountFlag = 0;
+
+  constructor(options: string | SidecarDeletionMirrorOptions) {
+    const opts = typeof options === 'string' ? { dataDir: options } : options;
+    if (!opts || typeof opts.dataDir !== 'string' || opts.dataDir.length === 0) {
+      throw new Error('SidecarDeletionMirrorStore requires dataDir');
+    }
+    this.dataDir = opts.dataDir;
+    this.ledgerPath = join(opts.dataDir, DELETION_LEDGER_FILE_NAME);
+    this.guardStatePath = join(opts.dataDir, DELETION_GUARD_STATE_FILE_NAME);
+    this.nowFn = opts.now ?? Date.now;
+  }
+
+  /** O(1) stat 检查；账本或 guard-state stat 变化才重读。返回是否发生 reload。 */
+  refreshIfFileChanged(): boolean {
+    const ledgerKey = mirrorStatSignature(this.ledgerPath);
+    const guardKey = mirrorStatSignature(this.guardStatePath);
+    if (this.loaded && ledgerKey === this.ledgerStatKey && guardKey === this.guardStatKey) return false;
+    this.loaded = true;
+    this.ledgerStatKey = ledgerKey;
+    this.guardStatKey = guardKey;
+    this.refreshCountFlag += 1;
+    this.resetUnavailable(null);
+    if (ledgerKey === 'missing') {
+      this.resetUnavailable('missing');
+      this.availableFlag = false;
+      this.missingFlag = true;
+      return true;
+    }
+    if (ledgerKey.startsWith('stat_error:')) {
+      this.resetUnavailable(ledgerKey);
+      return true;
+    }
+    let buffer: Buffer;
+    try {
+      buffer = readFileSync(this.ledgerPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      this.resetUnavailable(code === 'ENOENT' ? 'missing' : `read_error:${String(code ?? 'unknown')}`);
+      return true;
+    }
+    const parsed = parseMirrorLedgerBytes(buffer);
+    if (!parsed.ok) {
+      this.resetUnavailable(parsed.reason ?? 'ledger_unavailable');
+      this.tornTailFlag = parsed.tornTail === true;
+      return true;
+    }
+    const guard = mirrorParseGuardState(this.guardStatePath);
+    if (!guard.ok) {
+      this.resetUnavailable(guard.reason ?? 'guard_state_invalid');
+      this.rowsFlag = parsed.rows;
+      return true;
+    }
+    const views = mirrorRowsToViews(parsed.rows);
+    const pending = mirrorPendingViews(parsed.rows);
+    const combined = [...views, ...pending];
+    this.rowsFlag = parsed.rows;
+    this.viewsFlag = views;
+    this.pendingViewsFlag = pending;
+    this.indexFlag = deletionCore.indexViews(combined) as Record<string, unknown>;
+    this.incompleteFlag = (guard.state.incompleteNamespaces as Record<string, unknown>) ?? {};
+    this.watermarkFlag = (guard.state.scopeGuardWatermark as Record<string, unknown>) ?? {};
+    this.missingFlag = false;
+    this.availableFlag = true;
+    this.reasonFlag = null;
+    this.stateFlag = Object.keys(this.incompleteFlag).length > 0
+      ? 'incomplete_scope_guard'
+      : parsed.rows.some((row) => deletionCore.isPlainObject(row)
+        && row.event === 'committed' && row.originIncomplete === true)
+        ? 'origin_incomplete'
+        : 'healthy';
+    return true;
+  }
+
+  private resetUnavailable(reason: string | null): void {
+    this.availableFlag = false;
+    this.missingFlag = false;
+    this.reasonFlag = reason;
+    this.tornTailFlag = false;
+    this.rowsFlag = [];
+    this.viewsFlag = [];
+    this.pendingViewsFlag = [];
+    this.indexFlag = deletionCore.indexViews([]) as Record<string, unknown>;
+    this.incompleteFlag = {};
+    this.watermarkFlag = {};
+    this.stateFlag = 'unavailable';
+  }
+
+  get available(): boolean {
+    this.refreshIfFileChanged();
+    return this.availableFlag;
+  }
+
+  get missing(): boolean {
+    this.refreshIfFileChanged();
+    return this.missingFlag;
+  }
+
+  get reason(): string | null {
+    this.refreshIfFileChanged();
+    return this.reasonFlag;
+  }
+
+  get tornTail(): boolean {
+    this.refreshIfFileChanged();
+    return this.tornTailFlag;
+  }
+
+  get rows(): Record<string, unknown>[] {
+    this.refreshIfFileChanged();
+    return this.rowsFlag.slice();
+  }
+
+  get views(): Record<string, unknown>[] {
+    this.refreshIfFileChanged();
+    return this.viewsFlag.slice();
+  }
+
+  get pendingViews(): Record<string, unknown>[] {
+    this.refreshIfFileChanged();
+    return this.pendingViewsFlag.slice();
+  }
+
+  get index(): Record<string, unknown> {
+    this.refreshIfFileChanged();
+    return this.indexFlag;
+  }
+
+  get incompleteNamespaces(): Record<string, unknown> {
+    this.refreshIfFileChanged();
+    return { ...this.incompleteFlag };
+  }
+
+  get scopeGuardWatermark(): Record<string, unknown> {
+    this.refreshIfFileChanged();
+    return JSON.parse(JSON.stringify(this.watermarkFlag)) as Record<string, unknown>;
+  }
+
+  private computeLedgerState(): DeletionLedgerState {
+    return this.availableFlag ? this.stateFlag : 'unavailable';
+  }
+
+  get ledgerState(): DeletionLedgerState {
+    this.refreshIfFileChanged();
+    return this.computeLedgerState();
+  }
+
+  stats(): SidecarDeletionMirrorStats {
+    this.refreshIfFileChanged();
+    return {
+      available: this.availableFlag,
+      missing: this.missingFlag,
+      reason: this.reasonFlag,
+      ledgerState: this.computeLedgerState(),
+      ledgerPath: this.ledgerPath,
+      guardStatePath: this.guardStatePath,
+      rows: this.rowsFlag.length,
+      views: this.viewsFlag.length,
+      pendingViews: this.pendingViewsFlag.length,
+      statKey: this.ledgerStatKey,
+      guardStatKey: this.guardStatKey,
+      refreshCount: this.refreshCountFlag,
+    };
+  }
+
+  /** 本地共享 evaluateDeletion（与 capability 同纯函数），不依赖列表 query。 */
+  evaluateDeletion(rawOrigin: unknown, guardCtx: Record<string, unknown> = {}): Record<string, unknown> {
+    this.refreshIfFileChanged();
+    if (!this.availableFlag) {
+      return {
+        action: 'unavailable',
+        code: 'deletion_ledger_unavailable',
+        httpStatus: 503,
+        state: 'unavailable',
+        ledgerState: 'unavailable',
+        retryable: true,
+      };
+    }
+    const state = this.computeLedgerState();
+    return deletionCore.evaluateDeletion(this.indexFlag, rawOrigin, {
+      ...guardCtx,
+      ledgerState: state,
+      incompleteNs: { ...this.incompleteFlag, ...(deletionCore.isPlainObject(guardCtx.incompleteNs) ? guardCtx.incompleteNs as Record<string, unknown> : {}) },
+      externalTombstoneViews: [],
+    }) as Record<string, unknown>;
+  }
+
+  /** 与 capability queryDeletionService 同语义的镜像/离线查询。 */
+  query(query: unknown): Record<string, unknown> {
+    this.refreshIfFileChanged();
+    const state = this.computeLedgerState();
+    const combined = [...this.viewsFlag, ...this.pendingViewsFlag];
+    if (state === 'unavailable') {
+      return deletionCore.queryDeletionService(query, {
+        ledgerState: 'unavailable',
+        views: [],
+        index: deletionCore.indexViews([]),
+        pendingIntents: [],
+        guardCtx: { ledgerState: 'unavailable', incompleteNs: {} },
+      }) as Record<string, unknown>;
+    }
+    return deletionCore.queryDeletionService(query, {
+      ledgerState: state,
+      views: combined,
+      index: deletionCore.indexViews(combined),
+      pendingIntents: this.pendingViewsFlag,
+      guardCtx: { ledgerState: state, incompleteNs: this.incompleteFlag },
+    }) as Record<string, unknown>;
+  }
+
+  /** 供测试/诊断读取的当前时钟；不写盘。 */
+  now(): number {
+    return this.nowFn();
+  }
+}
+
+export function createSidecarDeletionMirror(
+  options: string | SidecarDeletionMirrorOptions,
+): SidecarDeletionMirrorStore {
+  return new SidecarDeletionMirrorStore(options);
+}
+
+/** 写前预检：本地 mirror evaluateDeletion，返回统一 allow/block/unavailable 结构。 */
+export function evaluateSidecarDeletionPreflight(
+  mirror: SidecarDeletionMirrorStore,
+  rawOrigin: unknown,
+  guardCtx: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const evaluation = mirror.evaluateDeletion(rawOrigin, guardCtx);
+  return {
+    ...evaluation,
+    allow: evaluation.action === 'allow',
+    blocked: evaluation.action !== 'allow',
+  };
+}
+
+/**
+ * Q7 transport-only 离线视图：仅在本地 mirror healthy 时返回 status:'ok',
+ * ledgerState:'mirror_offline', degraded:true；incomplete/unavailable/异常 → 503。
+ */
+export function querySidecarDeletionViewsOffline(
+  mirror: SidecarDeletionMirrorStore,
+  query: unknown,
+): Record<string, unknown> {
+  let result: Record<string, unknown>;
+  try {
+    mirror.refreshIfFileChanged();
+    const state = mirror.ledgerState;
+    if (state !== 'healthy') {
+      return {
+        httpStatus: 503,
+        status: 'unavailable',
+        code: 'deletion_ledger_unavailable',
+        mode: 'list',
+        ledgerState: state,
+        matches: [],
+        committed: [],
+        pendingIntents: [],
+        blocked: true,
+        retryable: true,
+      };
+    }
+    result = mirror.query(query);
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code === 'validation_failed') throw error;
+    return {
+      httpStatus: 503,
+      status: 'unavailable',
+      code: 'deletion_ledger_unavailable',
+      mode: 'list',
+      ledgerState: 'unavailable',
+      matches: [],
+      committed: [],
+      pendingIntents: [],
+      blocked: true,
+      retryable: true,
+    };
+  }
+  if (result.httpStatus === 503 || result.status === 'unavailable') {
+    return {
+      ...result,
+      httpStatus: 503,
+      status: 'unavailable',
+      code: 'deletion_ledger_unavailable',
+      ledgerState: 'unavailable',
+      blocked: true,
+      retryable: true,
+    };
+  }
+  return {
+    ...result,
+    ledgerState: 'mirror_offline',
+    degraded: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// S2 extraction-deletion batch ledger（0600 JSONL 链式 checksum / migrateV1 / pending 视图）
+// ---------------------------------------------------------------------------
+
+const EXTRACTION_BATCH_LEDGER_FILE_NAME = 'extraction-batch-ledger.jsonl';
+const EXTRACTION_BATCH_LEDGER_SCHEMA = 2;
+const MAX_BATCH_LEDGER_LINE_BYTES = 64 * 1024;
+
+function batchLedgerError(message: string, code = 'extraction_batch_ledger_unavailable'): Error {
+  const error: Error & { code?: string } = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function batchLedgerFsyncDir(dirPath: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(dirPath, 'r');
+    fsyncSync(fd);
+  } catch {
+    // 某些文件系统不支持目录 fsync；文件 fsync + rename 仍为持久边界。
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function batchLedgerAtomicWrite(filePath: string, text: string): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    const fdDir = openSync(dir, 'r');
+    try {
+      // best effort chmod via fs.chmod unavailable in sync import list; use mode at mkdir/open.
+      void fdDir;
+    } finally {
+      closeSync(fdDir);
+    }
+  } catch { /* ignore */ }
+  const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+  let fd: number | undefined;
+  try {
+    fd = openSync(tmpPath, 'wx', 0o600);
+    const buffer = Buffer.from(text, 'utf8');
+    writeSync(fd, buffer, 0, buffer.length, 0);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmpPath, filePath);
+    batchLedgerFsyncDir(dir);
+  } catch (error) {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+    try { rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+function batchLedgerAppendDurable(filePath: string, line: string): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, 'a', 0o600);
+    const buffer = Buffer.from(line, 'utf8');
+    writeSync(fd, buffer);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = undefined;
+    batchLedgerFsyncDir(dir);
+  } catch (error) {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+    throw error;
+  }
+}
+
+function batchLedgerComputeChecksum(rowWithoutChecksum: Record<string, unknown>): string {
+  return deletionCore.sha256Hex(deletionCore.canonicalJsonStrict(rowWithoutChecksum));
+}
+
+function batchLedgerEncodeLine(
+  payload: Record<string, unknown>,
+  seq: number,
+  prevHash: string,
+): { line: string; row: ExtractionBatchLedgerRow } {
+  const body: Record<string, unknown> = { ...payload, seq, prevHash };
+  for (const key of Object.keys(body)) if (body[key] === undefined) delete body[key];
+  const checksum = batchLedgerComputeChecksum(body);
+  const row = { ...body, checksum } as unknown as ExtractionBatchLedgerRow;
+  const line = deletionCore.canonicalJsonStrict(row);
+  if (Buffer.byteLength(line, 'utf8') > MAX_BATCH_LEDGER_LINE_BYTES) {
+    throw batchLedgerError('batch ledger line exceeds 64KiB', 'extraction_batch_ledger_invalid');
+  }
+  return { line: `${line}\n`, row };
+}
+
+function batchLedgerValidateEntryShape(entry: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  if (entry.recordType !== 'extraction_batch') errors.push('recordType_invalid');
+  if (entry.ledgerVersion !== 1) errors.push('ledgerVersion_invalid');
+  if (deletionCore.safeStr(entry.batchId, 160) === undefined) errors.push('batchId_invalid');
+  if (entry.extractionId !== undefined && deletionCore.safeStr(entry.extractionId, 160) === undefined) errors.push('extractionId_invalid');
+  if (entry.status !== 'pending' && entry.status !== 'completed' && entry.status !== 'failed') errors.push('status_invalid');
+  if (!deletionCore.isSafeTime(entry.createdAt)) errors.push('createdAt_invalid');
+  if (!deletionCore.isSafeTime(entry.updatedAt)) errors.push('updatedAt_invalid');
+  if (entry.reason !== undefined && deletionCore.safeStr(entry.reason, 128) === undefined) errors.push('reason_invalid');
+  for (const field of ['requestIds', 'stagingChunkIds']) {
+    const value = entry[field];
+    if (value === undefined) continue;
+    if (!Array.isArray(value) || value.some((v) => deletionCore.safeStr(v, 256) === undefined)) errors.push(`${field}_invalid`);
+  }
+  for (const key of Object.keys(entry)) {
+    if (MIRROR_FORBIDDEN_CONTENT_KEYS.has(key)) errors.push(`forbidden_key:${key}`);
+  }
+  return errors;
+}
+
+function batchLedgerValidateRow(row: unknown, previous: Record<string, unknown> | null, index: number): string[] {
+  if (!deletionCore.isPlainObject(row)) return ['row_not_object'];
+  const r = row as Record<string, unknown>;
+  if (index === 0) {
+    const errors: string[] = [];
+    if (r.recordType !== 'extraction_batch') errors.push('recordType_invalid');
+    if (r.ledgerVersion !== 1) errors.push('ledgerVersion_invalid');
+    if (r.event !== 'meta') errors.push('meta_event_required');
+    if (r.seq !== 0) errors.push('meta_seq_must_be_zero');
+    if (r.prevHash !== '0'.repeat(64)) errors.push('meta_prevhash_must_be_zero');
+    if (r.schema !== 1 && r.schema !== 2) errors.push('meta_schema_invalid');
+    if (r.createdAt !== undefined && !deletionCore.isSafeTime(r.createdAt)) errors.push('meta_created_at_invalid');
+    for (const key of Object.keys(r)) {
+      if (!['event', 'recordType', 'ledgerVersion', 'schema', 'seq', 'prevHash', 'checksum', 'createdAt'].includes(key)) {
+        errors.push(`meta_unknown_key:${key}`);
+      }
+    }
+    return errors;
+  }
+  if (!previous) return ['missing_previous_row'];
+  const errors = batchLedgerValidateEntryShape(r);
+  if (r.event !== 'batch_upsert' && r.event !== 'batch_settled' && r.event !== 'batch_failed') errors.push('event_invalid');
+  if (r.seq !== (previous.seq as number) + 1) errors.push('seq_not_incremental');
+  if (r.prevHash !== previous.checksum) errors.push('prevHash_chain_mismatch');
+  return errors;
+}
+
+function batchLedgerValidateRows(rows: unknown[]): { ok: boolean; errors: string[]; schema: number | null } {
+  if (!Array.isArray(rows) || rows.length === 0) return { ok: false, errors: ['empty_ledger'], schema: null };
+  const errors: string[] = [];
+  let previous: Record<string, unknown> | null = null;
+  for (let i = 0; i < rows.length; i += 1) {
+    for (const err of batchLedgerValidateRow(rows[i], previous, i)) errors.push(`row${i}:${err}`);
+    previous = deletionCore.isPlainObject(rows[i]) ? rows[i] as Record<string, unknown> : null;
+  }
+  const schema = deletionCore.isPlainObject(rows[0]) && typeof (rows[0] as Record<string, unknown>).schema === 'number'
+    ? (rows[0] as Record<string, unknown>).schema as number
+    : null;
+  return { ok: errors.length === 0, errors, schema };
+}
+
+function batchLedgerParseLine(line: string): { ok: boolean; row?: Record<string, unknown>; reason?: string } {
+  if (typeof line !== 'string' || line.length === 0) return { ok: false, reason: 'empty_line' };
+  if (Buffer.byteLength(line, 'utf8') > MAX_BATCH_LEDGER_LINE_BYTES) return { ok: false, reason: 'line_too_long' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return { ok: false, reason: 'invalid_json' };
+  }
+  if (!deletionCore.isPlainObject(parsed)) return { ok: false, reason: 'line_not_object' };
+  const row = parsed as Record<string, unknown>;
+  if (!deletionCore.isSafeTime(row.seq)) return { ok: false, reason: 'seq_invalid' };
+  if (typeof row.prevHash !== 'string' || !/^[0-9a-f]{64}$/.test(row.prevHash)) return { ok: false, reason: 'prev_hash_invalid' };
+  if (typeof row.checksum !== 'string' || !/^[0-9a-f]{64}$/.test(row.checksum)) return { ok: false, reason: 'checksum_invalid' };
+  let canonical: string;
+  try {
+    canonical = deletionCore.canonicalJsonStrict(row);
+  } catch {
+    return { ok: false, reason: 'canonical_invalid' };
+  }
+  if (canonical !== line) return { ok: false, reason: 'not_canonical_line' };
+  const withoutChecksum: Record<string, unknown> = { ...row };
+  delete withoutChecksum.checksum;
+  let expected: string;
+  try {
+    expected = batchLedgerComputeChecksum(withoutChecksum);
+  } catch {
+    return { ok: false, reason: 'checksum_input_invalid' };
+  }
+  if (expected !== row.checksum) return { ok: false, reason: 'checksum_mismatch' };
+  return { ok: true, row };
+}
+
+function batchLedgerParseChainBytes(buffer: Buffer): {
+  ok: boolean;
+  rows: Record<string, unknown>[];
+  schema: number | null;
+  reason?: string;
+  tornTail: boolean;
+} {
+  if (buffer.length === 0) return { ok: false, rows: [], schema: null, reason: 'empty', tornTail: false };
+  const chunks: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (buffer[i] === 0x0a) {
+      chunks.push(buffer.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  const tail = buffer.subarray(start);
+  if (tail.length > 0) return { ok: false, rows: [], schema: null, reason: 'non_newline_tail', tornTail: true };
+  const rows: Record<string, unknown>[] = [];
+  for (const chunk of chunks) {
+    const text = chunk.toString('utf8');
+    if (Buffer.compare(Buffer.from(text, 'utf8'), chunk) !== 0) {
+      return { ok: false, rows: [], schema: null, reason: 'invalid_utf8', tornTail: false };
+    }
+    const parsed = batchLedgerParseLine(text);
+    if (!parsed.ok || !parsed.row) {
+      return { ok: false, rows: [], schema: null, reason: parsed.reason ?? 'invalid_line', tornTail: false };
+    }
+    rows.push(parsed.row);
+  }
+  const validation = batchLedgerValidateRows(rows);
+  if (!validation.ok) {
+    return { ok: false, rows: [], schema: null, reason: `validation_failed:${validation.errors.slice(0, 5).join(';')}`, tornTail: false };
+  }
+  return { ok: true, rows, schema: validation.schema, tornTail: false };
+}
+
+/** Legacy v1（无链式 metadata 的行）解析；只接受稳定字段白名单。 */
+function batchLedgerParseLegacyV1(buffer: Buffer): {
+  ok: boolean;
+  entries: ExtractionBatchLedgerEntry[];
+  reason?: string;
+} {
+  if (buffer.length === 0) return { ok: false, entries: [], reason: 'empty' };
+  const chunks: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (buffer[i] === 0x0a) {
+      chunks.push(buffer.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (buffer.subarray(start).length > 0) return { ok: false, entries: [], reason: 'non_newline_tail' };
+  const entries: ExtractionBatchLedgerEntry[] = [];
+  for (const chunk of chunks) {
+    const text = chunk.toString('utf8');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, entries: [], reason: 'legacy_invalid_json' };
+    }
+    if (!deletionCore.isPlainObject(parsed)) return { ok: false, entries: [], reason: 'legacy_not_object' };
+    const row = parsed as Record<string, unknown>;
+    // 链式账本损坏时绝不能降级当成 legacy v1：出现任何链式字段即拒。
+    if (row.seq !== undefined || row.prevHash !== undefined || row.checksum !== undefined
+      || (typeof row.event === 'string' && row.event.startsWith('batch_'))) {
+      return { ok: false, entries: [], reason: 'legacy_chain_like_row' };
+    }
+    if (row.event === 'meta') continue;
+    if (row.recordType !== 'extraction_batch' || row.ledgerVersion !== 1) {
+      return { ok: false, entries: [], reason: 'legacy_header_invalid' };
+    }
+    const entryCandidate: Record<string, unknown> = {
+      recordType: 'extraction_batch',
+      ledgerVersion: 1,
+      batchId: row.batchId,
+      ...(row.extractionId !== undefined ? { extractionId: row.extractionId } : {}),
+      status: row.status,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt ?? row.createdAt,
+      ...(row.reason !== undefined ? { reason: row.reason } : {}),
+      ...(row.requestIds !== undefined ? { requestIds: row.requestIds } : {}),
+      ...(row.stagingChunkIds !== undefined ? { stagingChunkIds: row.stagingChunkIds } : {}),
+    };
+    const errors = batchLedgerValidateEntryShape(entryCandidate);
+    if (errors.length > 0) return { ok: false, entries: [], reason: `legacy_validation_failed:${errors.slice(0, 5).join(';')}` };
+    entries.push({
+      batchId: String(entryCandidate.batchId),
+      ...(typeof entryCandidate.extractionId === 'string' ? { extractionId: entryCandidate.extractionId } : {}),
+      status: entryCandidate.status as ExtractionBatchLedgerEntry['status'],
+      createdAt: Number(entryCandidate.createdAt),
+      updatedAt: Number(entryCandidate.updatedAt),
+      ...(typeof entryCandidate.reason === 'string' ? { reason: entryCandidate.reason } : {}),
+      ...(Array.isArray(entryCandidate.requestIds) ? { requestIds: [...entryCandidate.requestIds as string[]] } : {}),
+      ...(Array.isArray(entryCandidate.stagingChunkIds) ? { stagingChunkIds: [...entryCandidate.stagingChunkIds as string[]] } : {}),
+    });
+  }
+  return { ok: true, entries };
+}
+
+function batchLedgerSerializeRows(
+  entries: readonly ExtractionBatchLedgerEntry[],
+  createdAt = 0,
+  schema = EXTRACTION_BATCH_LEDGER_SCHEMA,
+): { text: string; rows: ExtractionBatchLedgerRow[] } {
+  const metaBase = {
+    event: 'meta',
+    recordType: 'extraction_batch',
+    ledgerVersion: 1,
+    schema,
+    createdAt: deletionCore.isSafeTime(createdAt) ? createdAt : 0,
+  };
+  const meta = batchLedgerEncodeLine(metaBase, 0, '0'.repeat(64));
+  const rows: ExtractionBatchLedgerRow[] = [meta.row];
+  let prevHash = meta.row.checksum;
+  let seq = 1;
+  for (const entry of entries) {
+    const event = entry.status === 'pending' ? 'batch_upsert' : entry.status === 'completed' ? 'batch_settled' : 'batch_failed';
+    const payload: Record<string, unknown> = {
+      recordType: 'extraction_batch',
+      ledgerVersion: 1,
+      event,
+      batchId: entry.batchId,
+      ...(entry.extractionId !== undefined ? { extractionId: entry.extractionId } : {}),
+      status: entry.status,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+      ...(entry.requestIds !== undefined ? { requestIds: [...entry.requestIds] } : {}),
+      ...(entry.stagingChunkIds !== undefined ? { stagingChunkIds: [...entry.stagingChunkIds] } : {}),
+    };
+    const line = batchLedgerEncodeLine(payload, seq, prevHash);
+    rows.push(line.row);
+    prevHash = line.row.checksum;
+    seq += 1;
+  }
+  const text = `${rows.map((row) => deletionCore.canonicalJsonStrict(row)).join('\n')}\n`;
+  return { text, rows };
+}
+
+/**
+ * Sidecar extraction 删除批账本：0600 JSONL、链式 seq/prevHash/checksum、
+ * migrateV1 原子升级、pending 视图与 corruption fail-closed（不建第二权威）。
+ */
+export class ExtractionDeletionBatchLedger {
+  readonly dataDir: string | null;
+  readonly filePath: string;
+  private readonly nowFn: () => number;
+  private loaded = false;
+  private statKey = 'uninitialized';
+  private availableFlag = false;
+  private missingFlag = true;
+  private reasonFlag: string | null = 'not_loaded';
+  private legacyV1Flag = false;
+  private schemaFlag: number | null = null;
+  private rowsFlag: Record<string, unknown>[] = [];
+  private entriesFlag: Map<string, ExtractionBatchLedgerEntry> = new Map();
+  private refreshCountFlag = 0;
+
+  constructor(options: string | ExtractionBatchLedgerOptions) {
+    const opts = typeof options === 'string' ? { dataDir: options } : options;
+    const dataDir = typeof opts.dataDir === 'string' && opts.dataDir.length > 0 ? opts.dataDir : null;
+    const filePath = typeof opts.filePath === 'string' && opts.filePath.length > 0
+      ? opts.filePath
+      : dataDir ? join(dataDir, EXTRACTION_BATCH_LEDGER_FILE_NAME) : null;
+    if (!filePath) throw batchLedgerError('ExtractionDeletionBatchLedger requires dataDir or filePath', 'extraction_batch_ledger_invalid');
+    this.dataDir = dataDir;
+    this.filePath = filePath;
+    this.nowFn = opts.now ?? Date.now;
+  }
+
+  refreshIfFileChanged(): boolean {
+    const key = mirrorStatSignature(this.filePath);
+    if (this.loaded && key === this.statKey) return false;
+    this.loaded = true;
+    this.statKey = key;
+    this.refreshCountFlag += 1;
+    this.availableFlag = false;
+    this.missingFlag = false;
+    this.reasonFlag = null;
+    this.legacyV1Flag = false;
+    this.schemaFlag = null;
+    this.rowsFlag = [];
+    this.entriesFlag = new Map();
+    if (key === 'missing') {
+      this.missingFlag = true;
+      this.availableFlag = true;
+      this.reasonFlag = null;
+      return true;
+    }
+    if (key.startsWith('stat_error:')) {
+      this.reasonFlag = key;
+      return true;
+    }
+    let buffer: Buffer;
+    try {
+      buffer = readFileSync(this.filePath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') {
+        this.missingFlag = true;
+        this.availableFlag = true;
+        this.reasonFlag = null;
+      } else {
+        this.reasonFlag = `read_error:${String(code ?? 'unknown')}`;
+      }
+      return true;
+    }
+    const chain = batchLedgerParseChainBytes(buffer);
+    if (chain.ok) {
+      this.rowsFlag = chain.rows;
+      this.schemaFlag = chain.schema;
+      this.availableFlag = true;
+      this.rebuildEntries();
+      return true;
+    }
+    const legacy = batchLedgerParseLegacyV1(buffer);
+    if (legacy.ok) {
+      const latest = new Map<string, ExtractionBatchLedgerEntry>();
+      for (const entry of legacy.entries) latest.set(entry.batchId, entry);
+      this.entriesFlag = latest;
+      this.rowsFlag = [];
+      this.legacyV1Flag = true;
+      this.schemaFlag = 1;
+      this.availableFlag = true;
+      return true;
+    }
+    this.reasonFlag = chain.reason ?? legacy.reason ?? 'batch_ledger_unavailable';
+    return true;
+  }
+
+  private rebuildEntries(): void {
+    const latest = new Map<string, ExtractionBatchLedgerEntry>();
+    for (const row of this.rowsFlag) {
+      if (row.event === 'meta') continue;
+      const entry: ExtractionBatchLedgerEntry = {
+        batchId: String(row.batchId),
+        ...(typeof row.extractionId === 'string' ? { extractionId: row.extractionId } : {}),
+        status: row.status as ExtractionBatchLedgerEntry['status'],
+        createdAt: Number(row.createdAt),
+        updatedAt: Number(row.updatedAt),
+        ...(typeof row.reason === 'string' ? { reason: row.reason } : {}),
+        ...(Array.isArray(row.requestIds) ? { requestIds: [...row.requestIds as string[]] } : {}),
+        ...(Array.isArray(row.stagingChunkIds) ? { stagingChunkIds: [...row.stagingChunkIds as string[]] } : {}),
+      };
+      latest.set(entry.batchId, entry);
+    }
+    this.entriesFlag = latest;
+  }
+
+  private requireAvailable(): void {
+    this.refreshIfFileChanged();
+    if (!this.availableFlag) {
+      throw batchLedgerError(`extraction batch ledger unavailable: ${String(this.reasonFlag)}`);
+    }
+  }
+
+  get available(): boolean {
+    this.refreshIfFileChanged();
+    return this.availableFlag;
+  }
+
+  get missing(): boolean {
+    this.refreshIfFileChanged();
+    return this.missingFlag;
+  }
+
+  get reason(): string | null {
+    this.refreshIfFileChanged();
+    return this.reasonFlag;
+  }
+
+  get legacyV1(): boolean {
+    this.refreshIfFileChanged();
+    return this.legacyV1Flag;
+  }
+
+  get schema(): number | null {
+    this.refreshIfFileChanged();
+    return this.schemaFlag;
+  }
+
+  stats(): ExtractionBatchLedgerStats {
+    this.refreshIfFileChanged();
+    const entries = [...this.entriesFlag.values()];
+    return {
+      available: this.availableFlag,
+      missing: this.missingFlag,
+      reason: this.reasonFlag,
+      filePath: this.filePath,
+      rows: this.rowsFlag.length,
+      batches: entries.length,
+      pending: entries.filter((entry) => entry.status === 'pending').length,
+      statKey: this.statKey,
+      refreshCount: this.refreshCountFlag,
+    };
+  }
+
+  entries(): ExtractionBatchLedgerEntry[] {
+    this.refreshIfFileChanged();
+    if (!this.availableFlag) throw batchLedgerError(`extraction batch ledger unavailable: ${String(this.reasonFlag)}`);
+    return [...this.entriesFlag.values()].map((entry) => ({
+      ...entry,
+      ...(entry.requestIds ? { requestIds: [...entry.requestIds] } : {}),
+      ...(entry.stagingChunkIds ? { stagingChunkIds: [...entry.stagingChunkIds] } : {}),
+    }));
+  }
+
+  latest(batchId: string): ExtractionBatchLedgerEntry | null {
+    this.refreshIfFileChanged();
+    if (!this.availableFlag) throw batchLedgerError(`extraction batch ledger unavailable: ${String(this.reasonFlag)}`);
+    const entry = this.entriesFlag.get(batchId);
+    return entry ? { ...entry, ...(entry.requestIds ? { requestIds: [...entry.requestIds] } : {}) } : null;
+  }
+
+  pendingViews(): ExtractionBatchLedgerPendingView[] {
+    this.refreshIfFileChanged();
+    if (!this.availableFlag) throw batchLedgerError(`extraction batch ledger unavailable: ${String(this.reasonFlag)}`);
+    return [...this.entriesFlag.values()]
+      .filter((entry) => entry.status === 'pending')
+      .map((entry) => ({
+        batchId: entry.batchId,
+        ...(entry.extractionId !== undefined ? { extractionId: entry.extractionId } : {}),
+        status: 'pending' as const,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+        ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+        ...(entry.requestIds !== undefined ? { requestIds: [...entry.requestIds] } : {}),
+        ...(entry.stagingChunkIds !== undefined ? { stagingChunkIds: [...entry.stagingChunkIds] } : {}),
+      }));
+  }
+
+  nonTerminalCount(): number {
+    return this.pendingViews().length;
+  }
+
+  /** migrateV1：原子把 legacy 无链行或 schema:1 链式账本升级为 schema:2 链式账本。 */
+  migrateV1(): { migrated: boolean; schema: number; batches: number } {
+    this.requireAvailable();
+    if (!this.legacyV1Flag && this.schemaFlag === EXTRACTION_BATCH_LEDGER_SCHEMA) {
+      return { migrated: false, schema: EXTRACTION_BATCH_LEDGER_SCHEMA, batches: this.entriesFlag.size };
+    }
+    if (!this.legacyV1Flag && this.schemaFlag !== 1) {
+      if (this.missingFlag) return { migrated: false, schema: EXTRACTION_BATCH_LEDGER_SCHEMA, batches: 0 };
+      throw batchLedgerError('unsupported extraction batch ledger schema', 'extraction_batch_ledger_invalid');
+    }
+    const entries = [...this.entriesFlag.values()];
+    const { text, rows } = batchLedgerSerializeRows(entries, this.nowFn(), EXTRACTION_BATCH_LEDGER_SCHEMA);
+    const validation = batchLedgerValidateRows(rows);
+    if (!validation.ok) throw batchLedgerError('batch ledger migration validation failed', 'extraction_batch_ledger_invalid');
+    batchLedgerAtomicWrite(this.filePath, text);
+    this.statKey = 'uninitialized';
+    this.loaded = false;
+    this.refreshIfFileChanged();
+    if (!this.availableFlag || this.schemaFlag !== EXTRACTION_BATCH_LEDGER_SCHEMA) {
+      throw batchLedgerError('batch ledger migration readback failed');
+    }
+    return { migrated: true, schema: this.schemaFlag, batches: this.entriesFlag.size };
+  }
+
+  private appendEntry(entry: ExtractionBatchLedgerEntry): ExtractionBatchLedgerEntry {
+    this.requireAvailable();
+    const normalizedEntry: ExtractionBatchLedgerEntry = {
+      batchId: entry.batchId,
+      ...(entry.extractionId !== undefined ? { extractionId: entry.extractionId } : {}),
+      status: entry.status,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+      ...(entry.requestIds !== undefined ? { requestIds: deletionCore.uniqSorted(entry.requestIds, 256) } : {}),
+      ...(entry.stagingChunkIds !== undefined ? { stagingChunkIds: deletionCore.uniqSorted(entry.stagingChunkIds, 256) } : {}),
+    };
+    const normalized: Record<string, unknown> = {
+      recordType: 'extraction_batch',
+      ledgerVersion: 1,
+      ...normalizedEntry,
+    };
+    const errors = batchLedgerValidateEntryShape(normalized);
+    if (errors.length > 0) throw batchLedgerError(`invalid batch ledger entry: ${errors.join(';')}`, 'extraction_batch_ledger_invalid');
+    if (this.legacyV1Flag || this.schemaFlag === 1) this.migrateV1();
+    this.requireAvailable();
+    if (this.missingFlag || this.rowsFlag.length === 0) {
+      const { text, rows } = batchLedgerSerializeRows([normalizedEntry], normalizedEntry.createdAt, EXTRACTION_BATCH_LEDGER_SCHEMA);
+      const validation = batchLedgerValidateRows(rows);
+      if (!validation.ok) throw batchLedgerError('batch ledger initial row invalid', 'extraction_batch_ledger_invalid');
+      batchLedgerAtomicWrite(this.filePath, text);
+    } else {
+      const last = this.rowsFlag[this.rowsFlag.length - 1]!;
+      const event = normalizedEntry.status === 'pending' ? 'batch_upsert' : normalizedEntry.status === 'completed' ? 'batch_settled' : 'batch_failed';
+      const payload: Record<string, unknown> = {
+        recordType: 'extraction_batch',
+        ledgerVersion: 1,
+        event,
+        ...normalizedEntry,
+      };
+      const encoded = batchLedgerEncodeLine(payload, Number(last.seq) + 1, String(last.checksum));
+      const candidate = [...this.rowsFlag, encoded.row];
+      const validation = batchLedgerValidateRows(candidate);
+      if (!validation.ok) throw batchLedgerError(`batch ledger row invalid: ${validation.errors.join(';')}`, 'extraction_batch_ledger_invalid');
+      batchLedgerAppendDurable(this.filePath, encoded.line);
+      try { chmodSync(this.filePath, 0o600); } catch { /* ignore */ }
+    }
+    this.statKey = 'uninitialized';
+    this.loaded = false;
+    this.refreshIfFileChanged();
+    const stored = this.entriesFlag.get(normalizedEntry.batchId);
+    if (!stored) throw batchLedgerError('batch ledger write readback failed');
+    return stored;
+  }
+
+  /** Upsert 批状态；终态（completed/failed）不得回退 pending，禁止覆盖已完成同键为不同终态。 */
+  upsertBatch(input: {
+    batchId: string;
+    extractionId?: string;
+    status: 'pending' | 'completed' | 'failed';
+    createdAt: number;
+    updatedAt?: number;
+    reason?: string;
+    requestIds?: readonly string[];
+    stagingChunkIds?: readonly string[];
+  }): ExtractionBatchLedgerEntry {
+    this.requireAvailable();
+    if (!deletionCore.safeStr(input.batchId, 160)) {
+      throw batchLedgerError('batchId invalid', 'extraction_batch_ledger_invalid');
+    }
+    for (const key of Object.keys(input as Record<string, unknown>)) {
+      if (MIRROR_FORBIDDEN_CONTENT_KEYS.has(key)) {
+        throw batchLedgerError(`invalid batch ledger entry: forbidden_key:${key}`, 'extraction_batch_ledger_invalid');
+      }
+    }
+    const existing = this.entriesFlag.get(input.batchId);
+    const now = typeof input.updatedAt === 'number' && deletionCore.isSafeTime(input.updatedAt)
+      ? input.updatedAt
+      : this.nowFn();
+    if (existing && existing.status !== 'pending' && input.status === 'pending') {
+      throw batchLedgerError('terminal extraction batch cannot regress to pending', 'extraction_batch_ledger_invalid');
+    }
+    if (existing && existing.status !== 'pending' && existing.status !== input.status) {
+      throw batchLedgerError('terminal extraction batch status conflict', 'extraction_batch_ledger_invalid');
+    }
+    if (existing && existing.status === input.status && existing.reason === input.reason
+      && existing.updatedAt === now) {
+      return { ...existing };
+    }
+    return this.appendEntry({
+      batchId: input.batchId,
+      ...(input.extractionId !== undefined ? { extractionId: input.extractionId } : existing?.extractionId !== undefined ? { extractionId: existing.extractionId } : {}),
+      status: input.status,
+      createdAt: existing?.createdAt ?? input.createdAt,
+      updatedAt: now,
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      ...(input.requestIds !== undefined ? { requestIds: [...input.requestIds] } : existing?.requestIds ? { requestIds: [...existing.requestIds] } : {}),
+      ...(input.stagingChunkIds !== undefined ? { stagingChunkIds: [...input.stagingChunkIds] } : existing?.stagingChunkIds ? { stagingChunkIds: [...existing.stagingChunkIds] } : {}),
+    });
+  }
+
+  settleBatch(
+    batchId: string,
+    status: 'completed' | 'failed',
+    reason?: string,
+    options: { extractionId?: string; requestIds?: readonly string[]; stagingChunkIds?: readonly string[]; createdAt?: number } = {},
+  ): ExtractionBatchLedgerEntry {
+    const now = this.nowFn();
+    return this.upsertBatch({
+      batchId,
+      ...(options.extractionId !== undefined ? { extractionId: options.extractionId } : {}),
+      status,
+      createdAt: options.createdAt ?? now,
+      updatedAt: now,
+      ...(reason !== undefined ? { reason } : {}),
+      ...(options.requestIds !== undefined ? { requestIds: options.requestIds } : {}),
+      ...(options.stagingChunkIds !== undefined ? { stagingChunkIds: options.stagingChunkIds } : {}),
+    });
+  }
+}
+
+export function openExtractionDeletionBatchLedger(
+  options: string | ExtractionBatchLedgerOptions,
+): ExtractionDeletionBatchLedger {
+  const ledger = new ExtractionDeletionBatchLedger(options);
+  ledger.refreshIfFileChanged();
+  return ledger;
+}
+
+// ---------------------------------------------------------------------------
+// S2 deletion batch classification helpers（online 409 / outbox replay 共用语义）
+// ---------------------------------------------------------------------------
+
+function isDeletionConflictCode(code: string): boolean {
+  return code === 'deleted_tombstone_prevents_resurrection'
+    || code === 'scope_guard_incomplete'
+    || code === 'deletion_epoch_conflict';
+}
+
+interface DeletionBatchPlan {
+  mirrorUnavailable: boolean;
+  removed: number[];
+  kept: number[];
+  liveParentIds: Map<string, string[]>;
+}
+
+function deletionOriginForOutboxItem(
+  endpoint: 'write' | 'detail',
+  inner: Record<string, unknown>,
+  item: OutboxItem,
+): Record<string, unknown> {
+  const body = isObject(item.body) ? item.body as Record<string, unknown> : {};
+  const meta = (isObject(item.meta) ? item.meta : {}) as Record<string, unknown>;
+  const prov = isObject(inner.provenance) ? inner.provenance as Record<string, unknown> : {};
+  const metadata = isObject(inner.metadata) ? inner.metadata as Record<string, unknown> : {};
+  const metaDomain = deletionCore.normalizeDomainValue(meta.domain);
+  const domain = deletionCore.normalizeDomainValue(inner.domain)
+    ?? (metaDomain !== undefined && meta.domain !== meta.threadId ? metaDomain : undefined);
+  const threadId = deletionCore.safeStr(inner.threadId, 160)
+    ?? deletionCore.safeStr(prov.threadId, 160)
+    ?? deletionCore.safeStr(meta.threadId, 160);
+  const clientItemId = deletionCore.safeStr(deletionCore.extractClientItemIdFromMetadata(metadata), 256)
+    ?? deletionCore.safeStr(inner.clientItemId, 256);
+  const pushStrings = (target: string[], value: unknown): void => {
+    if (typeof value === 'string' && value.length > 0) target.push(value);
+    else if (Array.isArray(value)) {
+      for (const entry of value) if (typeof entry === 'string' && entry.length > 0) target.push(entry);
+    }
+  };
+  const sourceChunkIds: string[] = [];
+  pushStrings(sourceChunkIds, prov.sourceChunkId);
+  pushStrings(sourceChunkIds, prov.sourceChunkIds);
+  pushStrings(sourceChunkIds, inner.sourceChunkIds);
+  for (const key of ['spans', 'evidenceRefs', 'evidence']) {
+    const list = Array.isArray(prov[key]) ? prov[key] as unknown[] : (Array.isArray(inner[key]) ? inner[key] as unknown[] : []);
+    for (const entry of list) {
+      if (!isObject(entry)) continue;
+      pushStrings(sourceChunkIds, entry.sourceChunkId);
+      if (isObject(entry.detailRef)) pushStrings(sourceChunkIds, entry.detailRef.sourceChunkId);
+    }
+  }
+  const ledgerBatchId = typeof meta.ledgerBatchId === 'string' ? meta.ledgerBatchId : undefined;
+  const batchIdsRaw: string[] = [];
+  const b1Extraction = isObject(meta.b1Extraction) ? meta.b1Extraction as Record<string, unknown> : {};
+  pushStrings(batchIdsRaw, b1Extraction.batchId);
+  pushStrings(batchIdsRaw, body.batchId);
+  pushStrings(batchIdsRaw, inner.batchId);
+  pushStrings(batchIdsRaw, isObject(prov.extraction) ? prov.extraction.batchId : undefined);
+  pushStrings(batchIdsRaw, prov.batchId);
+  pushStrings(batchIdsRaw, meta.batchId);
+  pushStrings(batchIdsRaw, metadata.batchId);
+  if (isObject(metadata.idempotency)) pushStrings(batchIdsRaw, metadata.idempotency.batchId);
+  const batchIds = deletionCore.uniqSorted(
+    ledgerBatchId ? batchIdsRaw.filter((id) => id !== ledgerBatchId) : batchIdsRaw,
+    256,
+  ).slice(0, 32);
+  const ledgerRequestId = typeof meta.ledgerRequestId === 'string' ? meta.ledgerRequestId : undefined;
+  const requestIdsRaw: string[] = [];
+  pushStrings(requestIdsRaw, item.requestId);
+  pushStrings(requestIdsRaw, body.requestId);
+  pushStrings(requestIdsRaw, inner.requestId);
+  pushStrings(requestIdsRaw, meta.requestId);
+  pushStrings(requestIdsRaw, metadata.requestId);
+  if (isObject(metadata.idempotency)) pushStrings(requestIdsRaw, metadata.idempotency.requestId);
+  const requestIds = deletionCore.uniqSorted(
+    ledgerRequestId ? requestIdsRaw.filter((id) => id !== ledgerRequestId) : requestIdsRaw,
+    256,
+  ).slice(0, 16);
+  const evidenceTimes: unknown[] = [];
+  for (const key of ['spans', 'evidenceRefs', 'evidence']) {
+    const list = Array.isArray(prov[key]) ? prov[key] as unknown[] : (Array.isArray(inner[key]) ? inner[key] as unknown[] : []);
+    for (const entry of list) if (isObject(entry)) evidenceTimes.push(entry.at);
+  }
+  const createdAt = earliestSafeTime(
+    meta.originCreatedAt,
+    item.createdAt,
+    inner.createdAt,
+    body.originCreatedAt,
+    prov.at,
+    ...evidenceTimes,
+  );
+  const b1 = prov.evidenceVersion === 1
+    || (isObject(body.provenance) && body.provenance.evidenceVersion === 1);
+  const explicit = b1 ? false : meta.originExplicit === true;
+  const recordId = deletionCore.safeStr(inner.recordId, 256);
+  const detailId = endpoint === 'detail' ? deletionCore.safeStr(inner.detailId, 256) : undefined;
+  return deletionCore.omitUndefinedKeys({
+    domain,
+    threadId,
+    clientItemId,
+    ...(recordId !== undefined ? { recordId } : {}),
+    ...(detailId !== undefined ? { detailId } : {}),
+    batchIds,
+    requestIds,
+    sourceChunkIds: deletionCore.uniqSorted(sourceChunkIds, 256).slice(0, 128),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    b1,
+    explicit,
+  }) as Record<string, unknown>;
+}
+
+function classifyDeletionBatch(
+  mirror: SidecarDeletionMirrorStore,
+  endpoint: 'write' | 'detail',
+  items: readonly Record<string, unknown>[],
+  item: OutboxItem,
+): DeletionBatchPlan {
+  const liveParentIds = new Map<string, string[]>();
+  mirror.refreshIfFileChanged();
+  if (!mirror.available || mirror.ledgerState === 'unavailable') {
+    return {
+      mirrorUnavailable: true,
+      removed: [],
+      kept: items.map((_, index) => index),
+      liveParentIds,
+    };
+  }
+  const state = mirror.ledgerState;
+  const index = mirror.index;
+  const incompleteNs = mirror.incompleteNamespaces;
+  const removed: number[] = [];
+  const kept: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const inner = isObject(items[i]) ? items[i] as Record<string, unknown> : {};
+    let liveParents: string[] | undefined;
+    if (endpoint === 'detail') {
+      const recordIds = Array.isArray(inner.recordIds)
+        ? inner.recordIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      liveParents = recordIds.filter((id) => !deletionCore.isRecordTargetDeleted(index, id, {
+        ledgerState: state,
+        incompleteNs,
+      }));
+      if (recordIds.length > 0 && liveParents.length === 0) {
+        if (typeof inner.clientItemId === 'string') liveParentIds.set(inner.clientItemId, []);
+        removed.push(i);
+        continue;
+      }
+    }
+    const origin = deletionOriginForOutboxItem(endpoint, inner, item);
+    const evaluation = deletionCore.evaluateDeletion(index, origin, {
+      ledgerState: state,
+      incompleteNs,
+      externalTombstoneViews: [],
+    }) as Record<string, unknown>;
+    if (evaluation.action === 'unavailable') {
+      return {
+        mirrorUnavailable: true,
+        removed: [],
+        kept: items.map((_, indexItem) => indexItem),
+        liveParentIds,
+      };
+    }
+    if (evaluation.action === 'block') {
+      removed.push(i);
+      continue;
+    }
+    kept.push(i);
+    if (endpoint === 'detail' && typeof inner.clientItemId === 'string' && liveParents !== undefined) {
+      liveParentIds.set(inner.clientItemId, liveParents);
+    }
+  }
+  return { mirrorUnavailable: false, removed, kept, liveParentIds };
 }

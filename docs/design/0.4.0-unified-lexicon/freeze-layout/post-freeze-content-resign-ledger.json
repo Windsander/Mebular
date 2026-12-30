@@ -3,7 +3,7 @@
   "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
   "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
-  "highestApprovedSliceOrder": 2,
+  "highestApprovedSliceOrder": 3,
   "modifiedFiles": [
     {
       "path": "packages/mcp/src/config.mjs",
@@ -30,11 +30,115 @@
       "scopeKind": "mcp-js"
     },
     {
+      "path": "packages/memory-runtime/src/runtime/local-store.ts",
+      "baseSha256AtFrozenRuntime": "70ca9ef3cb0790999680b25b5bc2ed34ae15b4014835af28780b4efbb5c406ef",
+      "approvedSha256": "4883de930cad867cbe8e4a5ab0bacf1097727dff5577447be1303224fc8dd4a7",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "other-check11"
+    },
+    {
+      "path": "packages/memory-runtime/src/runtime/types.ts",
+      "baseSha256AtFrozenRuntime": "0b704888193022e44af13354b9397d3ad4040077e1fe5b76056500e75ef53329",
+      "approvedSha256": "2bae53c825e60b625371b18fe9567adc1dd7aebcef727ac60042a33d73c7eeeb",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "other-check11"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/capability-client.ts",
+      "baseSha256AtFrozenRuntime": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45",
+      "approvedSha256": "f5432a3b7713daeb90aef720a50a9132f413603f8ad4226d0d9db0ef35f56921",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/ingest.ts",
+      "baseSha256AtFrozenRuntime": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf",
+      "approvedSha256": "67b7331d24b9151be05a8c6a2ba532b174e5ce8ce6bb46187db4f0044e0227bf",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
+      "baseSha256AtFrozenRuntime": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8",
+      "approvedSha256": "d0cf7e5ac11b58ff0ac9314f8d8d010db99abe5175af15ab8916be41bb8828df",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/codec.ts",
+      "baseSha256AtFrozenRuntime": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88",
+      "approvedSha256": "638c22bffd8564adb23cea39ae14077d315a756447e268a8d617aa2160e3d951",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/host.ts",
+      "baseSha256AtFrozenRuntime": "299371b5dc907d9555c58a2a74dba3d286c3ceec1ac5a134813f4c68929de2af",
+      "approvedSha256": "1fa8a208e19c18c09bc4f2b32d5cd4d080ab8247bdc47e7e2b1521d97bca8167",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts",
+      "baseSha256AtFrozenRuntime": "7e06bc1a83d3b7bcfcb9a440e4258cff74b392a43f62240fab5d90e9d0c8b3a1",
+      "approvedSha256": "eb0a07033f84de84acfcd0565eb3db4d0b52364b930e39c877723bc11bcf4ea9",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/mutations.ts",
+      "baseSha256AtFrozenRuntime": "1eb5e3c0f2f785c3251df89977fcfa8c3e05e01ceb59efd14fd8e08170c9915e",
+      "approvedSha256": "5cd11fb04e98bd2f410fec458ef3f1597874f69fd92b279a78bb9c8eef8ff0aa",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/outbox/replay.ts",
+      "baseSha256AtFrozenRuntime": "79058eb49bcfea5a95f4a034cef40bfd112062d2bd2a5fc7d92b05ee980bce26",
+      "approvedSha256": "53bc5e23ebc22b25d66be527a485c1eee98c86f2935b7852b6727a260ba79c9a",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
       "path": "packages/memory-runtime/src/sidecar/outbox/types.ts",
       "baseSha256AtFrozenRuntime": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579",
       "approvedSha256": "a0de27ed89cac3125f3c61fd1200111f0f2bb2668041d1a4bf33eb7bcd6b99bc",
       "slice": "S0",
       "sliceOrder": 1,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/runtime/startup.ts",
+      "baseSha256AtFrozenRuntime": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e",
+      "approvedSha256": "23c9ddd89a8b7d4cbe77978ff5c2704a281d4fa02141428947d8f0ce644cbb5e",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/server.ts",
+      "baseSha256AtFrozenRuntime": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62",
+      "approvedSha256": "4e7629b43d91b27ef7468e9cc2062ae6b44ff7ea9e716b9de8d065458b6b9318",
+      "slice": "S2",
+      "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/settlement.ts",
+      "baseSha256AtFrozenRuntime": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2",
+      "approvedSha256": "c65b72acab1366fe9e5e30cf7c408f183da80b0acae17216df94e132f5ba77d1",
+      "slice": "S2",
+      "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
     },
     {
@@ -110,16 +214,58 @@
       "sliceOrder": 1
     },
     {
+      "path": "packages/memory-runtime/tests/sidecar/deletion-mirror.test.mjs",
+      "sha256": "f438949dc2432556fe4ab4b97423f5978618e32de247cdfcbd9f542b0214e02f",
+      "slice": "S2",
+      "sliceOrder": 3
+    },
+    {
       "path": "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs",
       "sha256": "bca98fd48e794999ca3580d13139e53f1ca9e2654210e419fb47a39e8cc63a90",
       "slice": "S0",
       "sliceOrder": 1
     },
     {
+      "path": "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
+      "sha256": "8903a9fe9cbb2db436b52ea100d9ec763090c64a28c6b7a9671cb595057df8b0",
+      "slice": "S2",
+      "sliceOrder": 3
+    },
+    {
+      "path": "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs",
+      "sha256": "6b69f0aadb5b967ff07a8670688a47c09afd7a1b2f0a0fc382c748d5544723db",
+      "slice": "S2",
+      "sliceOrder": 3
+    },
+    {
+      "path": "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs",
+      "sha256": "e4d13242b754f4e07fa3515a68a28c97939d70244a1db2f5b7e3536a40cc3b98",
+      "slice": "S2",
+      "sliceOrder": 3
+    },
+    {
       "path": "tests/deletion-conformance/deletion-origin-v2-vectors.json",
       "sha256": "f1845d400cef2f9f858d3e2080dbecc016a35c02aa4a2e9b0fa51eb496940cb9",
       "slice": "S0",
       "sliceOrder": 1
+    },
+    {
+      "path": "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
+      "sha256": "c95bb91cd45232560a5a3cd058aa2699d58aa09a3fe569088b65b7e14574c7cf",
+      "slice": "S2",
+      "sliceOrder": 3
+    },
+    {
+      "path": "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
+      "sha256": "d11e2370b23c0abd37fff8d8a458150c90dcaa7e0c426bc68842a89faed47b05",
+      "slice": "S2",
+      "sliceOrder": 3
+    },
+    {
+      "path": "tests/integration/w2-deletion/helpers/w2-sidecar-child.mjs",
+      "sha256": "66080bf23b67ba9a9f3126669f6f179f8242e9108598fd7071b1473beb352d79",
+      "slice": "S2",
+      "sliceOrder": 3
     },
     {
       "path": "tests/mcp/b1-sync-deletion-guard.test.mjs",

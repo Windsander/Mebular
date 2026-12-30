@@ -881,6 +881,9 @@ async function applyNodeDeleted(
       await abortConfirmedZero(null);
       throw new SyncError('graph commit failed', 'deletion_ledger_unavailable');
     }
+    if (guard && typeof guard.addExternalTombstone === 'function') {
+      await guard.addExternalTombstone(tombstone, event);
+    }
     if (guard && typeof guard.finishSyncNodeDeleted === 'function') {
       await guard.finishSyncNodeDeleted(event, { local: tombstone, signatureVerified });
     }
@@ -899,6 +902,9 @@ async function applyNodeDeleted(
       await guard.beginSyncNodeDeleted(event, { local, signatureVerified });
     }
     await commitRemote(storage, event, permit, {});
+    if (guard && typeof guard.addExternalTombstone === 'function') {
+      await guard.addExternalTombstone(local, event);
+    }
     if (guard && typeof guard.finishSyncNodeDeleted === 'function') {
       await guard.finishSyncNodeDeleted(event, { local, signatureVerified });
     }
@@ -927,6 +933,9 @@ async function applyNodeDeleted(
   } catch {
     await abortConfirmedZero(local);
     throw new SyncError('graph commit failed', 'deletion_ledger_unavailable');
+  }
+  if (guard && typeof guard.addExternalTombstone === 'function') {
+    await guard.addExternalTombstone(tombstone, event);
   }
   if (guard && typeof guard.finishSyncNodeDeleted === 'function') {
     await guard.finishSyncNodeDeleted(event, { local: tombstone, signatureVerified });

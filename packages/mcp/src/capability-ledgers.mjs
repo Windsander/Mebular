@@ -1503,6 +1503,78 @@ function _localCreateGuard(dataDir, options = {}) {
     return out;
   }
 
+  function isAttestedWriteRequest(reqPayload, context) {
+    const tokenId = context?.idempotency?.tokenId;
+    if (typeof tokenId === 'string' && tokenId.startsWith('b1:')) return true;
+    const items = Array.isArray(reqPayload?.items) ? reqPayload.items : [];
+    for (const item of items) {
+      if (!isPlainObject(item)) continue;
+      const prov = isPlainObject(item.provenance) ? item.provenance : null;
+      if (!prov) continue;
+      if (prov.evidenceVersion === 1) return true;
+      if (typeof prov.provenanceAuthority === 'string' && prov.provenanceAuthority.length > 0) return true;
+    }
+    return false;
+  }
+
+  async function validateAttestedSupersedesTargets(entry, proof, guardHandle, app) {
+    const supersedesIds = Array.isArray(entry.supersedesIds) ? entry.supersedesIds : [];
+    for (const sid of supersedesIds) {
+      const targetNode = await app.graph.getNode(sid).catch(() => null);
+      if (!targetNode) continue;
+      const targetDomain = normalizeDomainValue(targetNode.namespace) ?? entry.origin.domain;
+      const targetEval = guardHandle.evaluateDeletion({
+        ...collectNodeOrigin(targetNode, { domain: targetDomain, explicit: false }),
+        ...(targetDomain !== undefined ? { domain: targetDomain } : {}),
+        recordId: sid,
+        explicit: false,
+      }, { proof, mode: 'http' });
+      if (targetEval.action === 'unavailable') return _localDecisionError(targetEval);
+      if (targetEval.action === 'block') return _localDecisionError(targetEval);
+      if (_localIsInternalNode(targetNode)) {
+        return new ProvenanceAuthorityError(422, 'validation_failed', '不能 supersede 内部对象', {
+          field: 'supersedes',
+          id: sid,
+          supersedesCode: 'internal_object',
+        }, false);
+      }
+      const targetMeta = isPlainObject(targetNode.metadata) ? targetNode.metadata : {};
+      if (typeof targetMeta.supersededBy === 'string') {
+        const replacement = await app.graph.getNode(targetMeta.supersededBy).catch(() => null);
+        if (!replacement || replacement.deletedAt !== undefined || _localIsInternalNode(replacement)) {
+          return new ProvenanceAuthorityError(422, 'validation_failed', 'supersedes 目标已被其他记录替代', {
+            field: 'supersedes',
+            id: sid,
+            supersededBy: targetMeta.supersededBy,
+            supersedesCode: 'already_superseded',
+          }, false);
+        }
+      }
+    }
+    return null;
+  }
+
+  async function nonAttestedSupersedesValidationError(entry, app) {
+    const supersedesIds = Array.isArray(entry.supersedesIds) ? entry.supersedesIds : [];
+    for (const sid of supersedesIds) {
+      const targetNode = await app.graph.getNode(sid).catch(() => null);
+      if (!targetNode) continue;
+      const targetMeta = isPlainObject(targetNode.metadata) ? targetNode.metadata : {};
+      if (typeof targetMeta.supersededBy === 'string') {
+        const replacement = await app.graph.getNode(targetMeta.supersededBy).catch(() => null);
+        if (!replacement || replacement.deletedAt !== undefined || _localIsInternalNode(replacement)) {
+          return new ProvenanceAuthorityError(422, 'validation_failed', 'supersedes 目标已被其他记录替代', {
+            field: 'supersedes',
+            id: sid,
+            supersededBy: targetMeta.supersededBy,
+            supersedesCode: 'already_superseded',
+          }, false);
+        }
+      }
+    }
+    return null;
+  }
+
   async function evaluateForRoute(route, reqPayload, guardHandle, context, app) {
     const entries = await buildRouteOrigins(route, reqPayload, app);
     _localLastOrigins.set(reqPayload, entries.map((e) => ({ origin: e.origin, parentIds: e.parentIds, b1Times: e.b1Times })));
@@ -1526,25 +1598,21 @@ function _localCreateGuard(dataDir, options = {}) {
       }
       const routed = routeDecisionPure(evaluation, surface);
       const decision = _localToDecision(routed, evaluation);
+      const attestedWrite = route === 'write' && isAttestedWriteRequest(reqPayload, context);
       if (!decision.allow) {
-        const supersedesIds = Array.isArray(entry.supersedesIds) ? entry.supersedesIds : [];
-        if (supersedesIds.length > 0 && app?.graph?.getNode) {
-          let handlerRejects = false;
-          for (const sid of supersedesIds) {
-            const targetNode = await app.graph.getNode(sid).catch(() => null);
-            if (!targetNode) { handlerRejects = true; break; }
-            const targetMeta = isPlainObject(targetNode.metadata) ? targetNode.metadata : {};
-            if (typeof targetMeta.supersededBy === 'string') {
-              const replacement = await app.graph.getNode(targetMeta.supersededBy).catch(() => null);
-              if (!replacement || replacement.deletedAt !== undefined || _localIsInternalNode(replacement)) {
-                handlerRejects = true;
-                break;
-              }
-            }
-          }
-          if (handlerRejects) continue;
+        if (!attestedWrite
+          && decision.error?.code === 'deleted_tombstone_prevents_resurrection'
+          && Array.isArray(entry.supersedesIds) && entry.supersedesIds.length > 0
+          && app?.graph?.getNode) {
+          const mapped = await nonAttestedSupersedesValidationError(entry, app);
+          if (mapped) return { allow: false, error: mapped };
         }
         return decision;
+      }
+      if (attestedWrite && Array.isArray(entry.supersedesIds) && entry.supersedesIds.length > 0
+        && app?.graph?.getNode) {
+        const invalid = await validateAttestedSupersedesTargets(entry, proof, guardHandle, app);
+        if (invalid) return { allow: false, error: invalid };
       }
     }
     return { allow: true };
@@ -2051,33 +2119,51 @@ function _localCreateGuard(dataDir, options = {}) {
     if (targetOrigin.targetType === undefined) targetOrigin.targetType = targetType;
     let narrowOperationId = safeStr(originV1?.operationId, 160) ?? `delop_sync_${event.id}`;
     if (scope !== undefined && narrowOperationId === scope.scopeId) narrowOperationId = `delop_sync_${event.id}`;
+    const classifyOpCandidate = (candidate, tid) => {
+      const opRows = ledgerInstance.rows.filter((r) => isPlainObject(r) && r.operationId === candidate
+        && (r.event === 'delete_intent' || r.event === 'committed' || r.event === 'aborted'));
+      if (opRows.some((r) => r.event === 'aborted')) return { usable: false, committed: false };
+      const committed = opRows.filter((r) => r.event === 'committed');
+      if (committed.length > 0) {
+        if (committed.length === 1 && committed[0].tombstoneId === tid) return { usable: true, committed: true };
+        return { usable: false, committed: false };
+      }
+      const intents = opRows.filter((r) => r.event === 'delete_intent');
+      if (intents.length > 0) {
+        if (intents.every((r) => r.tombstoneId === tid)) return { usable: true, committed: false };
+        return { usable: false, committed: false };
+      }
+      return { usable: true, committed: false };
+    };
     const chooseOperationId = (baseOp) => {
-      const candidates = [baseOp];
-      candidates.push(`delop_sync_${event.id}`);
-      candidates.push(`delop_sync_${sha256Hex(`${event.id}:${event.author ?? ''}:${nodeId}`).slice(0, 40)}`);
+      const candidates = [];
+      const add = (op) => {
+        if (typeof op === 'string' && op.length > 0 && op.length <= 160 && !candidates.includes(op)) candidates.push(op);
+      };
+      add(baseOp);
+      add(`delop_sync_${event.id}`);
+      add(`delop_sync_${sha256Hex(`${event.id}:${event.author ?? ''}:${nodeId}`).slice(0, 40)}`);
+      for (let attempt = 1; attempt <= 32; attempt += 1) {
+        add(`delop_sync_${sha256Hex(`${event.id}:${event.author ?? ''}:${nodeId}:${attempt}`).slice(0, 40)}`);
+      }
       for (const candidate of candidates) {
         const tid = tombstoneIdForTarget(candidate, targetType, nodeId);
         if (tid === undefined) continue;
-        const rows = ledgerInstance.rows;
-        const sameTargetIntent = rows.find((r) => isPlainObject(r) && r.event === 'delete_intent' && r.operationId === candidate && r.tombstoneId === tid);
-        const sameTargetCommitted = rows.find((r) => isPlainObject(r) && r.event === 'committed' && r.operationId === candidate && r.tombstoneId === tid);
-        if (sameTargetIntent || sameTargetCommitted) return { op: candidate, tombstoneId: tid };
-        const abortedRows = rows.filter((r) => isPlainObject(r) && r.operationId === candidate && r.event === 'aborted');
-        if (abortedRows.length > 0) {
-          const selfAborted = abortedRows.every((r) => r.reason === 'manual_governance');
-          if (selfAborted) continue;
-          return { op: candidate, tombstoneId: tid };
-        }
-        const conflicting = rows.find((r) => isPlainObject(r) && r.operationId === candidate
-          && (r.event === 'delete_intent' || r.event === 'committed'));
-        if (!conflicting) return { op: candidate, tombstoneId: tid };
+        if (classifyOpCandidate(candidate, tid).usable) return { op: candidate, tombstoneId: tid };
       }
-      return { op: `delop_sync_${event.id}`, tombstoneId: tombstoneIdForTarget(`delop_sync_${event.id}`, targetType, nodeId) };
+      throw _localUnavailableWithCause(new Error('sync node_deleted operationId conflict'));
     };
     const chosenNarrow = chooseOperationId(narrowOperationId);
     narrowOperationId = chosenNarrow.op;
     const narrowTombstoneId = chosenNarrow.tombstoneId;
     if (narrowTombstoneId === undefined) throw _localUnavailable();
+    if (ledgerInstance.rows.some((r) => isPlainObject(r) && r.operationId === narrowOperationId && (
+      r.event === 'aborted'
+      || (r.event === 'committed' && r.tombstoneId !== narrowTombstoneId)
+      || (r.event === 'delete_intent' && r.tombstoneId !== narrowTombstoneId)
+    ))) {
+      throw _localUnavailableWithCause(new Error('sync node_deleted terminal conflict'));
+    }
     const reason = originV1?.reason ?? 'remote_delete';
     const existingNarrowCommitted = ledgerInstance.rows.some((r) => isPlainObject(r) && r.event === 'committed'
       && r.operationId === narrowOperationId && r.tombstoneId === narrowTombstoneId);
@@ -2147,22 +2233,34 @@ function _localCreateGuard(dataDir, options = {}) {
       pending.narrow = { intent: null, alreadyCommitted: true };
     }
     if (scope !== undefined) {
-      let scopeId = scope.scopeId;
-      let scopeTombstoneId = scopeTombstoneIdFor(scopeId, scope.scope, scope.domain, scope.threadId);
-      if (scopeTombstoneId !== undefined) {
-        const rows = ledgerInstance.rows;
-        const matchingCommitted = rows.some((r) => isPlainObject(r) && r.event === 'committed' && r.tombstoneId === scopeTombstoneId);
-        const abortedScopeRows = rows.filter((r) => isPlainObject(r) && r.operationId === scopeId && r.event === 'aborted');
-        const selfAbortedScope = abortedScopeRows.length > 0
-          && abortedScopeRows.every((r) => r.reason === 'manual_governance');
-        const conflicting = rows.find((r) => isPlainObject(r) && r.operationId === scopeId && r.tombstoneId !== scopeTombstoneId
-          && (r.event === 'delete_intent' || r.event === 'committed'));
-        if (!matchingCommitted && (selfAbortedScope || (abortedScopeRows.length === 0 && conflicting))) {
-          scopeId = `syncs_${sha256Hex(`${event.id}:${scope.scopeId}`).slice(0, 40)}`;
-          scopeTombstoneId = scopeTombstoneIdFor(scopeId, scope.scope, scope.domain, scope.threadId);
+      const scopeCandidates = [];
+      const addScope = (id) => {
+        if (typeof id === 'string' && id.length > 0 && id.length <= 160 && !scopeCandidates.includes(id)) scopeCandidates.push(id);
+      };
+      addScope(scope.scopeId);
+      addScope(`syncs_${sha256Hex(`${event.id}:${scope.scopeId}`).slice(0, 40)}`);
+      for (let attempt = 1; attempt <= 32; attempt += 1) {
+        addScope(`syncs_${sha256Hex(`${event.id}:${scope.scopeId}:${attempt}`).slice(0, 40)}`);
+      }
+      let chosenScope = null;
+      for (const candidateId of scopeCandidates) {
+        const tid = scopeTombstoneIdFor(candidateId, scope.scope, scope.domain, scope.threadId);
+        if (tid === undefined) continue;
+        if (classifyOpCandidate(candidateId, tid).usable) {
+          chosenScope = { id: candidateId, tombstoneId: tid };
+          break;
         }
       }
-      if (scopeTombstoneId === undefined) throw _localUnavailable();
+      if (!chosenScope) throw _localUnavailableWithCause(new Error('sync node_deleted scope operationId conflict'));
+      const scopeId = chosenScope.id;
+      const scopeTombstoneId = chosenScope.tombstoneId;
+      if (ledgerInstance.rows.some((r) => isPlainObject(r) && r.operationId === scopeId && (
+        r.event === 'aborted'
+        || (r.event === 'committed' && r.tombstoneId !== scopeTombstoneId)
+        || (r.event === 'delete_intent' && r.tombstoneId !== scopeTombstoneId)
+      ))) {
+        throw _localUnavailableWithCause(new Error('sync node_deleted scope terminal conflict'));
+      }
       const existingCommitted = ledgerInstance.rows.some((r) => isPlainObject(r) && r.event === 'committed'
         && r.operationId === scopeId && r.tombstoneId === scopeTombstoneId);
       if (!existingCommitted) {
@@ -2194,7 +2292,7 @@ function _localCreateGuard(dataDir, options = {}) {
         }
         pending.scope = { scope: { ...scope, scopeId }, scopeId, scopeTombstoneId, reason, intent: scopeIntent, alreadyCommitted: false };
       } else {
-        pending.scope = { scope, scopeId, scopeTombstoneId, reason, intent: null, alreadyCommitted: true };
+        pending.scope = { scope: { ...scope, scopeId }, scopeId, scopeTombstoneId, reason, intent: null, alreadyCommitted: true };
       }
     }
     pendingDeletes.set(event.id, pending);

@@ -64,7 +64,7 @@
     {
       "path": "src/sync/apply.ts",
       "baseSha256AtFrozenRuntime": "8abe5e540489e6dd1ad35cae40a79bee75bc795da757032cf162e95fdbaa887f",
-      "approvedSha256": "9298424af20315acd300b2ed657fc3ca6e61018d5cf49693395c276b68f992c0",
+      "approvedSha256": "3f956785378895307834df18288e71c44d6a4e9ca320e8f55006f3a133f191c8",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "sync-ts"
@@ -81,7 +81,7 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-ledgers.mjs",
-      "sha256": "d3815efabbb89e12de18ab9584b7ae846d484128746413f2495db6fdecb900b9",
+      "sha256": "67edce1b3adf3bcf28c2a603b9bc3db41c37fae0d3587dd39e8f411e3a1ca18d",
       "slice": "S1",
       "sliceOrder": 2
     },
@@ -123,13 +123,13 @@
     },
     {
       "path": "tests/mcp/b1-sync-deletion-guard.test.mjs",
-      "sha256": "2c9cffd702aa5202b5ac9c05002cfdd2adf9b301ac7300965c01a59e7fd02803",
+      "sha256": "a6934a5cef5f004c98ba38258058a3dece0cfaf8d4794653dfede4897d98ca17",
       "slice": "S1",
       "sliceOrder": 2
     },
     {
       "path": "tests/mcp/capability-deletion-reliability.test.mjs",
-      "sha256": "b92eb5d53491bd341c8e85027facc505f6461f1d2f8e6ffe6dc3b10171df2f79",
+      "sha256": "f5d51a4af3729e62dff367001ca9e52b02aa4ad475a5ddac86a961cac713291c",
       "slice": "S1",
       "sliceOrder": 2
     },

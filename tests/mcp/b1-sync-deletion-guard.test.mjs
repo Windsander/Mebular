@@ -735,6 +735,67 @@ describe('S1 SyncManager applyOffer / applySnapshot guard branch', () => {
     expect(conflictsEvents).toHaveLength(1);
   });
 
+  it('applyOffer 真实 guard：appendCommitted 失败延期不 ack，恢复后重试 ack；aborted 碰撞派生 op 并 ack', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-sync-offer-real-'));
+    try {
+      const storage = new MemoryStorage();
+      const eventLog = new EventLog(storage, 'device-local');
+      const manager = new SyncManager({
+        eventLog, storage, deviceId: 'device-local', subscriptionPolicy: new EmptySubscriptionPolicy(),
+      });
+      const guard = getSharedDeletionGuardForDataDir(dir);
+      guard.attachStorage(storage);
+      await guard.prepare();
+      applyMod.bindDeletionGuard(storage, guard);
+      const peer = { deviceId: 'device-peer', publicKey: new Uint8Array(32) };
+      const local = makeNode('n-offer-real-del', {
+        vectorClock: { 'device-peer': 1 },
+        metadata: { clientItemId: 'ci-offer-real-del', provenance: { source: 'runtime' } },
+      });
+      await storage.getCoordinator().withWriteLock((session) => storage.putNode(local, session.permit), { mode: 'default' });
+      const ev = makeEvent('node_deleted', {
+        nodeId: 'n-offer-real-del', deletionTime: 4100,
+        deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-offer-real-del', operationId: 'op-offer-real' },
+      }, 'device-peer', { 'device-peer': 2 });
+      await appendRemoteHeld(storage, eventLog, ev);
+      const realAppend = guard.ledger.appendCommitted;
+      guard.ledger.appendCommitted = () => { throw new Error('fsync failed'); };
+      const first = await manager.applyOffer([ev], peer);
+      expect(first.ackedIds).toEqual([]);
+      expect(first.received).toBe(0);
+      expect((await storage.getNode('n-offer-real-del'))?.deletedAt).toBe(4100);
+      guard.ledger.appendCommitted = realAppend;
+      const second = await manager.applyOffer([ev], peer);
+      expect(second.ackedIds).toEqual([ev.id]);
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-offer-real')).toBe(true);
+
+      const local2 = makeNode('n-offer-real-aborted', {
+        vectorClock: { 'device-peer': 1 },
+        metadata: { clientItemId: 'ci-offer-real-aborted', provenance: { source: 'runtime' } },
+      });
+      await storage.getCoordinator().withWriteLock((session) => storage.putNode(local2, session.permit), { mode: 'default' });
+      const opAborted = 'op-offer-real-aborted';
+      const tid = mjsHost.tombstoneIdForTarget(opAborted, 'record', 'n-offer-real-aborted');
+      guard.ledger.appendIntent({
+        operationId: opAborted, tombstoneId: tid, scope: 'record', targetType: 'record', domain: 'default',
+        recordId: 'n-offer-real-aborted', clientItemId: 'ci-offer-real-aborted', requestedAt: 100, reason: 'user_requested',
+        origin: { source: 'local' }, targets: [],
+      });
+      guard.ledger.appendAborted({ operationId: opAborted, tombstoneId: tid, scope: 'record', domain: 'default' });
+      const ev2 = makeEvent('node_deleted', {
+        nodeId: 'n-offer-real-aborted', deletionTime: 4200,
+        deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-offer-real-aborted', operationId: opAborted },
+      }, 'device-peer', { 'device-peer': 2 });
+      await appendRemoteHeld(storage, eventLog, ev2);
+      const third = await manager.applyOffer([ev2], peer);
+      expect(third.ackedIds).toEqual([ev2.id]);
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.recordId === 'n-offer-real-aborted' && r.operationId !== opAborted)).toBe(true);
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === opAborted)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('applyOffer !g && !req baseline branch unchanged (already held -> ack + duplicate)', async () => {
     const { storage, eventLog, manager } = await makeManager();
     const event = makeEvent('node_created', { node: makeNode('n-baseline-offer') });
@@ -1225,7 +1286,7 @@ describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / sn
     }
   });
 
-  it('真实 guard 远端 node_deleted：write-ahead 成功；appendCommitted 失败抛 503 不 ack，重试补齐；aborted 冲突 fail-closed；getNode 异常 fail-closed', async () => {
+  it('真实 guard 远端 node_deleted：write-ahead 成功；appendCommitted/appendIntent 失败 503 不 ack，重试补齐；getNode 异常 fail-closed', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'w2-sync-del-'));
     try {
       const storage = new MemoryStorage();
@@ -1262,34 +1323,38 @@ describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / sn
       guard.ledger.appendCommitted = () => { throw new Error('fsync failed'); };
       await expect(applyWithPermit(storage, event2, { signatureVerified: true }))
         .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+      expect((await storage.getNode('n-real-del-2'))?.deletedAt).toBe(2100);
+      expect(Boolean(await storage.getEvent(event2.id))).toBe(true);
       expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-real-2')).toBe(false);
+      expect(guard.evaluateDeletion({ domain: 'default', clientItemId: 'ci-real-del-2', recordId: 'n-real-del-2' }, {}))
+        .toMatchObject({ action: 'block', code: 'deleted_tombstone_prevents_resurrection' });
       guard.ledger.appendCommitted = realAppend;
       const retried = await applyWithPermit(storage, event2, { signatureVerified: true });
       expect(['duplicate', 'applied']).toContain(retried.status);
       expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-real-2')).toBe(true);
 
-      // aborted 冲突 fail-closed（不写图/不返回成功）
-      guard.ledger.appendIntent({
-        operationId: 'op-aborted-collision', tombstoneId: 'tomb-aborted-collision', scope: 'record', targetType: 'record',
-        domain: 'default', requestedAt: 100, reason: 'user_requested', origin: { source: 'local' }, targets: [],
-      });
-      guard.ledger.appendAborted({
-        operationId: 'op-aborted-collision', tombstoneId: 'tomb-aborted-collision', scope: 'record', domain: 'default',
-      });
-      const local3 = makeNode('n-real-del-3', {
+      // appendIntent 失败：图/事件 0 修改、不返回成功；恢复后重试补齐 committed
+      const localIntentFail = makeNode('n-real-del-intent-fail', {
         vectorClock: { 'device-peer': 1 },
-        metadata: { clientItemId: 'ci-real-del-3', provenance: { source: 'runtime' } },
+        metadata: { clientItemId: 'ci-real-del-intent-fail', provenance: { source: 'runtime' } },
       });
-      await storage.getCoordinator().withWriteLock((session) => storage.putNode(local3, session.permit), { mode: 'default' });
-      const event3 = makeEvent('node_deleted', {
-        nodeId: 'n-real-del-3',
-        deletionTime: 2200,
-        deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-real-del-3', operationId: 'op-aborted-collision' },
+      await storage.getCoordinator().withWriteLock((session) => storage.putNode(localIntentFail, session.permit), { mode: 'default' });
+      const eventIntentFail = makeEvent('node_deleted', {
+        nodeId: 'n-real-del-intent-fail',
+        deletionTime: 2150,
+        deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-real-del-intent-fail', operationId: 'op-real-intent-fail' },
       }, 'device-peer', { 'device-peer': 2 });
-      await expect(applyWithPermit(storage, event3, { signatureVerified: true }))
+      const realAppendIntent = guard.ledger.appendIntent;
+      guard.ledger.appendIntent = () => { throw new Error('intent fsync failed'); };
+      await expect(applyWithPermit(storage, eventIntentFail, { signatureVerified: true }))
         .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
-      expect((await storage.getNode('n-real-del-3'))?.deletedAt).toBeUndefined();
-      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-aborted-collision')).toBe(false);
+      expect((await storage.getNode('n-real-del-intent-fail'))?.deletedAt).toBeUndefined();
+      expect(Boolean(await storage.getEvent(eventIntentFail.id))).toBe(false);
+      expect(guard.ledger.rows.some((r) => r.operationId === 'op-real-intent-fail')).toBe(false);
+      guard.ledger.appendIntent = realAppendIntent;
+      const retriedIntentFail = await applyWithPermit(storage, eventIntentFail, { signatureVerified: true });
+      expect(retriedIntentFail.status).toBe('applied');
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-real-intent-fail')).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1303,6 +1368,65 @@ describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / sn
     const ev4 = makeEvent('node_created', { node: makeNode('n-get-down') }, 'device-peer', { 'device-peer': 1 });
     await expect(applyWithPermit(storage4, ev4, { signatureVerified: true }))
       .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+  });
+
+  it('真实 guard 远端 node_deleted：同/异目标 aborted 碰撞（manual/非 manual）确定性派生替代 op 并提交，同 CI 阻断', async () => {
+    const cases = [
+      ['same-manual', true, 'manual_governance'],
+      ['same-nonmanual', true, undefined],
+      ['other-nonmanual', false, undefined],
+      ['other-manual', false, 'manual_governance'],
+    ];
+    for (const [label, sameTarget, reason] of cases) {
+      const dir = await mkdtemp(join(tmpdir(), `w2-sync-aborted-${label}-`));
+      try {
+        const storage = new MemoryStorage();
+        const guard = getSharedDeletionGuardForDataDir(dir);
+        guard.attachStorage(storage);
+        await guard.prepare();
+        applyMod.bindDeletionGuard(storage, guard);
+        const nodeId = `n-aborted-${label}`;
+        const ci = `ci-aborted-${label}`;
+        const local = makeNode(nodeId, {
+          vectorClock: { 'device-peer': 1 },
+          metadata: { clientItemId: ci, provenance: { source: 'runtime' } },
+        });
+        await storage.getCoordinator().withWriteLock((session) => storage.putNode(local, session.permit), { mode: 'default' });
+        const opId = `op-aborted-${label}`;
+        const targetId = sameTarget ? nodeId : `other-node-${label}`;
+        const targetCi = sameTarget ? ci : `other-ci-${label}`;
+        const tid = mjsHost.tombstoneIdForTarget(opId, 'record', targetId);
+        guard.ledger.appendIntent({
+          operationId: opId, tombstoneId: tid, scope: 'record', targetType: 'record', domain: 'default',
+          recordId: targetId, clientItemId: targetCi, requestedAt: 100, reason: 'user_requested',
+          origin: { source: 'local' }, targets: [{ targetType: 'record', targetId, origin: { domain: 'default', clientItemId: targetCi } }],
+        });
+        guard.ledger.appendAborted({
+          operationId: opId, tombstoneId: tid, scope: 'record', domain: 'default',
+          ...(reason ? { reason } : {}),
+        });
+        const event = makeEvent('node_deleted', {
+          nodeId,
+          deletionTime: 3000,
+          deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: ci, operationId: opId },
+        }, 'device-peer', { 'device-peer': 2 });
+        const applied = await applyWithPermit(storage, event, { signatureVerified: true });
+        expect(applied.status).toBe('applied');
+        expect((await storage.getNode(nodeId))?.deletedAt).toBe(3000);
+        const committed = guard.ledger.rows.filter((r) => r.event === 'committed' && r.recordId === nodeId);
+        expect(committed).toHaveLength(1);
+        expect(committed[0].operationId).not.toBe(opId);
+        expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === opId)).toBe(false);
+        expect(guard.ledger.rows.some((r) => r.event === 'aborted' && r.operationId === opId)).toBe(true);
+        const retry = await applyWithPermit(storage, event, { signatureVerified: true });
+        expect(['duplicate', 'applied']).toContain(retry.status);
+        expect(guard.ledger.rows.filter((r) => r.event === 'committed' && r.recordId === nodeId)).toHaveLength(1);
+        expect(guard.evaluateDeletion({ domain: 'default', clientItemId: ci, recordId: nodeId }, {}))
+          .toMatchObject({ action: 'block', code: 'deleted_tombstone_prevents_resurrection' });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
   });
 
   it('recordSnapshotTombstones 复用 traceMetadataAdditiveMirror：不可追溯镜像剥离并登记 scope_evidence_lost IN', async () => {

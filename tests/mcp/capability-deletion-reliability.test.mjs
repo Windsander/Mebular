@@ -3,6 +3,7 @@
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import http from 'node:http';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,12 @@ import {
   MemoryService,
 } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
-import { requireDeletionGuard as distRequireDeletionGuard, getBoundDeletionGuard } from '../../dist/sync/apply.js';
+import {
+  requireDeletionGuard as distRequireDeletionGuard,
+  getBoundDeletionGuard,
+  applyRemoteEvent as distApplyRemoteEvent,
+} from '../../dist/sync/apply.js';
+import * as provenanceAuthority from '../../packages/mcp/src/provenance-authority.mjs';
 import { MemoryService as DistMemoryService } from '../../dist/index.js';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import {
@@ -29,6 +35,8 @@ import {
   parseAdditiveDeletion,
   traceMetadataAdditiveMirror,
   buildDeletionScopeV1,
+  buildDeletionOriginV1,
+  tombstoneIdForTarget,
 } from '../../packages/mcp/src/deletion-origin-v2.mjs';
 
 jest.setTimeout(90000);
@@ -48,7 +56,7 @@ afterEach(async () => {
   }
 });
 
-async function startCapability({ home, storageAdapter = 'json', deviceId = 'device-w2-s1', storagePath } = {}) {
+async function startCapability({ home, storageAdapter = 'json', deviceId = 'device-w2-s1', storagePath, b1ReleaseGate = false } = {}) {
   const dir = home ?? await mkdtemp(join(tmpdir(), 'w2-cap-del-'));
   if (!home) cleanups.push(() => rm(dir, { recursive: true, force: true }));
   process.env.MEBULAR_CLOUD_ROOT = join(dir, 'cloud');
@@ -74,6 +82,7 @@ async function startCapability({ home, storageAdapter = 'json', deviceId = 'devi
       sync: { namespaces: [] },
       mcp: { http: { host: '127.0.0.1', port: 0, auth: 'none' } },
     },
+    ...(b1ReleaseGate ? { dependencies: { b1ReleaseGate: true } } : {}),
     buildServer: () => ({ connect: async () => undefined, close: async () => undefined }),
     host: '127.0.0.1',
     port: 0,
@@ -1338,5 +1347,335 @@ describe('S1 repair: 本地删除 write-ahead、query、ENOENT 重建、外部�
     }, { 'idempotency-key': unique('ms-http-del-key'), 'x-mebular-idempotency-scope': '2' });
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('deletion_ledger_unavailable');
+  });
+});
+
+describe('S1 reopen: supersedes 防绕过与 sync aborted 碰撞真实链路', () => {
+  const sha256Hex = (value) => createHash('sha256').update(value).digest('hex');
+
+  function b1Item(ci, domain, suffix, extra = {}) {
+    const text = `I use VS Code ${ci}-${suffix}`;
+    const quote = 'VS Code';
+    const threadId = domain === 'user' ? 'th_b1' : 'th_in';
+    const contentHash = sha256Hex(text);
+    const messageId = `m_${sha256Hex(`${ci}:${suffix}`).slice(0, 12)}`;
+    const cid = `c_${sha256Hex(['opencode', threadId, messageId, 'user', 0, contentHash].join('\u0000')).slice(0, 40)}`;
+    const start = text.indexOf(quote);
+    const evidence = [{
+      sourceChunkId: cid,
+      messageId,
+      role: 'user',
+      at: Date.now() - 2000,
+      chunkIndex: 0,
+      contentHash,
+      quoteHash: sha256Hex(quote),
+      spanStart: start,
+      spanEnd: start + quote.length,
+      quoteLength: quote.length,
+      normalizationVersion: 'nfkc-utf16-v1',
+      unicodeVersion: '15.1.0',
+      detailRef: {
+        detailDomain: domain,
+        detailKind: 'raw_chunk',
+        threadId,
+        chunkIndex: 0,
+        contentHash,
+        sourceChunkId: cid,
+        messageId,
+        role: 'user',
+      },
+      verification: 'verified',
+      quoteKind: 'quote',
+    }];
+    return {
+      clientItemId: ci,
+      domain,
+      kind: 'preference',
+      content: { entity: 'user', preferenceType: 'editor', value: `VS Code ${suffix}` },
+      validFrom: evidence[0].at,
+      validTo: 9999999999999,
+      provenance: {
+        source: 'host',
+        extractor: 'host',
+        model: 'host-provided',
+        threadId,
+        agentName: 'test',
+        messageIds: [messageId],
+        confirmation: 'explicit',
+        evidenceVersion: 1,
+        evidence,
+        evidenceStatus: 'verified',
+        trustScore: '0.8800',
+        trustPolicyVersion: 'b1-trust-v1',
+        extraction: {
+          batchId: 'b1_batch',
+          promptVersion: 'b1-prompt-v1',
+          schemaVersion: 'b1',
+          extractor: 'host',
+          degraded: false,
+          fallbackReason: null,
+        },
+      },
+      ...extra,
+    };
+  }
+
+  async function attestedWrite(ctx, secret, item, tag) {
+    const requestId = unique(`att-${tag}`);
+    const nonce = `n_${sha256Hex(unique(`nonce-${tag}`)).slice(0, 16)}`;
+    const timestamp = Date.now();
+    const batchId = 'b1_batch';
+    const actor = { type: 'agent', agentId: 'opencode' };
+    const payload = { actor, batchId, requestId, items: [item] };
+    const rawBody = JSON.stringify(payload);
+    const binding = provenanceAuthority.buildAttestationCanonicalBinding({
+      keySlot: 'current',
+      timestamp,
+      nonce,
+      route: '/write',
+      serverDerivedActor: 'agent:opencode',
+      requestId,
+      idempotencyKeyHeader: requestId,
+      batchId,
+      rawBody,
+      payload,
+    });
+    const hmac = provenanceAuthority.hmacSha256Hex(secret, provenanceAuthority.canonicalJsonV1(binding));
+    return ctx.post('/write', payload, {
+      'x-mebular-internal-provenance': 'b1',
+      'x-mebular-provenance-attestation': `v2.current.${timestamp}.${nonce}.${hmac}`,
+      'idempotency-key': requestId,
+    });
+  }
+
+  async function waitSecret(home) {
+    const secretPath = join(home, 'memory-runtime', provenanceAuthority.PROVENANCE_ATTESTATION_SECRET_FILE);
+    let secret = null;
+    for (let i = 0; i < 40 && !secret; i += 1) {
+      if (fs.existsSync(secretPath)) {
+        const raw = fs.readFileSync(secretPath, 'utf8').trim();
+        if (raw.length >= 64) secret = Buffer.from(raw, 'hex');
+      }
+      if (!secret) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return secret;
+  }
+
+  it('attested B1 /write 带 supersedes 不可绕过窄墓碑/IN 409；已删 supersedes 目标校验；非 attested 不存在 supersedes 返回 409', async () => {
+    const ctx = await startCapability({ b1ReleaseGate: true });
+    const secret = await waitSecret(ctx.home);
+    expect(secret).toBeTruthy();
+
+    const ci = unique('ci-att-narrow');
+    const seed = await attestedWrite(ctx, secret, b1Item(ci, 'user', 'seed'), 'seed');
+    expect(seed.status).toBe(200);
+    expect(seed.body.data.created).toBe(1);
+    const victim = (await ctx.app.graph.listNodes()).find((n) => n.metadata?.clientItemId === ci && n.deletedAt === undefined);
+    expect(victim).toBeTruthy();
+    const deleted = await ctx.post('/delete', {
+      actor: actorUser, ids: [victim.id], reason: 'user_requested',
+    }, { 'idempotency-key': unique('att-del') });
+    expect(deleted.status).toBe(200);
+    const liveCount = async (targetCi) => (await ctx.app.graph.listNodes())
+      .filter((n) => n.metadata?.clientItemId === targetCi && n.deletedAt === undefined).length;
+    expect(await liveCount(ci)).toBe(0);
+
+    const baseline = await attestedWrite(ctx, secret, b1Item(ci, 'user', 'baseline'), 'base');
+    expect(baseline.status).toBe(409);
+    expect(baseline.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+
+    const epochBefore = await ctx.app.storage.getCommittedWriteEpoch();
+    const eventsBefore = (await ctx.app.storage.listEvents()).length;
+    const attack = await attestedWrite(ctx, secret, b1Item(ci, 'user', 'attack', { supersedes: ['no-such-node-aaa'] }), 'atk');
+    expect(attack.status).toBe(409);
+    expect(attack.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect(attack.body.data ?? null).toBeNull();
+    expect(await liveCount(ci)).toBe(0);
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochBefore);
+    expect((await ctx.app.storage.listEvents()).length).toBe(eventsBefore);
+
+    const freshCi = unique('ci-att-fresh');
+    const freshAttested = await attestedWrite(ctx, secret, b1Item(freshCi, 'user', 'fresh', { supersedes: [victim.id] }), 'fresh');
+    expect(freshAttested.status).toBe(409);
+    expect(freshAttested.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect(await liveCount(freshCi)).toBe(0);
+
+    const nonAttested = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('nonatt-obj'), { clientItemId: ci, domain: 'user', supersedes: ['no-such-node-aaa'] })],
+    }, { 'idempotency-key': unique('nonatt-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(nonAttested.status).toBe(409);
+    expect(nonAttested.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect(await liveCount(ci)).toBe(0);
+
+    ctx.guard.ledger.saveGuardState(markNamespaceIncomplete(
+      ctx.guard.ledger.loadGuardState ? ctx.guard.ledger.loadGuardState() : createEmptyGuardState(0),
+      {
+        domain: 'default',
+        reasonCode: 'scope_evidence_lost',
+        now: Date.now(),
+        markedClock: { 'peer-in': 1 },
+        unresolvedTombstoneIds: ['t-in-sup'],
+        unresolvedScopeIds: ['sclost:default'],
+      },
+    ));
+    ctx.guard.refreshIfFileChanged();
+    const ciIn = unique('ci-att-in');
+    const inBase = await attestedWrite(ctx, secret, b1Item(ciIn, 'default', 'inbase'), 'inbase');
+    expect(inBase.status).toBe(409);
+    expect(inBase.body.error.code).toBe('scope_guard_incomplete');
+    const inAttack = await attestedWrite(ctx, secret, b1Item(unique('ci-att-in-atk'), 'default', 'inatk', { supersedes: ['no-such-node-in-xyz'] }), 'inatk');
+    expect(inAttack.status).toBe(409);
+    expect(inAttack.body.error.code).toBe('scope_guard_incomplete');
+    expect(inAttack.body.data ?? null).toBeNull();
+    expect(await liveCount(ciIn)).toBe(0);
+  });
+
+  it('真实 peer 签名 node_deleted + 真实接收 HTTP/磁盘账本：同/异目标 aborted 碰撞派生 committed；finish 失败先登记 external view 且恢复后重试 committed，同 CI 409', async () => {
+    async function createPeerDeletedEvent(ci, opId) {
+      const peerDir = await mkdtemp(join(tmpdir(), 'w2-peer-del-'));
+      cleanups.push(() => rm(peerDir, { recursive: true, force: true }));
+      const prevCloud = process.env.MEBULAR_CLOUD_ROOT;
+      process.env.MEBULAR_CLOUD_ROOT = join(peerDir, 'cloud');
+      const master = await new IdentityManager().generateUserMasterKey();
+      const peer = new Mebular({
+        storagePath: join(peerDir, 'store.jsonl'),
+        deviceId: 'peer-device',
+        encryption: { userMasterKey: master.publicKey, userMasterPrivateKey: master['privateKey'] },
+        sync: { autoSync: false },
+      });
+      await peer.initialize();
+      try {
+        const coord = peer.storage.getCoordinator();
+        let vid = null;
+        await coord.withWriteLock(async (session) => {
+          const node = await peer.graph.createNode('fact', {
+            subject: 'v', predicate: 'p', object: 'o',
+          }, [], {
+            namespace: 'default',
+            metadata: { clientItemId: ci, provenance: { source: 'runtime' } },
+          }, session.permit);
+          vid = node.id;
+        }, { mode: 'default' });
+        const built = buildDeletionOriginV1({ targetType: 'record', domain: 'default', clientItemId: ci })
+          || { v: 1, targetType: 'record', domain: 'default' };
+        await coord.withWriteLock(async (session) => {
+          await peer.graph.deleteNode(vid, session.permit, {
+            data: { deletionOriginV1: { ...built, operationId: opId } },
+          });
+        }, { mode: 'default' });
+        const event = (await peer.storage.listEvents())
+          .filter((e) => e.type === 'node_deleted' && e.data?.nodeId === vid).pop();
+        expect(event).toBeTruthy();
+        expect(event.signature).toBeTruthy();
+        return { vid, event };
+      } finally {
+        await peer.shutdown().catch(() => undefined);
+        process.env.MEBULAR_CLOUD_ROOT = prevCloud;
+      }
+    }
+
+    async function applyEvent(ctx, event) {
+      let result = null;
+      let error = null;
+      await ctx.app.storage.getCoordinator().withWriteLock(async (session) => {
+        try {
+          result = await distApplyRemoteEvent(ctx.app.storage, event, session.permit, {
+            deletionGuard: ctx.guard,
+            deletionGuardRequired: true,
+            signatureVerified: true,
+            trustedPeerDeviceId: 'peer-device',
+          });
+        } catch (caught) {
+          error = caught;
+        }
+      }, { mode: 'default' });
+      return { result, error };
+    }
+
+    for (const [label, sameTarget, reason] of [
+      ['same-manual', true, 'manual_governance'],
+      ['same-nonmanual', true, undefined],
+      ['other-nonmanual', false, undefined],
+    ]) {
+      const ci = unique(`sync-ci-${label}`);
+      const opId = `op-aborted-${label}-${Date.now()}`;
+      const { vid, event } = await createPeerDeletedEvent(ci, opId);
+      const ctx = await startCapability();
+      const targetId = sameTarget ? vid : `other-node-${label}`;
+      const targetCi = sameTarget ? ci : `other-ci-${label}`;
+      const tid = tombstoneIdForTarget(opId, 'record', targetId);
+      ctx.guard.ledger.appendIntent({
+        operationId: opId,
+        tombstoneId: tid,
+        scope: 'record',
+        targetType: 'record',
+        domain: 'default',
+        recordId: targetId,
+        clientItemId: targetCi,
+        requestedAt: 100,
+        reason: 'user_requested',
+        origin: { source: 'local' },
+        targets: [{ targetType: 'record', targetId, origin: { domain: 'default', clientItemId: targetCi } }],
+      });
+      ctx.guard.ledger.appendAborted({
+        operationId: opId,
+        tombstoneId: tid,
+        scope: 'record',
+        domain: 'default',
+        ...(reason ? { reason } : {}),
+      });
+      const first = await applyEvent(ctx, event);
+      expect(first.error).toBeNull();
+      expect(first.result?.status).toBe('applied');
+      expect((await ctx.app.graph.getNode(vid))?.deletedAt).toBe(event.data.deletionTime);
+      expect(Boolean(await ctx.app.storage.getEvent(event.id))).toBe(true);
+      const rows = ctx.guard.ledger.rows;
+      const committed = rows.filter((r) => r.event === 'committed' && r.recordId === vid);
+      expect(committed).toHaveLength(1);
+      expect(committed[0].operationId).not.toBe(opId);
+      expect(rows.some((r) => r.event === 'committed' && r.operationId === opId)).toBe(false);
+      expect(rows.some((r) => r.event === 'aborted' && r.operationId === opId)).toBe(true);
+      const retry = await applyEvent(ctx, event);
+      expect(retry.error).toBeNull();
+      expect(['duplicate', 'applied']).toContain(retry.result?.status);
+      expect(ctx.guard.ledger.rows.filter((r) => r.event === 'committed' && r.recordId === vid)).toHaveLength(1);
+      const httpAfter = await ctx.post('/write', {
+        actor: actorUser,
+        items: [factItem(unique(`resurrect-${label}`), { clientItemId: ci, domain: 'default' })],
+      }, { 'idempotency-key': unique(`resurrect-key-${label}`), 'x-mebular-idempotency-scope': '2' });
+      expect(httpAfter.status).toBe(409);
+      expect(httpAfter.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+      expect((await ctx.app.graph.listNodes()).filter((n) => n.metadata?.clientItemId === ci && n.deletedAt === undefined)).toHaveLength(0);
+    }
+
+    const ciFail = unique('sync-ci-finish-fail');
+    const opFail = `op-finish-fail-${Date.now()}`;
+    const { vid: failVid, event: failEvent } = await createPeerDeletedEvent(ciFail, opFail);
+    const failCtx = await startCapability();
+    const realAppend = failCtx.guard.ledger.appendCommitted;
+    failCtx.guard.ledger.appendCommitted = () => { throw new Error('fsync failed'); };
+    const failed = await applyEvent(failCtx, failEvent);
+    expect(failed.error).toMatchObject({ code: 'deletion_ledger_unavailable' });
+    expect((await failCtx.app.graph.getNode(failVid))?.deletedAt).toBe(failEvent.data.deletionTime);
+    expect(Boolean(await failCtx.app.storage.getEvent(failEvent.id))).toBe(true);
+    expect(failCtx.guard.ledger.rows.some((r) => r.event === 'committed' && r.recordId === failVid)).toBe(false);
+    const httpWhileFailed = await failCtx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('resurrect-while-failed'), { clientItemId: ciFail, domain: 'default' })],
+    }, { 'idempotency-key': unique('resurrect-while-failed-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(httpWhileFailed.status).toBe(409);
+    expect(httpWhileFailed.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    failCtx.guard.ledger.appendCommitted = realAppend;
+    const retried = await applyEvent(failCtx, failEvent);
+    expect(retried.error).toBeNull();
+    expect(['duplicate', 'applied']).toContain(retried.result?.status);
+    expect(failCtx.guard.ledger.rows.some((r) => r.event === 'committed' && r.recordId === failVid)).toBe(true);
+    const httpAfterRetry = await failCtx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('resurrect-after-retry'), { clientItemId: ciFail, domain: 'default' })],
+    }, { 'idempotency-key': unique('resurrect-after-retry-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(httpAfterRetry.status).toBe(409);
+    expect(httpAfterRetry.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
   });
 });

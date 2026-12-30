@@ -43,7 +43,13 @@ import {
   RECEIPT_LEDGER_RECORD_TYPE,
   RECEIPT_LEDGER_VERSION,
 } from './capability-receipt-ledger.mjs';
-import { encodeLedgerLine, fsyncDir } from './ledger-jsonl.mjs';
+import {
+  encodeLedgerLine,
+  fsyncDir,
+  readLedgerFile,
+  validateDeletionLedgerRows,
+  writeFileAtomicDurable,
+} from './ledger-jsonl.mjs';
 import { readCapabilityToken, verifyCapabilityToken } from './memory-runtime-token.mjs';
 import {
   normalizeNamespace as coreNormalizeNamespace,
@@ -1027,6 +1033,76 @@ function _localCreateGuard(dataDir, options = {}) {
     }
   }
 
+  function appendDeletionLedgerBatch(instance, event, payloads) {
+    if (!Array.isArray(payloads) || payloads.length === 0) return [];
+    instance.refreshIfFileChanged();
+    if (!instance.available) throw _localUnavailable();
+    const filePath = instance.ledgerPath;
+    let state = fs.existsSync(filePath) ? readLedgerFile(filePath, { strictTail: false }) : null;
+    if (state !== null && !state.available) {
+      throw _localUnavailableWithCause(new Error(`deletion ledger unavailable: ${state.reason}`));
+    }
+    if (state !== null && state.tornTail) {
+      const buf = fs.readFileSync(filePath);
+      writeFileAtomicDurable(filePath, buf.subarray(0, state.validBytes), { mode: 0o600 });
+      state = readLedgerFile(filePath, { strictTail: false });
+      if (!state.available) throw _localUnavailable();
+    }
+    if (state !== null && state.metaSchema === 1) {
+      throw _localUnavailableWithCause(new Error('deletion ledger schema 1 requires atomic rewrite'));
+    }
+    const rows = state === null ? [] : [...state.rows];
+    let meta = state === null ? null : rows[0] ?? null;
+    if (state === null) {
+      const encodedMeta = encodeLedgerLine({
+        event: 'meta',
+        recordType: 'deletion',
+        ledgerVersion: 1,
+        schema: 2,
+      }, 0, '0'.repeat(64));
+      meta = encodedMeta.row;
+      rows.push(meta);
+    }
+    const lastRow = rows[rows.length - 1];
+    let prevHash = lastRow.checksum;
+    let seq = lastRow.seq + 1;
+    const added = [];
+    for (const payload of payloads) {
+      const row = { recordType: 'deletion', ledgerVersion: 1, ...payload, event };
+      const encoded = encodeLedgerLine(row, seq, prevHash);
+      rows.push(encoded.row);
+      added.push(encoded.row);
+      prevHash = encoded.checksum;
+      seq += 1;
+    }
+    const validation = validateDeletionLedgerRows(rows);
+    if (!validation.ok) throw _localUnavailableWithCause(new Error(`ledger rows invalid: ${validation.errors.join(';')}`));
+    const addedText = added.map((row) => `${canonicalJsonStrict(row)}\n`).join('');
+    if (state === null) {
+      writeFileAtomicDurable(filePath, `${canonicalJsonStrict(meta)}\n${addedText}`, { mode: 0o600 });
+    } else {
+      let fd;
+      try {
+        fd = fs.openSync(filePath, 'a', 0o600);
+        fs.writeSync(fd, Buffer.from(addedText, 'utf8'));
+        fs.fsyncSync(fd);
+        fs.closeSync(fd);
+        fd = undefined;
+        try { fs.chmodSync(filePath, 0o600); } catch { /* ignore */ }
+        fsyncDir(path.dirname(filePath));
+      } finally {
+        if (fd !== undefined) {
+          try { fs.closeSync(fd); } catch { /* ignore */ }
+        }
+      }
+    }
+    instance.statSig = null;
+    instance.reason = 'not_loaded';
+    instance.refreshIfFileChanged();
+    if (!instance.available) throw _localUnavailable();
+    return added;
+  }
+
   function ensureLedgerWrapper() {
     if (ledgerWrapper !== null) return ledgerWrapper;
     const instance = ensureLedgerInstance();
@@ -1790,48 +1866,48 @@ function _localCreateGuard(dataDir, options = {}) {
       });
       targetPlans.push({ ...raw, operationId, tombstoneId, targetType, targetId, domain, reason: targetReason, origin });
     }
-    const appendedIntents = [];
-    try {
-      if (parentScopeRow) {
-        const existingRows = ledgerInstance.rows;
-        const alreadyCommitted = existingRows.some((r) => isPlainObject(r) && r.event === 'committed'
-          && r.tombstoneId === parentScopeRow.tombstoneId && r.scopeId === parentScopeRow.scopeId);
-        if (!alreadyCommitted) {
-          const existingIntent = existingRows.find((r) => isPlainObject(r) && r.event === 'delete_intent'
-            && r.operationId === parentScopeRow.operationId && r.tombstoneId === parentScopeRow.tombstoneId);
-          if (!existingIntent) {
-            wrapper.appendIntent(parentScopeRow);
-            appendedIntents.push(parentScopeRow);
-          }
-        }
-      }
-      for (const row of appends) {
-        const existingRows = ledgerInstance.rows;
-        const alreadyCommitted = existingRows.some((r) => isPlainObject(r) && r.event === 'committed'
-          && r.operationId === row.operationId && r.tombstoneId === row.tombstoneId);
-        if (alreadyCommitted) continue;
+    const batchPayloads = [];
+    const existingRows = ledgerInstance.rows;
+    if (parentScopeRow) {
+      const alreadyCommitted = existingRows.some((r) => isPlainObject(r) && r.event === 'committed'
+        && r.tombstoneId === parentScopeRow.tombstoneId && r.scopeId === parentScopeRow.scopeId);
+      if (!alreadyCommitted) {
         const existingIntent = existingRows.find((r) => isPlainObject(r) && r.event === 'delete_intent'
-          && r.operationId === row.operationId && r.tombstoneId === row.tombstoneId);
-        if (!existingIntent) {
-          wrapper.appendIntent(row);
-          appendedIntents.push(row);
-        }
+          && r.operationId === parentScopeRow.operationId && r.tombstoneId === parentScopeRow.tombstoneId);
+        if (!existingIntent) batchPayloads.push(parentScopeRow);
       }
-    } catch (error) {
-      for (const intent of appendedIntents) {
+    }
+    for (const row of appends) {
+      const alreadyCommitted = existingRows.some((r) => isPlainObject(r) && r.event === 'committed'
+        && r.operationId === row.operationId && r.tombstoneId === row.tombstoneId);
+      if (alreadyCommitted) continue;
+      const existingIntent = existingRows.find((r) => isPlainObject(r) && r.event === 'delete_intent'
+        && r.operationId === row.operationId && r.tombstoneId === row.tombstoneId);
+      if (!existingIntent) batchPayloads.push(row);
+    }
+    if (batchPayloads.length > 0) {
+      try {
+        appendDeletionLedgerBatch(ledgerInstance, 'delete_intent', batchPayloads);
+      } catch (error) {
         try {
-          wrapper.appendAborted({
-            operationId: intent.operationId,
-            ...(intent.scopeId ? { scopeId: intent.scopeId } : {}),
-            tombstoneId: intent.tombstoneId,
-            scope: intent.scope,
-            domain: intent.domain,
-            reason: 'manual_governance',
-          });
+          const intentOps = new Set((Array.isArray(ledgerInstance.rows) ? ledgerInstance.rows : [])
+            .filter((r) => isPlainObject(r) && r.event === 'delete_intent')
+            .map((r) => r.operationId));
+          const landed = batchPayloads.filter((intent) => intentOps.has(intent.operationId));
+          if (landed.length > 0) {
+            appendDeletionLedgerBatch(ledgerInstance, 'aborted', landed.map((intent) => ({
+              operationId: intent.operationId,
+              ...(intent.scopeId ? { scopeId: intent.scopeId } : {}),
+              tombstoneId: intent.tombstoneId,
+              scope: intent.scope,
+              domain: intent.domain,
+              reason: 'manual_governance',
+            })));
+          }
         } catch { /* leave pending for recovery */ }
+        if (error instanceof ProvenanceAuthorityError) throw error;
+        throw _localUnavailableWithCause(error);
       }
-      if (error instanceof ProvenanceAuthorityError) throw error;
-      throw _localUnavailable();
     }
     return {
       operationId: parentOperationId,
@@ -1859,33 +1935,34 @@ function _localCreateGuard(dataDir, options = {}) {
     }
     const deletedAt = isSafeTime(opts.deletedAt) ? opts.deletedAt : plan.requestedAt;
     const deletedBy = safeStr(opts.deletedBy, 256) ?? safeStr(opts.deviceId, 256) ?? 'local';
-    const appendOne = (intent) => {
-      const existing = ledgerInstance.rows.some((r) => isPlainObject(r) && r.event === 'committed'
-        && r.operationId === intent.operationId && r.tombstoneId === intent.tombstoneId);
-      if (existing) return;
+    const rowsBefore = Array.isArray(ledgerInstance.rows) ? ledgerInstance.rows : [];
+    const payloads = [];
+    const collectPayload = (intent) => {
+      const sameOp = rowsBefore.filter((r) => isPlainObject(r) && r.operationId === intent.operationId);
+      if (sameOp.some((r) => r.event === 'committed' && r.tombstoneId === intent.tombstoneId)) return;
+      if (sameOp.some((r) => r.event === 'committed')) throw new Error('operation already committed');
+      if (sameOp.some((r) => r.event === 'aborted')) throw new Error('operation aborted; cannot commit');
+      if (!sameOp.some((r) => r.event === 'delete_intent')) throw new Error('write-ahead intent required before committed');
       const { requestedAt: _requestedAt, targets, ...base } = intent;
-      try {
-        wrapper.appendCommitted({
-          ...base,
-          deletedAt,
-          deletedBy,
-          origin: intent.origin ?? { source: 'local', deviceId: deletedBy },
-          targets: Array.isArray(targets) ? targets : [],
-        });
-      } catch (error) {
-        throw _localErrorObject('deletion_ledger_committed_failed', String(error?.message ?? 'committed append failed'), {
-          status: 503,
-          retryable: true,
-          details: { cause: String(error?.message ?? error) },
-        });
-      }
+      payloads.push({
+        ...base,
+        deletedAt,
+        deletedBy,
+        origin: intent.origin ?? { source: 'local', deviceId: deletedBy },
+        targets: Array.isArray(targets) ? targets : [],
+      });
     };
     try {
-      if (plan.parentScopeRow) appendOne(plan.parentScopeRow);
-      for (const intent of Array.isArray(plan.intents) ? plan.intents : []) appendOne(intent);
+      if (plan.parentScopeRow) collectPayload(plan.parentScopeRow);
+      for (const intent of Array.isArray(plan.intents) ? plan.intents : []) collectPayload(intent);
+      if (payloads.length > 0) appendDeletionLedgerBatch(ledgerInstance, 'committed', payloads);
     } catch (error) {
       if (error?.code === 'deletion_ledger_committed_failed') throw error;
-      throw _localErrorObject('deletion_ledger_committed_failed', '删除账本提交确认失败', { status: 503, retryable: true });
+      throw _localErrorObject('deletion_ledger_committed_failed', String(error?.message ?? 'committed append failed'), {
+        status: 503,
+        retryable: true,
+        details: { cause: String(error?.message ?? error) },
+      });
     }
     for (const target of Array.isArray(plan.targets) ? plan.targets : []) {
       addExternalViewFromRecord({
@@ -1914,22 +1991,24 @@ function _localCreateGuard(dataDir, options = {}) {
     const rows = [];
     if (plan.parentScopeRow) rows.push(plan.parentScopeRow);
     for (const intent of Array.isArray(plan.intents) ? plan.intents : []) rows.push(intent);
+    const rowsNow = Array.isArray(ledgerInstance.rows) ? ledgerInstance.rows : [];
+    const payloads = [];
     for (const intent of rows) {
-      try {
-        const rowsNow = ledgerInstance.rows;
-        if (rowsNow.some((r) => isPlainObject(r) && r.event === 'committed' && r.operationId === intent.operationId)) continue;
-        if (rowsNow.some((r) => isPlainObject(r) && r.event === 'aborted' && r.operationId === intent.operationId)) continue;
-        if (!rowsNow.some((r) => isPlainObject(r) && r.event === 'delete_intent' && r.operationId === intent.operationId)) continue;
-        wrapper.appendAborted({
-          operationId: intent.operationId,
-          ...(intent.scopeId ? { scopeId: intent.scopeId } : {}),
-          tombstoneId: intent.tombstoneId,
-          scope: intent.scope,
-          domain: intent.domain,
-          reason,
-        });
-      } catch { /* leave pending for recovery */ }
+      if (rowsNow.some((r) => isPlainObject(r) && r.event === 'committed' && r.operationId === intent.operationId)) continue;
+      if (rowsNow.some((r) => isPlainObject(r) && r.event === 'aborted' && r.operationId === intent.operationId)) continue;
+      if (!rowsNow.some((r) => isPlainObject(r) && r.event === 'delete_intent' && r.operationId === intent.operationId)) continue;
+      payloads.push({
+        operationId: intent.operationId,
+        ...(intent.scopeId ? { scopeId: intent.scopeId } : {}),
+        tombstoneId: intent.tombstoneId,
+        scope: intent.scope,
+        domain: intent.domain,
+        reason,
+      });
     }
+    try {
+      if (payloads.length > 0) appendDeletionLedgerBatch(ledgerInstance, 'aborted', payloads);
+    } catch { /* leave pending for recovery */ }
     return undefined;
   };
 

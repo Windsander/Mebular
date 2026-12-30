@@ -81,7 +81,7 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-ledgers.mjs",
-      "sha256": "98928b0ec439c795218306cb2e6717fddd0c754c02219b20106cf72ece0a0040",
+      "sha256": "d3815efabbb89e12de18ab9584b7ae846d484128746413f2495db6fdecb900b9",
       "slice": "S1",
       "sliceOrder": 2
     },

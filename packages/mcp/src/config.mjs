@@ -9,7 +9,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Mebular, IdentityManager, FileEndpointStore, EndpointBook } from '@mebular/core';
 import { homeDir } from './home.mjs';
-import { getSharedDeletionGuardForDataDir } from './capability-ledgers.mjs';
+import { getSharedDeletionGuardForDataDir, registerGuardDataDirAlias } from './capability-ledgers.mjs';
 import {
   cleanLegacyConfig,
   createIdentityForStorage,
@@ -205,7 +205,8 @@ export async function createMebular() {
   const config = ensureFleetSyncNamespaces(await loadConfigFile(home));
   const storageAdapter = config.storageAdapter ?? 'json';
   const storagePath = storagePathForHome(home, config, process.env);
-  const sharedDeletionGuard = getSharedDeletionGuardForDataDir(storagePath);
+  const sharedDeletionGuard = getSharedDeletionGuardForDataDir(home);
+  registerGuardDataDirAlias(storagePath, sharedDeletionGuard);
   // F-IDENT-1：身份文件是 deviceId/deviceName 的唯一权威；env/config 只在身份缺失时作为 bootstrap。
   const prepared = prepareHomeIdentity({ home, config, env: process.env });
   if (!prepared.ok) {

@@ -35,6 +35,10 @@ export interface DeletionGuardLike {
   ) => DeletionEvaluationLike;
   beginSyncNodeDeleted?: (event: Event, context?: Record<string, unknown>) => unknown;
   finishSyncNodeDeleted?: (event: Event, context?: Record<string, unknown>) => unknown;
+  abortSyncNodeDeleted?: (event: Event, context?: Record<string, unknown>) => unknown;
+  attachStorage?: (storage: StorageAdapter | object) => unknown;
+  attachIdentity?: (options: Record<string, unknown>) => unknown;
+  prepare?: () => Promise<unknown>;
   recordSnapshotTombstones?: (
     nodes: Node[],
     storage: StorageAdapter,
@@ -59,6 +63,9 @@ export function bindDeletionGuard(storage: StorageAdapter | object, handle: Dele
   }
   boundGuards.set(key, handle);
   requiredGuards.add(key);
+  if (typeof handle.attachStorage === 'function') {
+    handle.attachStorage(storage);
+  }
 }
 
 export function requireDeletionGuard(storage: StorageAdapter | object): void {
@@ -399,13 +406,15 @@ export function buildSyncEventGuardProof(
 }
 
 function syncClocksCausalNewer(eventClock: Record<string, unknown>, localClock: Record<string, unknown>): boolean {
-  const eventKeys = Object.keys(eventClock).filter((key) => syncIsSafeInt(eventClock[key]));
-  if (eventKeys.length === 0) return false;
+  const keys = new Set<string>([...Object.keys(eventClock), ...Object.keys(localClock)]);
   let strictlyGreater = false;
-  for (const key of eventKeys) {
-    const ev = eventClock[key] as number;
+  for (const key of keys) {
+    const evRaw = eventClock[key];
     const lvRaw = localClock[key];
-    const lv = syncIsSafeInt(lvRaw) ? lvRaw : 0;
+    if (evRaw !== undefined && !syncIsSafeInt(evRaw)) return false;
+    if (lvRaw !== undefined && !syncIsSafeInt(lvRaw)) return false;
+    const ev = evRaw ?? 0;
+    const lv = lvRaw ?? 0;
     if (ev < lv) return false;
     if (ev > lv) strictlyGreater = true;
   }
@@ -438,7 +447,14 @@ async function syncComputeLocalFacts(
   const targetId = event.type === 'node_created'
     ? syncSafeStr(sanitizedNode ? sanitizedNode.id : undefined, 256)
     : (syncSafeStr(data.nodeId, 256) ?? syncSafeStr(sanitizedNode ? sanitizedNode.id : undefined, 256));
-  const local = targetId !== undefined ? await storage.getNode(targetId).catch(() => null) : null;
+  let local: Node | null = null;
+  if (targetId !== undefined) {
+    try {
+      local = await storage.getNode(targetId);
+    } catch {
+      throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+    }
+  }
   const targetExistedLocally = Boolean(local);
   const targetLocalDeleted = Boolean(local && (local.deletedAt !== undefined || local.type === 'tombstone'));
   const clientItemId = syncSafeStr(o.clientItemId, 256);
@@ -470,7 +486,12 @@ async function syncComputeLocalFacts(
       syncPushStrings(parentIds, internal.recordIds, 256);
     }
     for (const parentId of syncUniqSorted(parentIds)) {
-      const parent = await storage.getNode(parentId).catch(() => null);
+      let parent: Node | null = null;
+      try {
+        parent = await storage.getNode(parentId);
+      } catch {
+        throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+      }
       const parentDeleted = Boolean(parent && (parent.deletedAt !== undefined || parent.type === 'tombstone'));
       if (parentDeleted) parentRecordDeleted = true;
       if (!parent || parentDeleted) allParentsLive = false;
@@ -832,25 +853,62 @@ async function applyNodeDeleted(
   const nodeId = event.data.nodeId as string;
   const deletionTime = event.data.deletionTime as number;
   const local = await storage.getNode(nodeId);
+  const signatureVerified = options.signatureVerified === true;
+  const abortConfirmedZero = async (before: Node | null): Promise<void> => {
+    if (!guard || typeof guard.abortSyncNodeDeleted !== 'function') return;
+    try {
+      const after = await storage.getNode(nodeId);
+      const eventStored = typeof storage.getEvent === 'function'
+        ? Boolean(await storage.getEvent(event.id))
+        : false;
+      const unchanged = before
+        ? (after ? after.deletedAt === before.deletedAt && after.updatedAt === before.updatedAt : false)
+        : (!after && !eventStored);
+      if (unchanged) await guard.abortSyncNodeDeleted(event, { local: before, signatureVerified });
+    } catch {
+      // leave pending intent for recovery; do not mask the original failure
+    }
+  };
   if (!local) {
     if (guard && typeof guard.beginSyncNodeDeleted === 'function') {
-      await guard.beginSyncNodeDeleted(event, { local: null, signatureVerified: options.signatureVerified === true });
+      await guard.beginSyncNodeDeleted(event, { local: null, signatureVerified });
     }
     let tombstone = makeNodeTombstone(nodeId, event, deletionTime);
     if (guard) tombstone = applyDeletionMirrorMetadata(tombstone, event);
-    await commitRemote(storage, event, permit, { puts: [tombstone] });
+    try {
+      await commitRemote(storage, event, permit, { puts: [tombstone] });
+    } catch {
+      await abortConfirmedZero(null);
+      throw new SyncError('graph commit failed', 'deletion_ledger_unavailable');
+    }
     if (guard && typeof guard.finishSyncNodeDeleted === 'function') {
-      await guard.finishSyncNodeDeleted(event, { local: null, signatureVerified: options.signatureVerified === true });
+      await guard.finishSyncNodeDeleted(event, { local: tombstone, signatureVerified });
+    }
+    if (guard && typeof guard.addExternalTombstone === 'function') {
+      await guard.addExternalTombstone(tombstone, event);
     }
     return { status: 'applied' };
   }
   const cmp = compareClocks(event.vectorClock, local.vectorClock ?? {});
-  if (cmp === 'less' || cmp === 'equal') {
+  if (cmp === 'less') {
     await commitRemote(storage, event, permit, {});
-    return { status: cmp === 'equal' ? 'duplicate' : 'stale' };
+    return { status: 'stale' };
+  }
+  if (cmp === 'equal') {
+    if (guard && typeof guard.beginSyncNodeDeleted === 'function') {
+      await guard.beginSyncNodeDeleted(event, { local, signatureVerified });
+    }
+    await commitRemote(storage, event, permit, {});
+    if (guard && typeof guard.finishSyncNodeDeleted === 'function') {
+      await guard.finishSyncNodeDeleted(event, { local, signatureVerified });
+    }
+    if (guard && typeof guard.addExternalTombstone === 'function') {
+      await guard.addExternalTombstone(local, event);
+    }
+    return { status: 'duplicate' };
   }
   if (guard && typeof guard.beginSyncNodeDeleted === 'function') {
-    await guard.beginSyncNodeDeleted(event, { local, signatureVerified: options.signatureVerified === true });
+    await guard.beginSyncNodeDeleted(event, { local, signatureVerified });
   }
   let tombstone = markNodeDeleted(local, deletionTime, event.vectorClock);
   if (guard) tombstone = applyDeletionMirrorMetadata(tombstone, event);
@@ -864,9 +922,17 @@ async function applyNodeDeleted(
         resolvedVersion: tombstone,
       }
     : undefined;
-  await commitRemote(storage, event, permit, { puts: [tombstone] });
+  try {
+    await commitRemote(storage, event, permit, { puts: [tombstone] });
+  } catch {
+    await abortConfirmedZero(local);
+    throw new SyncError('graph commit failed', 'deletion_ledger_unavailable');
+  }
   if (guard && typeof guard.finishSyncNodeDeleted === 'function') {
-    await guard.finishSyncNodeDeleted(event, { local, signatureVerified: options.signatureVerified === true });
+    await guard.finishSyncNodeDeleted(event, { local: tombstone, signatureVerified });
+  }
+  if (guard && typeof guard.addExternalTombstone === 'function') {
+    await guard.addExternalTombstone(tombstone, event);
   }
   return { status: 'applied', conflict };
 }

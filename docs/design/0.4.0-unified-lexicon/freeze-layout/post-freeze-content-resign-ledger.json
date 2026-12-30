@@ -8,7 +8,7 @@
     {
       "path": "packages/mcp/src/config.mjs",
       "baseSha256AtFrozenRuntime": "0467fc5e3edde02fca541b9a4db934daf67c45026c71b8777a1247ed3c7cc030",
-      "approvedSha256": "d358dd6f60ac4f0f661e0a492e547e665959a8dcc3893093db72600577245466",
+      "approvedSha256": "17de73d16a85f6f872dac30514de71ad9424a5202deffe5282da22f81376e931",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "mcp-js"
@@ -24,7 +24,7 @@
     {
       "path": "packages/mcp/src/serve.mjs",
       "baseSha256AtFrozenRuntime": "187eb6f23e5c0352583cb932d0bdfbfe8df9df3822d1ae104d9f63e1eb3f9d53",
-      "approvedSha256": "4dd857cd9a8065853b7b52687e0f8b82d7857d782062e5ffdb7961d2f1c31827",
+      "approvedSha256": "18ab1ad2de9cc13418dbbcccca370147484559b5600be67601ae1c71e2ac07fe",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "mcp-js"
@@ -40,7 +40,7 @@
     {
       "path": "src/core/GraphStore.ts",
       "baseSha256AtFrozenRuntime": "f69efb73dba5024f7e32ee6649636f068d4919321438db55eea1e44a2d7427da",
-      "approvedSha256": "70f6ca1394efc04d2e2a12e7f8ce36684dfc872b529b8c069365049b8a4366fd",
+      "approvedSha256": "e818b4beb51083686bd04f80f36a316340def821941339cde3067038237603e7",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "core-ts"
@@ -48,7 +48,7 @@
     {
       "path": "src/mebular.ts",
       "baseSha256AtFrozenRuntime": "0872a2efae844c743a712f9cc2595d5e340008c4c363de3bf3b29ca9f3708422",
-      "approvedSha256": "e90467ba3d4cde9bed884fb2b160e56044171388a27a3574272511a4a302f710",
+      "approvedSha256": "efb2dd03d2d3e81b9a98ba2d3f9ceef900436915f81b393a3179931501db7b36",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "core-ts"
@@ -56,7 +56,7 @@
     {
       "path": "src/memory/MemoryService.ts",
       "baseSha256AtFrozenRuntime": "6b0da4a60d3e22e51959bc948d4003a8fe9ec187d16b858acabcd67a54ede02f",
-      "approvedSha256": "59f9b142969336523314a9d855e47de0ff173b3ea3120d2afca2cb50aeee27d6",
+      "approvedSha256": "4d3482ddf2deedff3e621f32989ba278d82a40453f0b654fa91f425fec242611",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "core-ts"
@@ -64,7 +64,7 @@
     {
       "path": "src/sync/apply.ts",
       "baseSha256AtFrozenRuntime": "8abe5e540489e6dd1ad35cae40a79bee75bc795da757032cf162e95fdbaa887f",
-      "approvedSha256": "dda6294f66830e058a6fb195754d66b515a51db4c6ae332daf060be2acdabb40",
+      "approvedSha256": "9298424af20315acd300b2ed657fc3ca6e61018d5cf49693395c276b68f992c0",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "sync-ts"
@@ -72,7 +72,7 @@
     {
       "path": "src/sync/syncmgr/SyncManager.ts",
       "baseSha256AtFrozenRuntime": "5782796bf6590552d1cb314ff2e0b8a1b76ce4241cdea3e6b5e400607820b00c",
-      "approvedSha256": "a72c824225f8d9e8817734785ad8dc3e73f166e06a2e2de5a9edf460c3a50ff2",
+      "approvedSha256": "f5f6937267e45ee2f5a21af6583c4558352bc621805f7e0dfc16075cf4318e4a",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "sync-ts"
@@ -81,7 +81,7 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-ledgers.mjs",
-      "sha256": "f2b4cedbf4fe2f4e74eef74111786a6629d232663bf3acf8f10fc1bec5e3ef1f",
+      "sha256": "5a51201a2110403c4a6a452939669a8e25df0badee57d7e4bb27a9eaba382313",
       "slice": "S1",
       "sliceOrder": 2
     },
@@ -123,13 +123,13 @@
     },
     {
       "path": "tests/mcp/b1-sync-deletion-guard.test.mjs",
-      "sha256": "6a85fa4358c241efe74a21c4016c44b41b305c4815d389e258bb9d9b422468d7",
+      "sha256": "2c9cffd702aa5202b5ac9c05002cfdd2adf9b301ac7300965c01a59e7fd02803",
       "slice": "S1",
       "sliceOrder": 2
     },
     {
       "path": "tests/mcp/capability-deletion-reliability.test.mjs",
-      "sha256": "86b67e1a0e1b9f742aa91f26d57cbeeba1e2ec06a1bc8aad11ce35e9357b9293",
+      "sha256": "b92eb5d53491bd341c8e85027facc505f6461f1d2f8e6ffe6dc3b10171df2f79",
       "slice": "S1",
       "sliceOrder": 2
     },

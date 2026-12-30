@@ -4,6 +4,8 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as applyMod from '../../src/sync/apply.js';
 import * as mjsHost from '../../packages/mcp/src/deletion-origin-v2.mjs';
@@ -12,6 +14,11 @@ import { EventLog } from '../../src/eventlog/EventLog.js';
 import { SyncManager } from '../../src/sync/syncmgr/SyncManager.js';
 import { GraphStore } from '../../src/core/GraphStore.js';
 import { EmptySubscriptionPolicy } from '../../src/sync/namespacePolicy.js';
+import { getSharedDeletionGuardForDataDir } from '../../packages/mcp/src/capability-ledgers.mjs';
+import {
+  createEmptyGuardState,
+  markNamespaceIncomplete,
+} from '../../packages/mcp/src/deletion-ledger.mjs';
 
 let eventSeq = 0;
 
@@ -342,9 +349,11 @@ describe('S1 apply.ts registry + three-branch applyRemoteEvent', () => {
     await storage3.getCoordinator().withWriteLock((session) => storage3.putNode(newerLocal, session.permit), { mode: 'default' });
     const staleEvent = makeEvent('node_deleted', { nodeId: 'n-del-stale', deletionTime: 1200 }, 'device-peer', { 'device-peer': 1 });
     expect((await applyWithPermit(storage3, staleEvent)).status).toBe('stale');
+    expect(guard3.calls).toEqual([]);
     const dupEvent = makeEvent('node_deleted', { nodeId: 'n-del-stale', deletionTime: 1500 }, 'device-peer', { 'device-peer': 5 });
     expect((await applyWithPermit(storage3, dupEvent)).status).toBe('duplicate');
-    expect(guard3.calls).toEqual([]);
+    // cmp==='equal' retry path must still ensure the ledger committed row via begin→finish.
+    expect(guard3.calls).toEqual(['begin', 'finish']);
 
     // guard without optional begin/finish still applies baseline delete
     const storage4 = new MemoryStorage();
@@ -1150,6 +1159,175 @@ describe('S1 cross-file guard wiring static gate（真实 5 文件 + 负例矩�
       expect(audit.ok).toBe(false);
       expect(audit.errors.length).toBeGreaterThan(0);
       expect({ name, ok: audit.ok }).toEqual({ name, ok: false });
+    }
+  });
+});
+
+describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / snapshot trace', () => {
+  it('causalNewerThanLocal 查 local-only 键并拒绝非法分量；IN 并发 node_updated 不覆盖本地', async () => {
+    const storage = new MemoryStorage();
+    const guard = makeFakeGuard();
+    applyMod.bindDeletionGuard(storage, guard);
+    const local = makeNode('n-clock', {
+      vectorClock: { local: 5 },
+      metadata: { clientItemId: 'ci-clock', provenance: { source: 'runtime' } },
+    });
+    await storage.getCoordinator().withWriteLock((session) => storage.putNode(local, session.permit), { mode: 'default' });
+    const updated = { ...local, content: { subject: 's', predicate: 'p', object: 'remote-overwrite' } };
+    const event = makeEvent('node_updated', { nodeId: 'n-clock', newVersion: updated }, 'device-peer', { 'device-peer': 2 });
+    await applyWithPermit(storage, event, { signatureVerified: true });
+    expect(guard.evaluateDeletion.mock.calls[0][1].proof.causalNewerThanLocal).toBe(false);
+
+    const storage2 = new MemoryStorage();
+    const guard2 = makeFakeGuard();
+    applyMod.bindDeletionGuard(storage2, guard2);
+    const local2 = makeNode('n-clock2', {
+      vectorClock: { 'device-peer': 1 },
+      metadata: { clientItemId: 'ci-clock2', provenance: { source: 'runtime' } },
+    });
+    await storage2.getCoordinator().withWriteLock((session) => storage2.putNode(local2, session.permit), { mode: 'default' });
+    const event2 = makeEvent('node_updated', {
+      nodeId: 'n-clock2', newVersion: { ...local2, content: { subject: 's', predicate: 'p', object: 'newer' } },
+    }, 'device-peer', { 'device-peer': 2 });
+    await applyWithPermit(storage2, event2, { signatureVerified: true });
+    expect(guard2.evaluateDeletion.mock.calls[0][1].proof.causalNewerThanLocal).toBe(true);
+
+    // 真实 guard IN 场景：local {local:5} vs event {peer:2}，markedClock {peer:1} 不应判 fresh/覆盖本地
+    const dir = await mkdtemp(join(tmpdir(), 'w2-sync-in-'));
+    try {
+      const storage3 = new MemoryStorage();
+      const realGuard = getSharedDeletionGuardForDataDir(dir);
+      realGuard.attachStorage(storage3);
+      await realGuard.prepare();
+      applyMod.bindDeletionGuard(storage3, realGuard);
+      realGuard.ledger.saveGuardState(markNamespaceIncomplete(createEmptyGuardState(0), {
+        domain: 'default', reasonCode: 'scope_evidence_lost', now: 1001,
+        markedClock: { 'device-peer': 1 }, unresolvedTombstoneIds: [], unresolvedScopeIds: ['sclost:sync-in'],
+      }));
+      const local3 = makeNode('n-in-sync', {
+        vectorClock: { local: 5 },
+        content: { subject: 's', predicate: 'p', object: 'local' },
+        metadata: { clientItemId: 'ci-in-sync', provenance: { source: 'runtime' } },
+      });
+      await storage3.getCoordinator().withWriteLock((session) => storage3.putNode(local3, session.permit), { mode: 'default' });
+      const event3 = makeEvent('node_updated', {
+        nodeId: 'n-in-sync',
+        newVersion: { ...local3, vectorClock: { 'device-peer': 2 }, content: { subject: 's', predicate: 'p', object: 'remote-overwrite' } },
+      }, 'device-peer', { 'device-peer': 2 });
+      const applied = await applyWithPermit(storage3, event3, { signatureVerified: true });
+      expect(applied.status).toBe('stale');
+      expect(applied.conflict).toBeTruthy();
+      const after = await storage3.getNode('n-in-sync');
+      expect(after?.content.object).toBe('local');
+      expect(Boolean(await storage3.getEvent(event3.id))).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('真实 guard 远端 node_deleted：write-ahead 成功；appendCommitted 失败抛 503 不 ack，重试补齐；aborted 冲突 fail-closed；getNode 异常 fail-closed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-sync-del-'));
+    try {
+      const storage = new MemoryStorage();
+      const guard = getSharedDeletionGuardForDataDir(dir);
+      guard.attachStorage(storage);
+      await guard.prepare();
+      applyMod.bindDeletionGuard(storage, guard);
+      const local = makeNode('n-real-del', {
+        vectorClock: { 'device-peer': 1 },
+        metadata: { clientItemId: 'ci-real-del', provenance: { source: 'runtime' } },
+      });
+      await storage.getCoordinator().withWriteLock((session) => storage.putNode(local, session.permit), { mode: 'default' });
+      const originV1 = { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-real-del', operationId: 'op-real-1' };
+      const event = makeEvent('node_deleted', { nodeId: 'n-real-del', deletionTime: 2000, deletionOriginV1: originV1 }, 'device-peer', { 'device-peer': 2 });
+      const applied = await applyWithPermit(storage, event, { signatureVerified: true });
+      expect(applied.status).toBe('applied');
+      const tomb = await storage.getNode('n-real-del');
+      expect(tomb?.deletedAt).toBe(2000);
+      expect(tomb?.metadata?.deletionOriginV1).toEqual({ ...originV1, evidenceEventIds: [event.id] });
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-real-1')).toBe(true);
+
+      // appendCommitted 失败 -> 抛 deletion_ledger_unavailable（不返回 applied），恢复后重试补齐
+      const local2 = makeNode('n-real-del-2', {
+        vectorClock: { 'device-peer': 1 },
+        metadata: { clientItemId: 'ci-real-del-2', provenance: { source: 'runtime' } },
+      });
+      await storage.getCoordinator().withWriteLock((session) => storage.putNode(local2, session.permit), { mode: 'default' });
+      const event2 = makeEvent('node_deleted', {
+        nodeId: 'n-real-del-2',
+        deletionTime: 2100,
+        deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-real-del-2', operationId: 'op-real-2' },
+      }, 'device-peer', { 'device-peer': 2 });
+      const realAppend = guard.ledger.appendCommitted;
+      guard.ledger.appendCommitted = () => { throw new Error('fsync failed'); };
+      await expect(applyWithPermit(storage, event2, { signatureVerified: true }))
+        .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-real-2')).toBe(false);
+      guard.ledger.appendCommitted = realAppend;
+      const retried = await applyWithPermit(storage, event2, { signatureVerified: true });
+      expect(['duplicate', 'applied']).toContain(retried.status);
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-real-2')).toBe(true);
+
+      // aborted 冲突 fail-closed（不写图/不返回成功）
+      guard.ledger.appendIntent({
+        operationId: 'op-aborted-collision', tombstoneId: 'tomb-aborted-collision', scope: 'record', targetType: 'record',
+        domain: 'default', requestedAt: 100, reason: 'user_requested', origin: { source: 'local' }, targets: [],
+      });
+      guard.ledger.appendAborted({
+        operationId: 'op-aborted-collision', tombstoneId: 'tomb-aborted-collision', scope: 'record', domain: 'default',
+      });
+      const local3 = makeNode('n-real-del-3', {
+        vectorClock: { 'device-peer': 1 },
+        metadata: { clientItemId: 'ci-real-del-3', provenance: { source: 'runtime' } },
+      });
+      await storage.getCoordinator().withWriteLock((session) => storage.putNode(local3, session.permit), { mode: 'default' });
+      const event3 = makeEvent('node_deleted', {
+        nodeId: 'n-real-del-3',
+        deletionTime: 2200,
+        deletionOriginV1: { v: 1, targetType: 'record', domain: 'default', clientItemId: 'ci-real-del-3', operationId: 'op-aborted-collision' },
+      }, 'device-peer', { 'device-peer': 2 });
+      await expect(applyWithPermit(storage, event3, { signatureVerified: true }))
+        .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+      expect((await storage.getNode('n-real-del-3'))?.deletedAt).toBeUndefined();
+      expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.operationId === 'op-aborted-collision')).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+
+    class ThrowingGetNodeStorage extends MemoryStorage {
+      async getNode() { throw new Error('getNode down'); }
+    }
+    const storage4 = new ThrowingGetNodeStorage();
+    const guard4 = makeFakeGuard();
+    applyMod.bindDeletionGuard(storage4, guard4);
+    const ev4 = makeEvent('node_created', { node: makeNode('n-get-down') }, 'device-peer', { 'device-peer': 1 });
+    await expect(applyWithPermit(storage4, ev4, { signatureVerified: true }))
+      .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+  });
+
+  it('recordSnapshotTombstones 复用 traceMetadataAdditiveMirror：不可追溯镜像剥离并登记 scope_evidence_lost IN', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-snap-trace-'));
+    try {
+      const guard = getSharedDeletionGuardForDataDir(dir);
+      await guard.prepare();
+      const storage = new MemoryStorage();
+      const node = makeNode('snap-tomb', {
+        deletedAt: 5000,
+        metadata: {
+          deletionScopeV1: {
+            v: 1, scope: 'domain', scopeId: 'snap-scope', domain: 'default', deletedAt: 5000,
+            evidenceEventIds: ['missing-event'],
+          },
+        },
+      });
+      await guard.recordSnapshotTombstones([node], storage, 'peer');
+      expect(node.metadata?.deletionScopeV1).toBeUndefined();
+      const state = guard.ledger.loadGuardState();
+      expect(state.incompleteNamespaces.default?.reasonCodes).toEqual(
+        expect.arrayContaining(['scope_evidence_lost']),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

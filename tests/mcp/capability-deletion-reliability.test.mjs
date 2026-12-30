@@ -12,17 +12,24 @@ import {
   MemoryService,
 } from '@mebular/core';
 import { startHttpServer } from '../../packages/mcp/src/serve.mjs';
-import { requireDeletionGuard as distRequireDeletionGuard } from '../../dist/sync/apply.js';
+import { requireDeletionGuard as distRequireDeletionGuard, getBoundDeletionGuard } from '../../dist/sync/apply.js';
+import { MemoryService as DistMemoryService } from '../../dist/index.js';
 import { readCapabilityToken } from '../../packages/mcp/src/memory-runtime-token.mjs';
 import {
   getSharedDeletionGuardForDataDir,
   wrapExecuteWithDeletionGuard,
+  evaluateCapabilityHeaderGate,
 } from '../../packages/mcp/src/capability-ledgers.mjs';
 import { ProvenanceAuthorityError } from '../../packages/mcp/src/provenance-authority.mjs';
 import {
   createEmptyGuardState,
   markNamespaceIncomplete,
 } from '../../packages/mcp/src/deletion-ledger.mjs';
+import {
+  parseAdditiveDeletion,
+  traceMetadataAdditiveMirror,
+  buildDeletionScopeV1,
+} from '../../packages/mcp/src/deletion-origin-v2.mjs';
 
 jest.setTimeout(90000);
 
@@ -41,12 +48,12 @@ afterEach(async () => {
   }
 });
 
-async function startCapability({ home, storageAdapter = 'json', deviceId = 'device-w2-s1' } = {}) {
+async function startCapability({ home, storageAdapter = 'json', deviceId = 'device-w2-s1', storagePath } = {}) {
   const dir = home ?? await mkdtemp(join(tmpdir(), 'w2-cap-del-'));
   if (!home) cleanups.push(() => rm(dir, { recursive: true, force: true }));
   process.env.MEBULAR_CLOUD_ROOT = join(dir, 'cloud');
   const master = await new IdentityManager().generateUserMasterKey();
-  const storageFile = storageAdapter === 'sqlite' ? join(dir, 'store.sqlite') : join(dir, 'store.jsonl');
+  const storageFile = storagePath ?? (storageAdapter === 'sqlite' ? join(dir, 'store.sqlite') : join(dir, 'store.jsonl'));
   const app = new Mebular({
     storagePath: storageFile,
     ...(storageAdapter === 'sqlite' ? { storageAdapter: 'sqlite' } : {}),
@@ -55,7 +62,7 @@ async function startCapability({ home, storageAdapter = 'json', deviceId = 'devi
     sync: { autoSync: false },
   });
   await app.initialize();
-  const service = new MemoryService(app);
+  const service = new DistMemoryService(app);
   const server = await startHttpServer({
     home: dir,
     app,
@@ -468,11 +475,10 @@ describe('S1 wrapExecuteWithDeletionGuard 闭包/顺序/同引用/checkpoint 精
       order.push('inner');
       return { ok: true, ctx };
     });
-    const passthrough = wrapExecuteWithDeletionGuard('delete', inner, { home: dir, payload: {} });
-    expect(passthrough).toBe(inner);
     expect(wrapExecuteWithDeletionGuard('archive', inner, { home: dir, payload: {} })).toBe(inner);
-    expect(wrapExecuteWithDeletionGuard('detail:delete', inner, { home: dir, payload: {} })).toBe(inner);
     expect(wrapExecuteWithDeletionGuard('sync', inner, { home: dir, payload: {} })).toBe(inner);
+    expect(typeof wrapExecuteWithDeletionGuard('delete', inner, { home: dir, payload: {} })).toBe('function');
+    expect(typeof wrapExecuteWithDeletionGuard('detail:delete', inner, { home: dir, payload: {} })).toBe('function');
 
     const wrapped = wrapExecuteWithDeletionGuard('write', inner, {
       home: dir,
@@ -658,7 +664,8 @@ describe('S1 capability-ledgers 协调器：compact 写锁内 await + collector 
         daemonEpoch: guard.ledger.daemonEpoch,
       };
     }, 100);
-    const result = await guard.compact({ app: fakeApp });
+    guard.attachStorage(fakeApp.storage);
+    const result = await guard.compact({ app: { storage: { getCoordinator: () => ({ withWriteLock: async () => { throw new Error('fake-lock-used'); } }) } }, useCoordinator: false });
     expect(observedLockedInCollector).toBe(true);
     expect(locked).toBe(false);
     expect(result.purged).toBe(1);
@@ -672,7 +679,7 @@ describe('S1 capability-ledgers 协调器：compact 写锁内 await + collector 
         setTimeout(() => reject(new Error('late-collector-reject')), 20);
       }), 5);
       const started = Date.now();
-      const timedOut = await guard.compact({ app: fakeApp });
+      const timedOut = await guard.compact({ useCoordinator: false, app: { storage: { getCoordinator: () => ({ withWriteLock: async () => { throw new Error('fake-lock-used'); } }) } } });
       expect(Date.now() - started).toBeLessThan(1000);
       expect(timedOut).toEqual({ purged: 0, blockedReason: 'collector_error' });
       await new Promise((resolve) => setTimeout(resolve, 80));
@@ -683,7 +690,7 @@ describe('S1 capability-ledgers 协调器：compact 写锁内 await + collector 
     guard.configureWindowCollector(null, 250);
   });
 
-  it('collector 正常返回窗口未闭 observation 时 purged=0 window_open；无 app 时使用内部共享锁', async () => {
+  it('collector 正常返回窗口未闭 observation 时 purged=0 window_open；无 coordinator 时 fail-closed coordinator_unavailable', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'w2-compact-2-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const guard = getSharedDeletionGuardForDataDir(dir);
@@ -698,8 +705,638 @@ describe('S1 capability-ledgers 协调器：compact 写锁内 await + collector 
       unclosedPeerCount: 0,
       daemonEpoch: guard.ledger.daemonEpoch,
     }), 100);
-    const first = await guard.compact();
+    expect(await guard.compact()).toEqual({ purged: 0, blockedReason: 'coordinator_unavailable' });
+    let lockCalls = 0;
+    guard.attachStorage({ getCoordinator: () => ({ withWriteLock: async (fn) => { lockCalls += 1; return fn({}); } }) });
+    const first = await guard.compact({ useCoordinator: false, app: { storage: { getCoordinator: () => ({ withWriteLock: async () => { throw new Error('fake-lock-used'); } }) } } });
+    expect(lockCalls).toBe(1);
     expect(first).toEqual({ purged: 0, blockedReason: 'window_open', blockingFields: ['nonTerminalBatch'] });
     guard.configureWindowCollector(null, 250);
+  });
+});
+
+function detailItem(clientItemId, recordId, text) {
+  return {
+    clientItemId,
+    domain: 'default',
+    detailKind: 'raw_chunk',
+    role: 'user',
+    text,
+    recordIds: [recordId],
+    provenance: { source: 'runtime', writerType: 'system', writerId: 'system', at: Date.now() },
+  };
+}
+
+function seedScopeRow(guard, { domain = 'default', scope = 'domain', threadId, deletedAt = Date.now() } = {}) {
+  const op = unique('scope-op');
+  const row = {
+    operationId: op,
+    scopeId: op,
+    tombstoneId: unique('scope-tomb'),
+    scope,
+    domain,
+    ...(scope === 'thread' ? { threadId } : {}),
+    requestedAt: deletedAt - 10,
+    reason: 'user_requested',
+    origin: { source: 'local' },
+    targets: [],
+  };
+  guard.ledger.appendIntent(row);
+  const { requestedAt: _requestedAt, ...committed } = row;
+  guard.ledger.appendCommitted({ ...committed, deletedAt, deletedBy: 'device-w2-s1' });
+  return { operationId: op, tombstoneId: row.tombstoneId };
+}
+
+describe('S1 repair: 本地删除 write-ahead、query、ENOENT 重建、外部墓碑、receipt、Q6、origin 对齐', () => {
+  it('/delete 写 intent→committed、canonical deletionOriginV1 与 metadata 镜像；账本损坏 503 零图改', async () => {
+    const ctx = await startCapability();
+    const ci = unique('wa-ci');
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('wa-target'), { clientItemId: ci })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    expect(w.status).toBe(200);
+    const id = w.body.data.results[0].id;
+    const del = await ctx.post('/delete', {
+      actor: actorUser,
+      ids: [id],
+      domain: 'default',
+    }, { 'idempotency-key': unique('wa-del'), 'x-mebular-idempotency-scope': '2' });
+    expect(del.status).toBe(200);
+    const node = await ctx.app.graph.getNode(id);
+    expect(node?.deletedAt).toBeGreaterThan(0);
+    const rows = ctx.guard.ledger.rows;
+    const intent = rows.find((r) => r.event === 'delete_intent' && r.targets?.some((t) => t.targetId === id));
+    const committed = rows.find((r) => r.event === 'committed' && r.recordId === id);
+    expect(intent).toBeTruthy();
+    expect(committed).toBeTruthy();
+    expect(intent.requestedAt).toBe(node.deletedAt);
+    expect(committed.deletedAt).toBe(node.deletedAt);
+    expect(committed.targets[0].origin.clientItemId).toBe(ci);
+    const ev = (await ctx.app.storage.listEvents())
+      .filter((e) => e.type === 'node_deleted' && e.data?.nodeId === id)
+      .pop();
+    const parsed = parseAdditiveDeletion(ev.data, ev.namespace, ev.data.deletionTime);
+    expect(parsed.deletionOriginV1).toMatchObject({
+      v: 1, targetType: 'record', domain: 'default', clientItemId: ci, reason: 'user_requested',
+    });
+    expect(node.metadata.deletionOriginV1).toEqual({ ...parsed.deletionOriginV1, evidenceEventIds: [ev.id] });
+    expect(traceMetadataAdditiveMirror(node.metadata.deletionOriginV1, id, () => false, new Map([[ev.id, ev]])).traceable).toBe(true);
+
+    const w2 = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('wa-target-2'), { clientItemId: unique('wa-ci-2') })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const id2 = w2.body.data.results[0].id;
+    await writeFile(ctx.guard.ledger.ledgerPath, '{"corrupted":true}\n', 'utf-8');
+    ctx.guard.refreshIfFileChanged();
+    const del2 = await ctx.post('/delete', {
+      actor: actorUser,
+      ids: [id2],
+      domain: 'default',
+    }, { 'idempotency-key': unique('wa-del-2'), 'x-mebular-idempotency-scope': '2' });
+    expect(del2.status).toBe(503);
+    expect(del2.body.error.code).toBe('deletion_ledger_unavailable');
+    expect(del2.body.error.retryable).toBe(true);
+    expect((await ctx.app.graph.getNode(id2)).deletedAt).toBeUndefined();
+  });
+
+  it('/delete scope：治理 actor 产纯 scope 行 + deletionScopeV1；非法 scope 422；非治理 403', async () => {
+    const ctx = await startCapability();
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('scope-target'), { clientItemId: unique('scope-ci') })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const id = w.body.data.results[0].id;
+    const invalid = await ctx.post('/delete', {
+      actor: actorUser, ids: [id], scope: { scope: 'bogus' },
+    }, { 'idempotency-key': unique('scope-bad'), 'x-mebular-idempotency-scope': '2' });
+    expect(invalid.status).toBe(422);
+    const forbidden = await ctx.post('/delete', {
+      actor: { type: 'agent', agentId: 'opencode' },
+      ids: [id],
+      scope: { scope: 'domain', domain: 'default' },
+    }, { 'idempotency-key': unique('scope-forbidden'), 'x-mebular-idempotency-scope': '2' });
+    expect(forbidden.status).toBe(403);
+    const ok = await ctx.post('/delete', {
+      actor: actorUser,
+      ids: [id],
+      scope: { scope: 'domain', domain: 'default' },
+    }, { 'idempotency-key': unique('scope-ok'), 'x-mebular-idempotency-scope': '2' });
+    expect(ok.status).toBe(200);
+    const rows = ctx.guard.ledger.rows;
+    const scopeRow = rows.find((r) => r.event === 'committed' && r.scope === 'domain' && r.scopeId && r.domain === 'default');
+    expect(scopeRow).toBeTruthy();
+    expect(scopeRow.targets).toEqual([]);
+    const ev = (await ctx.app.storage.listEvents())
+      .filter((e) => e.type === 'node_deleted' && e.data?.nodeId === id)
+      .pop();
+    const parsed = parseAdditiveDeletion(ev.data, ev.namespace, ev.data.deletionTime);
+    expect(parsed.deletionScopeV1).toEqual(buildDeletionScopeV1({
+      scope: 'domain', scopeId: scopeRow.scopeId, domain: 'default', deletedAt: ev.data.deletionTime,
+    }));
+    expect(ev.data.deletionScopeV1).toEqual(parsed.deletionScopeV1);
+  });
+
+  it('/detail op=delete 与 MemoryService delete/deleteDetails 写账本与 additive；账本损坏 HTTP 精确 503', async () => {
+    const ctx = await startCapability();
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('detail-owner'), { clientItemId: unique('detail-owner-ci') })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const recordId = w.body.data.results[0].id;
+    const det = await ctx.post('/detail', {
+      actor: actorUser,
+      op: 'write',
+      items: [detailItem(unique('detail-ci'), recordId, unique('detail-text'))],
+    }, { 'idempotency-key': unique('detail-write'), 'x-mebular-idempotency-scope': '2' });
+    expect(det.status).toBe(200);
+    const detailId = det.body.data.results[0].id;
+    const delDetail = await ctx.post('/detail', {
+      actor: actorUser, op: 'delete', ids: [detailId], reason: 'user_requested',
+    }, { 'idempotency-key': unique('detail-del'), 'x-mebular-idempotency-scope': '2' });
+    expect(delDetail.status).toBe(200);
+    const detailNode = await ctx.app.graph.getNode(detailId);
+    expect(detailNode.deletedAt).toBeGreaterThan(0);
+    const committedDetail = ctx.guard.ledger.rows.find((r) => r.event === 'committed' && r.detailId === detailId);
+    expect(committedDetail).toBeTruthy();
+    expect(committedDetail.deletedAt).toBe(detailNode.deletedAt);
+    const detailEv = (await ctx.app.storage.listEvents())
+      .filter((e) => e.type === 'node_deleted' && e.data?.nodeId === detailId)
+      .pop();
+    expect(parseAdditiveDeletion(detailEv.data, detailEv.namespace, detailEv.data.deletionTime).deletionOriginV1?.targetType).toBe('detail');
+    expect(detailNode.metadata.deletionOriginV1?.evidenceEventIds).toEqual([detailEv.id]);
+
+    const service = new DistMemoryService(ctx.app);
+    const w2 = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('ms-del'), { clientItemId: unique('ms-del-ci') })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const id2 = w2.body.data.results[0].id;
+    const delRes = await ctx.app.storage.getCoordinator().withWriteLock(
+      (session) => service.delete([id2], { permit: session.permit }),
+      { mode: 'default' },
+    );
+    expect(delRes.deleted).toEqual([id2]);
+    expect(ctx.guard.ledger.rows.some((r) => r.event === 'committed' && r.recordId === id2)).toBe(true);
+    const w3 = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('ms-detail-owner'), { clientItemId: unique('ms-detail-owner-ci') })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const rec3 = w3.body.data.results[0].id;
+    const det3 = await ctx.post('/detail', {
+      actor: actorUser,
+      op: 'write',
+      items: [detailItem(unique('ms-detail-ci'), rec3, unique('ms-detail-text'))],
+    }, { 'idempotency-key': unique('ms-detail-write'), 'x-mebular-idempotency-scope': '2' });
+    const detailId3 = det3.body.data.results[0].id;
+    const delDetail3 = await ctx.app.storage.getCoordinator().withWriteLock(
+      (session) => service.deleteDetails([detailId3], { reason: 'user_requested', actorType: 'user', permit: session.permit }),
+      { mode: 'default' },
+    );
+    expect(delDetail3.deleted).toEqual([detailId3]);
+    expect(ctx.guard.ledger.rows.some((r) => r.event === 'committed' && r.detailId === detailId3)).toBe(true);
+
+    const det4 = await ctx.post('/detail', {
+      actor: actorUser,
+      op: 'write',
+      items: [detailItem(unique('ms-detail-corrupt'), rec3, unique('ms-detail-corrupt-text'))],
+    }, { 'idempotency-key': unique('ms-detail-write-4'), 'x-mebular-idempotency-scope': '2' });
+    const detailId4 = det4.body.data.results[0].id;
+    await writeFile(ctx.guard.ledger.ledgerPath, '{"corrupted":true}\n', 'utf-8');
+    ctx.guard.refreshIfFileChanged();
+    const corruptDel = await ctx.post('/detail', {
+      actor: actorUser, op: 'delete', ids: [detailId4], reason: 'user_requested',
+    }, { 'idempotency-key': unique('ms-detail-corrupt-del'), 'x-mebular-idempotency-scope': '2' });
+    expect(corruptDel.status).toBe(503);
+    expect(corruptDel.body.error.code).toBe('deletion_ledger_unavailable');
+    expect(corruptDel.body.error.retryable).toBe(true);
+    expect((await ctx.app.graph.getNode(detailId4)).deletedAt).toBeUndefined();
+  });
+
+  it('POST /deletions/query 双模式：422/C 类 503/列表 200 unavailable/healthy 分页', async () => {
+    const ctx = await startCapability();
+    const list = await ctx.post('/deletions/query', { limit: 10 });
+    expect(list.status).toBe(200);
+    expect(list.body).toMatchObject({ status: 'ok', mode: 'list', ledgerState: 'healthy' });
+    const check = await ctx.post('/deletions/query', { items: [{ domain: 'default', clientItemId: 'x' }] });
+    expect(check.status).toBe(200);
+    expect(check.body).toMatchObject({ status: 'ok', mode: 'guard_check', ledgerState: 'healthy' });
+    expect(check.body.decisions).toHaveLength(1);
+    for (const bad of [null, {}, 'x', Array.from({ length: 101 }, () => ({ domain: 'default' })), [null], ['x']]) {
+      const res = await ctx.post('/deletions/query', { items: bad });
+      expect(res.status).toBe(422);
+    }
+    const badScope = await ctx.post('/deletions/query', { scope: 'bogus' });
+    expect(badScope.status).toBe(422);
+    await writeFile(ctx.guard.ledger.ledgerPath, '{"corrupted":true}\n', 'utf-8');
+    ctx.guard.refreshIfFileChanged();
+    const listUnavailable = await ctx.post('/deletions/query', { limit: 10 });
+    expect(listUnavailable.status).toBe(200);
+    expect(listUnavailable.body).toMatchObject({ status: 'unavailable', ledgerState: 'unavailable' });
+    const guardUnavailable = await ctx.post('/deletions/query', { items: [{ domain: 'default', clientItemId: 'x' }] });
+    expect(guardUnavailable.status).toBe(503);
+    expect(guardUnavailable.body).toMatchObject({
+      status: 'unavailable', code: 'deletion_ledger_unavailable', mode: 'guard_check', blocked: true, retryable: true,
+    });
+
+    const ctx2 = await startCapability();
+    const now = Date.now();
+    ctx2.guard.ledger.saveGuardState(markNamespaceIncomplete(createEmptyGuardState(0), {
+      domain: 'default', reasonCode: 'scope_evidence_lost', now,
+      markedClock: { 'device-peer': 1 }, unresolvedTombstoneIds: [], unresolvedScopeIds: ['sclost:test'],
+    }));
+    const inList = await ctx2.post('/deletions/query', { limit: 10 });
+    expect(inList.status).toBe(200);
+    expect(inList.body).toMatchObject({ status: 'unavailable', ledgerState: 'incomplete_scope_guard' });
+    const ctx3 = await startCapability();
+    const op = unique('oi-op');
+    ctx3.guard.ledger.appendIntent({
+      operationId: op, tombstoneId: unique('oi-tomb'), scope: 'record', targetType: 'record',
+      domain: 'default', recordId: 'oi-rec', requestedAt: 100, reason: 'user_requested', origin: { source: 'local' }, targets: [],
+    });
+    ctx3.guard.ledger.appendCommitted({
+      operationId: op, tombstoneId: unique('oi-tomb'), scope: 'record', targetType: 'record',
+      domain: 'default', recordId: 'oi-rec', deletedAt: 110, reason: 'user_requested', origin: { source: 'local' },
+      targets: [], originIncomplete: true,
+    });
+    const oiList = await ctx3.post('/deletions/query', { limit: 10 });
+    expect(oiList.status).toBe(200);
+    expect(oiList.body).toMatchObject({ status: 'unavailable', ledgerState: 'origin_incomplete' });
+  });
+
+  it('ENOENT 缺账走双源重建（已删目标 block）；双源不可用返回 unavailable 而非健康空', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-enoent-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    process.env.MEBULAR_CLOUD_ROOT = join(dir, 'cloud');
+    const master = await new IdentityManager().generateUserMasterKey();
+    const app = new Mebular({
+      storagePath: join(dir, 'store.jsonl'),
+      deviceId: 'device-enoent',
+      encryption: { userMasterKey: master.publicKey, userMasterPrivateKey: master.privateKey },
+      sync: { autoSync: false },
+    });
+    await app.initialize();
+    let created;
+    await app.storage.getCoordinator().withWriteLock(async (session) => {
+      created = await app.graph.createNode('fact', { subject: 'pre', predicate: 'p', object: 'o' }, [], {
+        namespace: 'default',
+        metadata: { provenance: { source: 'runtime' }, clientItemId: 'ci-enoent' },
+      }, session.permit);
+      await app.graph.deleteNode(created.id, session.permit);
+    });
+    expect(fs.existsSync(join(dir, 'memory-runtime', 'deletion-ledger.jsonl'))).toBe(false);
+    const guard = getSharedDeletionGuardForDataDir(dir);
+    await guard.prepare();
+    expect(guard.ledger.available).toBe(true);
+    expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.recordId === created.id)).toBe(true);
+    const blocked = guard.evaluateDeletion({ domain: 'default', clientItemId: 'ci-enoent', recordId: created.id }, {});
+    expect(blocked.action).toBe('block');
+    expect(blocked.code).toBe('deleted_tombstone_prevents_resurrection');
+    await app.shutdown();
+
+    const dir2 = await mkdtemp(join(tmpdir(), 'w2-enoent-down-'));
+    cleanups.push(() => rm(dir2, { recursive: true, force: true }));
+    const guard2 = getSharedDeletionGuardForDataDir(dir2);
+    guard2.attachStorage({
+      listNodes: async () => { throw new Error('storage down'); },
+      listEvents: async () => [],
+      getCoordinator: () => null,
+    });
+    await guard2.prepare();
+    expect(guard2.ledger.available).toBe(false);
+    expect(guard2.ledger.currentLedgerState()).toBe('unavailable');
+    expect(guard2.evaluateDeletion({ domain: 'default', clientItemId: 'x' }, {}).action).toBe('unavailable');
+  });
+
+  it('compact purge 后外部图墓碑仍 409；索引缓存复用；生产 collector fail-closed', async () => {
+    const ctx = await startCapability();
+    const ci = unique('purge-ci');
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('purge-target'), { clientItemId: ci })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const id = w.body.data.results[0].id;
+    await ctx.app.storage.getCoordinator().withWriteLock(
+      (session) => ctx.app.graph.deleteNode(id, session.permit),
+      { mode: 'default' },
+    );
+    const oldT = Date.now() - 31 * 24 * 3600 * 1000;
+    seedCommittedRow(ctx.guard, { targetId: id, clientItemId: ci, deletedAt: oldT });
+    ctx.guard.refreshIfFileChanged();
+    // production collector (installed by prepare) must fail-closed (purged 0)
+    const prodCompact = await ctx.guard.compact();
+    expect(prodCompact.purged).toBe(0);
+    expect(prodCompact.blockedReason).toBe('window_open');
+    ctx.guard.configureWindowCollector(async () => ({
+      nonTerminalBatch: 0, activeOutbox: 0, activeStagingRefs: 0, inFlightWrites: 0,
+      reconcileQueue: 0, activeOrUnreclaimedPins: 0, knownPeerCount: 0, unclosedPeerCount: 0,
+      daemonEpoch: ctx.guard.ledger.daemonEpoch,
+    }), 100);
+    const compact = await ctx.guard.compact();
+    expect(compact.purged).toBeGreaterThanOrEqual(1);
+    expect(ctx.guard.ledger.views().filter((v) => v.clientItemId === ci)).toHaveLength(0);
+    expect((await ctx.app.graph.getNode(id)).deletedAt).toBeGreaterThan(0);
+    const blocked = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('purge-after'), { clientItemId: ci })],
+    }, { 'idempotency-key': unique('purge-after-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+
+    // active pin + zero collector -> window_open; corrupt receipt -> collector_error
+    const dir = await mkdtemp(join(tmpdir(), 'w2-compact-pin-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const g = getSharedDeletionGuardForDataDir(dir);
+    seedCommittedRow(g, { targetId: unique('pin-rec'), clientItemId: unique('pin-ci'), deletedAt: oldT });
+    g.attachStorage({ getCoordinator: () => ({ withWriteLock: async (fn) => fn({}) }) });
+    g.configureWindowCollector(() => ({
+      nonTerminalBatch: 0, activeOutbox: 0, activeStagingRefs: 0, inFlightWrites: 0,
+      reconcileQueue: 0, activeOrUnreclaimedPins: 0, knownPeerCount: 0, unclosedPeerCount: 0,
+      daemonEpoch: g.ledger.daemonEpoch,
+    }), 100);
+    g.receiptLedger.addPin({ pinId: 'pin1', targetKey: 'k1', until: Date.now() + 3600_000, createdAt: Date.now() });
+    const pinBlocked = await g.compact();
+    expect(pinBlocked).toEqual({ purged: 0, blockedReason: 'window_open', blockingFields: ['activeOrUnreclaimedPins'] });
+    await writeFile(join(g.dataDir, 'capability-receipt-ledger.jsonl'), 'NOT_JSON\n', { flag: 'a' });
+    g.receiptLedger.refreshIfFileChanged();
+    const corrupt = await g.compact();
+    expect(corrupt).toEqual({ purged: 0, blockedReason: 'collector_error' });
+  });
+
+  it('IN 真实 epoch：持久旧 receipt 的 CI 重放 409 三零；新 CI 可证 fresh 200 且写 receipt；receipt 损坏 503', async () => {
+    const ctx = await startCapability();
+    const since = Date.now();
+    ctx.guard.ledger.saveGuardState(markNamespaceIncomplete(createEmptyGuardState(0), {
+      domain: 'default', reasonCode: 'scope_evidence_lost', now: since,
+      markedClock: { 'device-peer': 5 }, unresolvedTombstoneIds: ['tomb_unres'], unresolvedScopeIds: ['sclost:default'],
+    }));
+    const oldTime = since - 60_000;
+    const ciOld = unique('in-old-ci');
+    const reqOld = unique('in-old-req');
+    ctx.guard.receiptLedger.recordReceipt({
+      receiptKind: 'write', domain: 'default', clientItemId: ciOld, requestId: reqOld,
+      serverFirstSeenAt: oldTime, stagingReceivedAt: oldTime,
+    });
+    const epoch0 = await ctx.app.storage.getCommittedWriteEpoch();
+    const nodesBefore = (await ctx.app.graph.listNodes()).length;
+    const receiptsBefore = ctx.guard.receiptLedger.receiptsFor({ clientItemId: ciOld }).length;
+    const oldRes = await ctx.post('/write', {
+      actor: actorUser,
+      requestId: reqOld,
+      items: [factItem(unique('in-old'), { clientItemId: ciOld })],
+    }, { 'idempotency-key': unique('in-old-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(oldRes.status).toBe(409);
+    expect(oldRes.body.error.code).toBe('scope_guard_incomplete');
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epoch0);
+    expect((await ctx.app.graph.listNodes()).length).toBe(nodesBefore);
+    expect(ctx.guard.receiptLedger.receiptsFor({ clientItemId: ciOld }).length).toBe(receiptsBefore);
+
+    const freshCi = unique('in-fresh-ci');
+    const freshRes = await ctx.post('/write', {
+      actor: actorUser,
+      requestId: unique('in-fresh-req'),
+      items: [factItem(unique('in-fresh'), { clientItemId: freshCi })],
+    }, { 'idempotency-key': unique('in-fresh-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(freshRes.status).toBe(200);
+    expect(freshRes.body.data.created).toBe(1);
+    expect(ctx.guard.receiptLedger.receiptsFor({ clientItemId: freshCi }).length).toBeGreaterThanOrEqual(1);
+
+    const directFresh = await ctx.guard.evaluateWriteRoute('write', {
+      actor: actorUser,
+      requestId: unique('direct-req'),
+      items: [factItem(unique('direct-fresh'), { clientItemId: unique('direct-ci') })],
+    }, {}, ctx.app);
+    expect(directFresh.allow).toBe(false);
+    expect(directFresh.error.code).toBe('scope_guard_incomplete');
+
+    const ciB1 = unique('in-b1-ci');
+    const reqB1 = unique('in-b1-req');
+    ctx.guard.receiptLedger.recordReceipt({
+      receiptKind: 'write', domain: 'default', clientItemId: ciB1, requestId: reqB1,
+      serverFirstSeenAt: oldTime, stagingReceivedAt: oldTime,
+    });
+    const b1Payload = {
+      actor: actorUser,
+      requestId: reqB1,
+      items: [{
+        clientItemId: ciB1,
+        domain: 'default',
+        kind: 'fact',
+        content: { subject: 's', predicate: 'p', object: unique('b1-obj') },
+        provenance: { source: 'runtime', evidenceVersion: 1 },
+      }],
+    };
+    const b1Eval = await ctx.guard.evaluateWriteRoute('write', b1Payload, {}, ctx.app);
+    expect(b1Eval.allow).toBe(false);
+    expect(b1Eval.error.code).toBe('scope_guard_incomplete');
+
+    const ciCorrupt = unique('in-corrupt-ci');
+    await writeFile(join(ctx.guard.dataDir, 'capability-receipt-ledger.jsonl'), 'NOT_JSON\n', { flag: 'a' });
+    ctx.guard.receiptLedger.refreshIfFileChanged();
+    const epochCorrupt = await ctx.app.storage.getCommittedWriteEpoch();
+    const corruptRes = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('in-corrupt'), { clientItemId: ciCorrupt })],
+    }, { 'idempotency-key': unique('in-corrupt-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(corruptRes.status).toBe(503);
+    expect(corruptRes.body.error.code).toBe('deletion_ledger_unavailable');
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epochCorrupt);
+  });
+
+  it('Q6 入站三头门：非法格式 422 零写；非 loopback 伪头 403 不解析其余头；headerO 独放拒绝；JSON originCreatedAt 不受信', async () => {
+    const ctx = await startCapability();
+    const body = () => ({ actor: actorUser, items: [factItem(unique('q6-obj'), { clientItemId: unique('q6-ci') })] });
+    for (const headers of [
+      { 'x-mebular-outbox-replay': '2' },
+      { 'x-mebular-outbox-replay': '1', 'x-mebular-origin-created-at': '01' },
+      { 'x-mebular-outbox-replay': '1', 'x-mebular-origin-created-at': '1.5' },
+      { 'x-mebular-outbox-replay': '1', 'x-mebular-origin-explicit': '2' },
+    ]) {
+      const res = await ctx.post('/write', body(), headers);
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe('validation_failed');
+    }
+    const gate = await evaluateCapabilityHeaderGate({
+      req: {
+        headers: { 'x-mebular-outbox-replay': '1', 'x-mebular-origin-created-at': '01', 'x-mebular-origin-explicit': '2' },
+        socket: { remoteAddress: '10.0.0.9' },
+      },
+      home: ctx.home,
+      env: {},
+    });
+    expect(gate.ok).toBe(false);
+    expect(gate.status).toBe(403);
+    expect(gate.body.error.code).toBe('forbidden');
+    const unauth = await evaluateCapabilityHeaderGate({
+      req: {
+        headers: { 'x-mebular-outbox-replay': '1' },
+        socket: { remoteAddress: '127.0.0.1' },
+      },
+      home: ctx.home,
+      env: {},
+    });
+    expect(unauth.ok).toBe(false);
+    expect(unauth.status).toBe(403);
+
+    const okHeader = await ctx.post('/write', body(), {
+      'idempotency-key': unique('q6-ok'),
+      'x-mebular-idempotency-scope': '2',
+      'x-mebular-outbox-replay': '1',
+      'x-mebular-origin-created-at': '1000',
+      'x-mebular-origin-explicit': '0',
+    });
+    expect(okHeader.status).toBe(200);
+
+    seedScopeRow(ctx.guard, { domain: 'default', scope: 'domain', deletedAt: 5000 });
+    const jsonSpoof = await ctx.post('/write', {
+      actor: actorUser,
+      originCreatedAt: 999999999,
+      items: [factItem(unique('q6-spoof'), { clientItemId: unique('q6-spoof-ci') })],
+    }, { 'idempotency-key': unique('q6-spoof-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(jsonSpoof.status).toBe(409);
+    const headerOnly = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('q6-header-only'), { clientItemId: unique('q6-header-only-ci') })],
+    }, {
+      'idempotency-key': unique('q6-header-key'),
+      'x-mebular-idempotency-scope': '2',
+      'x-mebular-outbox-replay': '1',
+      'x-mebular-origin-created-at': '999999999',
+      'x-mebular-origin-explicit': '0',
+    });
+    expect(headerOnly.status).toBe(409);
+  });
+
+  it('写 guard origin 与 handler 对齐：metadata spoof / domain trim / payload threadId 均 409 零复活', async () => {
+    const ctx = await startCapability();
+    const ci = unique('origin-ci');
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('origin-target'), { clientItemId: ci })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const id = w.body.data.results[0].id;
+    seedCommittedRow(ctx.guard, { targetId: id, clientItemId: ci, domain: 'default' });
+    const epoch = await ctx.app.storage.getCommittedWriteEpoch();
+    const spoof = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('spoof-obj'), { clientItemId: ci, metadata: { clientItemId: 'ci-fresh-spoof' } })],
+    }, { 'idempotency-key': unique('spoof-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(spoof.status).toBe(409);
+    expect(spoof.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect(await ctx.app.storage.getCommittedWriteEpoch()).toBe(epoch);
+
+    seedScopeRow(ctx.guard, { domain: 'default', scope: 'domain' });
+    const trim = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('trim-obj'), { clientItemId: unique('trim-ci'), domain: ' default ' })],
+    }, { 'idempotency-key': unique('trim-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(trim.status).toBe(409);
+    expect(trim.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+
+    seedScopeRow(ctx.guard, { domain: 'default', scope: 'thread', threadId: 'th1' });
+    const threadPayload = await ctx.post('/write', {
+      actor: actorUser,
+      threadId: 'th1',
+      items: [factItem(unique('thread-obj'), { clientItemId: unique('thread-ci') })],
+    }, { 'idempotency-key': unique('thread-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(threadPayload.status).toBe(409);
+    expect(threadPayload.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    const threadItem = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('thread-item-obj'), {
+        clientItemId: unique('thread-item-ci'),
+        provenance: { source: 'runtime', extractor: 'heuristic', threadId: 'th1' },
+      })],
+    }, { 'idempotency-key': unique('thread-item-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(threadItem.status).toBe(409);
+  });
+
+  it('共享 guard 单例：自定义 home 外 storagePath 与 sqlite 下 listen/写 guard/绑定为同一 H 且 409', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'w2-custom-home-'));
+    const storeDir = await mkdtemp(join(tmpdir(), 'w2-custom-store-'));
+    cleanups.push(() => rm(homeDir, { recursive: true, force: true }));
+    cleanups.push(() => rm(storeDir, { recursive: true, force: true }));
+    const storagePath = join(storeDir, 'store.jsonl');
+    const ctx = await startCapability({ home: homeDir, storagePath });
+    const guard = getSharedDeletionGuardForDataDir(homeDir);
+    expect(getSharedDeletionGuardForDataDir(storagePath)).toBe(guard);
+    expect(getBoundDeletionGuard(ctx.app.storage)).toBe(guard);
+    const ci = unique('custom-ci');
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('custom-target'), { clientItemId: ci })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    expect(w.status).toBe(200);
+    const id = w.body.data.results[0].id;
+    seedCommittedRow(guard, { targetId: id, clientItemId: ci, domain: 'default' });
+    const blocked = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('custom-after'), { clientItemId: ci })],
+    }, { 'idempotency-key': unique('custom-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+
+    const sq = await startCapability({ storageAdapter: 'sqlite' });
+    const ciSql = unique('sqlite-ci');
+    const wSql = await sq.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('sqlite-target'), { clientItemId: ciSql })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    expect(wSql.status).toBe(200);
+    const idSql = wSql.body.data.results[0].id;
+    seedCommittedRow(sq.guard, { targetId: idSql, clientItemId: ciSql, domain: 'default' });
+    const blockedSql = await sq.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('sqlite-after'), { clientItemId: ciSql })],
+    }, { 'idempotency-key': unique('sqlite-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(blockedSql.status).toBe(409);
+  });
+
+  it('MemoryService 生产绑定（不传 deletionGuard）：直接 API 阻断 409；共享域写锁入口存在；HTTP 精确 409/503 非 500', async () => {
+    const ctx = await startCapability();
+    const ci = unique('ms-prod-ci');
+    const w = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('ms-prod-target'), { clientItemId: ci })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const id = w.body.data.results[0].id;
+    seedCommittedRow(ctx.guard, { targetId: id, clientItemId: ci, domain: 'default' });
+    const service = new DistMemoryService(ctx.app);
+    expect(typeof service.runInDomainWriteLock).toBe('function');
+    expect(service.deletionGuard).toBeNull();
+    const beforeNodes = (await ctx.app.graph.listNodes()).length;
+    await expect(ctx.app.storage.getCoordinator().withWriteLock(
+      (session) => service.writeRecords([{
+        kind: 'fact',
+        content: { subject: 'a', predicate: 'b', object: unique('ms-prod-blocked') },
+        namespace: 'default',
+        metadata: { provenance: { source: 'runtime' }, clientItemId: ci },
+      }], { permit: session.permit }),
+      { mode: 'default' },
+    )).rejects.toMatchObject({ code: 'deleted_tombstone_prevents_resurrection', status: 409 });
+    expect((await ctx.app.graph.listNodes()).length).toBe(beforeNodes);
+    const viaLock = await service.runInDomainWriteLock(['default'], async () => 'ok');
+    expect(viaLock).toBe('ok');
+    const liveRecord = await ctx.post('/write', {
+      actor: actorUser,
+      items: [factItem(unique('ms-http-owner'), { clientItemId: unique('ms-http-owner-ci') })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    const liveRecordId = liveRecord.body.data.results[0].id;
+    // HTTP detail delete under corrupt ledger -> 503 deletion_ledger_unavailable, not 500
+    const det = await ctx.post('/detail', {
+      actor: actorUser,
+      op: 'write',
+      items: [detailItem(unique('ms-http-detail-ci'), liveRecordId, unique('ms-http-detail'))],
+    }, { 'idempotency-key': unique('ms-http-detail-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(det.status).toBe(200);
+    const detailId = det.body.data.results[0].id;
+    await writeFile(ctx.guard.ledger.ledgerPath, '{"corrupted":true}\n', 'utf-8');
+    ctx.guard.refreshIfFileChanged();
+    const res = await ctx.post('/detail', {
+      actor: actorUser, op: 'delete', ids: [detailId], reason: 'user_requested',
+    }, { 'idempotency-key': unique('ms-http-del-key'), 'x-mebular-idempotency-scope': '2' });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('deletion_ledger_unavailable');
   });
 });

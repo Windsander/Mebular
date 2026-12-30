@@ -476,8 +476,22 @@ export class Mebular {
 
       // 5.5 同步管理器（携带用户主公钥：信任链验签，收口 D9；
       //    已确认集合持久化到存储旁路文件，重启后首帧不再冗余，6.4）
+      if (this.config.deletionGuard && typeof this.config.deletionGuard.attachIdentity === 'function') {
+        this.config.deletionGuard.attachIdentity({
+          deviceId: this.config.deviceId,
+          devicePublicKey: deviceIdentity.publicKey,
+          devicePublicKeys: this.identity.getAllDeviceKeys().map((entry) => ({
+            deviceId: entry.deviceId,
+            publicKey: entry.publicKey,
+          })),
+          userMasterPublicKey: this.identity.getUserMasterPublicKey() ?? undefined,
+        });
+      }
       if (this.config.deletionGuard) bindDeletionGuard(this.storageImpl!, this.config.deletionGuard);
       if (this.config.deletionGuardRequired || this.config.deletionGuard) requireDeletionGuard(this.storageImpl!);
+      if (this.config.deletionGuard && typeof this.config.deletionGuard.prepare === 'function') {
+        await this.config.deletionGuard.prepare();
+      }
       this.syncImpl = new SyncManager({
         eventLog: this.eventLogImpl,
         storage: this.storageImpl,

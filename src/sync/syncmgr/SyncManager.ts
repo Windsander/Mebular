@@ -351,6 +351,22 @@ function parseNamespaceClocks(value: unknown, label: string, filePath: string): 
   return result;
 }
 
+function syncSnapshotCausalNewer(eventClock: Record<string, unknown>, localClock: Record<string, unknown>): boolean {
+  const keys = new Set<string>([...Object.keys(eventClock), ...Object.keys(localClock)]);
+  let strictlyGreater = false;
+  for (const key of keys) {
+    const evRaw = eventClock[key];
+    const lvRaw = localClock[key];
+    if (evRaw !== undefined && (typeof evRaw !== 'number' || !Number.isSafeInteger(evRaw) || evRaw < 0)) return false;
+    if (lvRaw !== undefined && (typeof lvRaw !== 'number' || !Number.isSafeInteger(lvRaw) || lvRaw < 0)) return false;
+    const ev = (evRaw as number | undefined) ?? 0;
+    const lv = (lvRaw as number | undefined) ?? 0;
+    if (ev < lv) return false;
+    if (ev > lv) strictlyGreater = true;
+  }
+  return strictlyGreater;
+}
+
 export class SyncManager extends EventEmitter {
   private readonly eventLog: EventLog;
   private readonly coordinator: StorageWriteCoordinator;
@@ -1965,7 +1981,15 @@ export class SyncManager extends EventEmitter {
       trustedPeerDeviceId: trustedPeer,
     }));
     if (snapshotGuard && typeof snapshotGuard.recordSnapshotTombstones === 'function') {
-      await snapshotGuard.recordSnapshotTombstones(trustedNodes, this.storage, trustedPeer);
+      try {
+        await snapshotGuard.recordSnapshotTombstones(trustedNodes, this.storage, trustedPeer);
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code === 'deletion_ledger_unavailable') {
+          throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+        }
+        throw error;
+      }
     }
     const sortedNodes = [...trustedNodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const sortedEdges = [...snapshot.edges].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -2037,28 +2061,38 @@ export class SyncManager extends EventEmitter {
                     const ns = entry.value.namespace.trim();
                     if (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(ns)) origin.domain = ns;
                   }
+                  const snapshotClock = (entry.value.vectorClock && typeof entry.value.vectorClock === 'object'
+                    ? entry.value.vectorClock
+                    : (entry.value.clocks && typeof entry.value.clocks === 'object' ? entry.value.clocks : {})) as Record<string, unknown>;
                   const syntheticEvent = {
                     id: `snapshot:${entry.value.id}`,
                     type: 'node_created',
                     data: { node: entry.value },
                     timestamp: Date.now(),
-                    vectorClock: entry.value.vectorClock ?? {},
+                    vectorClock: snapshotClock,
                     author: peerId,
                     namespace: entry.value.namespace,
                     signature: '',
                   } as unknown as Event;
-                  const localFacts = {
-                    eventAlreadyHeld: true,
-                    targetExistedLocally: Boolean(localNode),
-                    clientItemSeenBefore: false,
-                    targetLocalDeleted: Boolean(localNode && localNode.deletedAt !== undefined),
-                    causalNewerThanLocal: false,
-                    clientItemMatchesLocalLive: false,
-                    isDetail: false,
-                    allParentsLive: true,
-                  };
-                  const proof = buildSyncEventGuardProof(localFacts, syntheticEvent, origin, entry.value, false);
-                  let snapshotParentDeleted = false;
+                  let eventAlreadyHeld = false;
+                  try {
+                    eventAlreadyHeld = typeof this.storage.getEvent === 'function'
+                      ? Boolean(await this.storage.getEvent(syntheticEvent.id))
+                      : false;
+                  } catch {
+                    throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+                  }
+                  const localCollected = localNode ? collectSyncNodeOrigin(localNode) : {};
+                  const targetLocalDeleted = Boolean(localNode && (localNode.deletedAt !== undefined || localNode.type === 'tombstone'));
+                  const localLive = Boolean(localNode && !targetLocalDeleted);
+                  const localClock = (localNode && localNode.vectorClock && typeof localNode.vectorClock === 'object'
+                    ? localNode.vectorClock
+                    : (localNode && localNode.clocks && typeof localNode.clocks === 'object' ? localNode.clocks : {})) as Record<string, unknown>;
+                  const causalNewerThanLocal = localLive
+                    && syncSnapshotCausalNewer(snapshotClock, localClock);
+                  const originCi = typeof origin.clientItemId === 'string' ? origin.clientItemId : undefined;
+                  const localCi = typeof localCollected.clientItemId === 'string' ? localCollected.clientItemId : undefined;
+                  const clientSeen = Boolean(originCi && localCi && originCi === localCi);
                   const nodeMeta = entry.value.metadata && typeof entry.value.metadata === 'object'
                     ? entry.value.metadata as Record<string, unknown>
                     : {};
@@ -2069,6 +2103,8 @@ export class SyncManager extends EventEmitter {
                     ? entry.value.content as Record<string, unknown>
                     : {};
                   const snapshotIsDetail = entry.value.type === 'detail_record' || nodeInternal.kind === 'detail_record';
+                  let snapshotParentDeleted = false;
+                  let allParentsLive = true;
                   if (snapshotIsDetail) {
                     const parentIds: string[] = [];
                     for (const value of [nodeContent.recordIds, nodeInternal.recordIds]) {
@@ -2077,13 +2113,30 @@ export class SyncManager extends EventEmitter {
                       }
                     }
                     for (const parentId of new Set(parentIds)) {
-                      const parent = await this.storage.getNode(parentId).catch(() => null);
-                      if (parent && (parent.deletedAt !== undefined || parent.type === 'tombstone')) {
-                        snapshotParentDeleted = true;
-                        break;
+                      let parent: Node | null = null;
+                      try {
+                        parent = await this.storage.getNode(parentId);
+                      } catch {
+                        throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+                      }
+                      if (!parent || parent.deletedAt !== undefined || parent.type === 'tombstone') {
+                        allParentsLive = false;
+                        if (parent && (parent.deletedAt !== undefined || parent.type === 'tombstone')) snapshotParentDeleted = true;
                       }
                     }
                   }
+                  const localFacts = {
+                    eventAlreadyHeld,
+                    targetExistedLocally: Boolean(localNode),
+                    clientItemSeenBefore: clientSeen,
+                    targetLocalDeleted,
+                    causalNewerThanLocal,
+                    clientItemMatchesLocalLive: localLive && clientSeen,
+                    isDetail: snapshotIsDetail,
+                    allParentsLive,
+                    ...(snapshotParentDeleted ? { parentRecordDeleted: true } : {}),
+                  };
+                  const proof = buildSyncEventGuardProof(localFacts, syntheticEvent, origin, entry.value, false);
                   const evaluation: DeletionEvaluationLike = snapshotGuard.evaluateDeletion(origin, {
                     mode: 'sync_event',
                     proof,

@@ -37,6 +37,19 @@ function withEventClock<T extends Node | Edge>(entity: T, event: Event): T {
   };
 }
 
+function buildDeletionMirrorMetadata(data: unknown, eventId: string): Record<string, unknown> | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  const mirror: Record<string, unknown> = {};
+  for (const key of ['deletionScopeV1', 'deletionOriginV1']) {
+    const additive = record[key];
+    if (additive && typeof additive === 'object' && !Array.isArray(additive)) {
+      mirror[key] = { ...(additive as Record<string, unknown>), evidenceEventIds: [eventId] };
+    }
+  }
+  return Object.keys(mirror).length > 0 ? mirror : null;
+}
+
 function isInternalNodeMeta(node: Node): boolean {
   const metadata = node.metadata as Record<string, unknown> | undefined;
   if (!metadata) return false;
@@ -422,7 +435,19 @@ export class GraphMutationBatch {
         entries.forEach((entry, index) => {
           const event = localEvents[index]!;
           if (entry.nodeBase) {
-            const projected = withEventClock(entry.nodeBase, event);
+            let projected = withEventClock(entry.nodeBase, event);
+            if (entry.eventSpec?.type === 'node_deleted') {
+              const mirror = buildDeletionMirrorMetadata(entry.eventSpec.data, event.id);
+              if (mirror) {
+                projected = {
+                  ...projected,
+                  metadata: {
+                    ...(projected.metadata && typeof projected.metadata === 'object' ? projected.metadata as Record<string, unknown> : {}),
+                    ...mirror,
+                  },
+                };
+              }
+            }
             puts.push(projected);
             if (!this.deletedNodes.has(projected.id)) finalNodes.set(projected.id, projected);
           }
@@ -660,20 +685,28 @@ export class GraphStore {
     }
     const internal = isInternalNodeMeta(existing);
     const internalKind = internalKindOfNode(existing);
+    const deleteData = {
+      nodeId: id,
+      deletionTime: now,
+      ...(internal ? { internal: true } : {}),
+      ...(internalKind ? { internalObjectKind: internalKind } : {}),
+      ...(opts?.data ?? {}),
+    };
     const input = this.eventCommitInput(
       {
         type: 'node_deleted',
-        data: {
-          nodeId: id,
-          deletionTime: now,
-          ...(internal ? { internal: true } : {}),
-          ...(internalKind ? { internalObjectKind: internalKind } : {}),
-          ...(opts?.data ?? {}),
-        },
+        data: deleteData,
         namespace: base.namespace,
       },
       permit as WritePermit,
-      (localEvents) => ({ puts: [withEventClock(base, localEvents[0]!)] }),
+      (localEvents) => {
+        const event = localEvents[0]!;
+        const mirror = buildDeletionMirrorMetadata(deleteData, event.id);
+        const nodeBase = mirror
+          ? { ...base, metadata: { ...(base.metadata && typeof base.metadata === 'object' ? base.metadata as Record<string, unknown> : {}), ...mirror } }
+          : base;
+        return { puts: [withEventClock(nodeBase, event)] };
+      },
       'graph_delete_node',
     );
     await this.storage.commitDurableBatch(input, permit as WritePermit);

@@ -23,6 +23,12 @@ export interface GraphStoreConfig {
   coordinator?: StorageWriteCoordinator;
 }
 
+export interface DeleteNodeOptions {
+  deletedAt?: number;
+  data?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
 function withEventClock<T extends Node | Edge>(entity: T, event: Event): T {
   return {
     ...entity,
@@ -190,12 +196,13 @@ export class GraphMutationBatch {
     return base;
   }
 
-  async deleteNode(id: string): Promise<boolean> {
+  async deleteNode(id: string, opts?: DeleteNodeOptions): Promise<boolean> {
     const existing = await this.currentNode(id);
     if (!existing) return false;
-    const now = Date.now();
+    const now = opts?.deletedAt !== undefined && Number.isFinite(opts.deletedAt) ? opts.deletedAt : Date.now();
     const base: Node = {
       ...existing,
+      ...(opts?.metadata !== undefined ? { metadata: { ...(existing.metadata ?? {}), ...opts.metadata } } : {}),
       deletedAt: now,
       deletedBy: this.deps.author,
       validTo: now,
@@ -211,6 +218,7 @@ export class GraphMutationBatch {
           deletionTime: now,
           ...(internal ? { internal: true } : {}),
           ...(internalKind ? { internalObjectKind: internalKind } : {}),
+          ...(opts?.data ?? {}),
         },
         namespace: base.namespace,
       },
@@ -627,13 +635,14 @@ export class GraphStore {
     return event ? withEventClock(base, event) : base;
   }
 
-  async deleteNode(id: string, permit: WritePermit): Promise<boolean> {
+  async deleteNode(id: string, permit: WritePermit, opts?: DeleteNodeOptions): Promise<boolean> {
     this.coordinator.assertWriteLocked(permit as WritePermit);
     const existing = await this.storage.getNode(id);
     if (!existing) return false;
-    const now = Date.now();
+    const now = opts?.deletedAt !== undefined && Number.isFinite(opts.deletedAt) ? opts.deletedAt : Date.now();
     const base: Node = {
       ...existing,
+      ...(opts?.metadata !== undefined ? { metadata: { ...(existing.metadata ?? {}), ...opts.metadata } } : {}),
       deletedAt: now,
       deletedBy: this.author,
       validTo: now,
@@ -659,6 +668,7 @@ export class GraphStore {
           deletionTime: now,
           ...(internal ? { internal: true } : {}),
           ...(internalKind ? { internalObjectKind: internalKind } : {}),
+          ...(opts?.data ?? {}),
         },
         namespace: base.namespace,
       },

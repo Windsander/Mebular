@@ -140,9 +140,26 @@ const LEGACY_FREEFORM_NOTE_RECORD = Symbol('mebularLegacyFreeformNoteRecord');
  */
 export type GraphFusionMode = 'off' | 'rrf' | 'post-fusion';
 
+export interface MemoryServiceDeletionGuard {
+  refreshIfFileChanged?: () => unknown;
+  evaluateDeletion?: (
+    rawOrigin: Record<string, unknown>,
+    guardCtx?: Record<string, unknown>,
+  ) => {
+    action?: string;
+    code?: string;
+    state?: string;
+    matchedClass?: string;
+    retryable?: boolean;
+    [key: string]: unknown;
+  };
+}
+
 export interface MemoryServiceOptions {
   /** 用户实体名（preference/profile 的主体锚点，缺省 'user'） */
   userId?: string;
+  /** W2：可选写前删除守卫（失败零图写，类型化错误 fail-closed）。 */
+  deletionGuard?: MemoryServiceDeletionGuard;
   /** 向量索引（可插拔；缺省回落到门面 semantic 索引） */
   vectorIndex?: VectorIndex;
   /** 同步等待超时（ms，缺省 30s） */
@@ -739,6 +756,7 @@ export class MemoryService {
   private readonly syncTimeoutMs: number;
   private readonly graphFusion: GraphFusionMode;
   private readonly conflictProvider: ConflictProvider | null;
+  private readonly deletionGuard: MemoryServiceDeletionGuard | null;
 
   constructor(mebular: Mebular, options: MemoryServiceOptions = {}) {
     this.mebular = mebular;
@@ -753,6 +771,7 @@ export class MemoryService {
       ? options.graphFusion
       : 'post-fusion';
     this.conflictProvider = options.conflictProvider ?? null;
+    this.deletionGuard = options.deletionGuard ?? null;
 
     // 同步应用远端事件后索引可能落后：标记失效，下次向量查询增量回填（G2-R）
     try {
@@ -817,6 +836,106 @@ export class MemoryService {
 
   // ---------- 写入 ----------
 
+  private guardOriginForRecord(record: StructuredMemoryRecord): Record<string, unknown> {
+    const meta = isRecord(record.metadata) ? record.metadata : {};
+    const prov = isRecord(meta.provenance) ? meta.provenance : {};
+    const idem = isRecord(meta.idempotency) ? meta.idempotency : {};
+    const batchIds: string[] = [];
+    const requestIds: string[] = [];
+    const sourceChunkIds: string[] = [];
+    const push = (out: string[], value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const entry of value) if (typeof entry === 'string' && entry.length > 0) out.push(entry);
+      } else if (typeof value === 'string' && value.length > 0) {
+        out.push(value);
+      }
+    };
+    const extraction = isRecord(prov.extraction) ? prov.extraction : {};
+    push(batchIds, extraction.batchId);
+    push(batchIds, prov.batchId);
+    push(batchIds, meta.batchId);
+    push(batchIds, idem.batchId);
+    push(requestIds, idem.requestId);
+    push(requestIds, meta.requestId);
+    push(requestIds, prov.requestId);
+    push(sourceChunkIds, prov.sourceChunkId);
+    push(sourceChunkIds, prov.sourceChunkIds);
+    push(sourceChunkIds, meta.sourceChunkId);
+    push(sourceChunkIds, meta.sourceChunkIds);
+    for (const container of [prov, meta]) {
+      for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+        const list = container[field];
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) if (isRecord(entry)) push(sourceChunkIds, entry.sourceChunkId);
+      }
+      if (isRecord(container.detailRef)) push(sourceChunkIds, container.detailRef.sourceChunkId);
+    }
+    const uniq = (list: string[]): string[] => [...new Set(list)].sort();
+    const ci = typeof meta.clientItemId === 'string' && meta.clientItemId.length > 0
+      ? meta.clientItemId
+      : (typeof idem.clientItemId === 'string' && idem.clientItemId.length > 0 ? idem.clientItemId : undefined);
+    return {
+      domain: normalizeNamespace(record.namespace),
+      ...(ci !== undefined ? { clientItemId: ci } : {}),
+      ...(typeof prov.threadId === 'string' && prov.threadId.length > 0 ? { threadId: prov.threadId } : {}),
+      ...(batchIds.length > 0 ? { batchIds: uniq(batchIds) } : {}),
+      ...(requestIds.length > 0 ? { requestIds: uniq(requestIds) } : {}),
+      ...(sourceChunkIds.length > 0 ? { sourceChunkIds: uniq(sourceChunkIds) } : {}),
+      explicit: false,
+      ...(prov.evidenceVersion === 1 ? { b1: true } : {}),
+    };
+  }
+
+  private guardOriginForNode(node: Node): Record<string, unknown> {
+    const meta = isRecord(node.metadata) ? node.metadata : {};
+    const prov = isRecord(meta.provenance) ? meta.provenance : {};
+    const idem = isRecord(meta.idempotency) ? meta.idempotency : {};
+    const ci = typeof meta.clientItemId === 'string' && meta.clientItemId.length > 0
+      ? meta.clientItemId
+      : (typeof idem.clientItemId === 'string' && idem.clientItemId.length > 0 ? idem.clientItemId : undefined);
+    const nodeId = String((node as { id?: unknown }).id ?? '');
+    const detail = isDetailNode(node);
+    return {
+      ...(detail ? { detailId: nodeId } : { recordId: nodeId }),
+      domain: normalizeNamespace(node.namespace),
+      ...(ci !== undefined ? { clientItemId: ci } : {}),
+      ...(typeof prov.threadId === 'string' && prov.threadId.length > 0 ? { threadId: prov.threadId } : {}),
+      explicit: false,
+    };
+  }
+
+  private async assertDeletionGuard(origins: Array<Record<string, unknown>>): Promise<void> {
+    const guard = this.deletionGuard;
+    if (!guard || typeof guard.evaluateDeletion !== 'function' || origins.length === 0) return;
+    if (typeof guard.refreshIfFileChanged === 'function') await guard.refreshIfFileChanged();
+    for (const origin of origins) {
+      const decision = guard.evaluateDeletion(origin, {});
+      if (!decision || typeof decision !== 'object') continue;
+      const unavailable = decision.action === 'unavailable' || decision.code === 'deletion_ledger_unavailable';
+      const blocked = decision.action === 'block' || decision.code === 'scope_guard_incomplete'
+        || decision.code === 'deleted_tombstone_prevents_resurrection';
+      if (!unavailable && !blocked) continue;
+      const code = unavailable ? 'deletion_ledger_unavailable'
+        : (typeof decision.code === 'string' ? decision.code : 'deleted_tombstone_prevents_resurrection');
+      const status = unavailable ? 503 : 409;
+      const error = new MebularError(
+        unavailable ? '删除账本不可用' : '目标已删除或 scope guard 不完整',
+        code,
+      );
+      Object.assign(error, {
+        status,
+        httpStatus: status,
+        retryable: unavailable,
+        details: {
+          ...(typeof decision.state === 'string' ? { state: decision.state } : {}),
+          ...(typeof decision.matchedClass === 'string' ? { matchedClass: decision.matchedClass } : {}),
+          writesGraphAllowed: false,
+        },
+      });
+      throw error;
+    }
+  }
+
   /** 组合根/服务代理获取显式写锁协调器（只读访问器；不绕过显式 WritePermit 契约）。 */
   getStorageCoordinator(): StorageWriteCoordinator {
     return this.mebular.storage.getCoordinator();
@@ -861,6 +980,7 @@ export class MemoryService {
     const extraSupersedes = Array.isArray(options?.extraSupersedes) ? options.extraSupersedes : [];
     if ((!Array.isArray(records) || records.length === 0) && extraSupersedes.length === 0) return [];
     records = Array.isArray(records) ? records : [];
+    await this.assertDeletionGuard(records.map((record) => this.guardOriginForRecord(record)));
     for (const record of records) {
       const namespace = normalizeNamespace(record.namespace);
       if (namespace.startsWith('__')) {
@@ -2840,6 +2960,18 @@ export class MemoryService {
     }
     const now = options.now ?? Date.now();
     const userId = options.userId ?? 'user';
+    await this.assertDeletionGuard(inputs.map((input) => {
+      const raw = input as unknown as Record<string, unknown>;
+      const domain = typeof raw.domain === 'string' ? raw.domain : 'default';
+      const ci = typeof raw.clientItemId === 'string' ? raw.clientItemId : undefined;
+      const reqId = typeof raw.requestId === 'string' ? raw.requestId : undefined;
+      return {
+        domain: normalizeNamespace(domain),
+        ...(ci !== undefined ? { clientItemId: ci } : {}),
+        ...(reqId !== undefined ? { requestIds: [reqId] } : {}),
+        explicit: false,
+      };
+    }));
     const limits: DetailQuotaLimits = {
       ...DEFAULT_DETAIL_QUOTA_LIMITS,
       ...(options.detailLimits ?? {}),
@@ -3617,6 +3749,8 @@ export class MemoryService {
     input: UpdateMemoryRecordInput,
     options: WriteRecordsOptions,
   ): Promise<UpdatedMemoryRecord | null> {
+    const target = await this.mebular.graph.getNode(input.id);
+    if (target) await this.assertDeletionGuard([this.guardOriginForNode(target)]);
     return this.withPermit(options?.permit, (permit) => this.updateRecordAuthorized(input, options, permit));
   }
 
@@ -3629,6 +3763,8 @@ export class MemoryService {
     options: WriteRecordsOptions,
   ): Promise<UpdateMemoryRecordBatchItem[]> {
     if (!Array.isArray(inputs) || inputs.length === 0) return [];
+    const precheckNodes = await Promise.all(inputs.map((input) => this.mebular.graph.getNode(input.id)));
+    await this.assertDeletionGuard(precheckNodes.filter((node): node is Node => Boolean(node)).map((node) => this.guardOriginForNode(node)));
     return this.withPermit(options?.permit, async (permit) => {
       const initial = await Promise.all(inputs.map((input) => this.mebular.graph.getNode(input.id)));
       const namespaces = initial

@@ -3,8 +3,32 @@
   "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
   "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
-  "highestApprovedSliceOrder": 1,
+  "highestApprovedSliceOrder": 2,
   "modifiedFiles": [
+    {
+      "path": "packages/mcp/src/config.mjs",
+      "baseSha256AtFrozenRuntime": "0467fc5e3edde02fca541b9a4db934daf67c45026c71b8777a1247ed3c7cc030",
+      "approvedSha256": "d358dd6f60ac4f0f661e0a492e547e665959a8dcc3893093db72600577245466",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "mcp-js"
+    },
+    {
+      "path": "packages/mcp/src/memory-capability.mjs",
+      "baseSha256AtFrozenRuntime": "e7472a72ffe99c34c388124237183634bf4c2af8712d387026f67f4adf84e5cc",
+      "approvedSha256": "550977fd5edb36ee45e1728911ed32674a4c1a7a8b0e807f41160f9cc9c69c25",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "mcp-js"
+    },
+    {
+      "path": "packages/mcp/src/serve.mjs",
+      "baseSha256AtFrozenRuntime": "187eb6f23e5c0352583cb932d0bdfbfe8df9df3822d1ae104d9f63e1eb3f9d53",
+      "approvedSha256": "4dd857cd9a8065853b7b52687e0f8b82d7857d782062e5ffdb7961d2f1c31827",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "mcp-js"
+    },
     {
       "path": "packages/memory-runtime/src/sidecar/outbox/types.ts",
       "baseSha256AtFrozenRuntime": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579",
@@ -12,9 +36,55 @@
       "slice": "S0",
       "sliceOrder": 1,
       "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "src/core/GraphStore.ts",
+      "baseSha256AtFrozenRuntime": "f69efb73dba5024f7e32ee6649636f068d4919321438db55eea1e44a2d7427da",
+      "approvedSha256": "70f6ca1394efc04d2e2a12e7f8ce36684dfc872b529b8c069365049b8a4366fd",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "core-ts"
+    },
+    {
+      "path": "src/mebular.ts",
+      "baseSha256AtFrozenRuntime": "0872a2efae844c743a712f9cc2595d5e340008c4c363de3bf3b29ca9f3708422",
+      "approvedSha256": "e90467ba3d4cde9bed884fb2b160e56044171388a27a3574272511a4a302f710",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "core-ts"
+    },
+    {
+      "path": "src/memory/MemoryService.ts",
+      "baseSha256AtFrozenRuntime": "6b0da4a60d3e22e51959bc948d4003a8fe9ec187d16b858acabcd67a54ede02f",
+      "approvedSha256": "59f9b142969336523314a9d855e47de0ff173b3ea3120d2afca2cb50aeee27d6",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "core-ts"
+    },
+    {
+      "path": "src/sync/apply.ts",
+      "baseSha256AtFrozenRuntime": "8abe5e540489e6dd1ad35cae40a79bee75bc795da757032cf162e95fdbaa887f",
+      "approvedSha256": "dda6294f66830e058a6fb195754d66b515a51db4c6ae332daf060be2acdabb40",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "sync-ts"
+    },
+    {
+      "path": "src/sync/syncmgr/SyncManager.ts",
+      "baseSha256AtFrozenRuntime": "5782796bf6590552d1cb314ff2e0b8a1b76ce4241cdea3e6b5e400607820b00c",
+      "approvedSha256": "a72c824225f8d9e8817734785ad8dc3e73f166e06a2e2de5a9edf460c3a50ff2",
+      "slice": "S1",
+      "sliceOrder": 2,
+      "scopeKind": "sync-ts"
     }
   ],
   "addedNonTsFiles": [
+    {
+      "path": "packages/mcp/src/capability-ledgers.mjs",
+      "sha256": "f2b4cedbf4fe2f4e74eef74111786a6629d232663bf3acf8f10fc1bec5e3ef1f",
+      "slice": "S1",
+      "sliceOrder": 2
+    },
     {
       "path": "packages/mcp/src/capability-receipt-ledger.mjs",
       "sha256": "0b8f77c8c53ac760d225156451a66fabebb5df3d23f93143b7f45ef3fba20093",
@@ -50,6 +120,18 @@
       "sha256": "f1845d400cef2f9f858d3e2080dbecc016a35c02aa4a2e9b0fa51eb496940cb9",
       "slice": "S0",
       "sliceOrder": 1
+    },
+    {
+      "path": "tests/mcp/b1-sync-deletion-guard.test.mjs",
+      "sha256": "6a85fa4358c241efe74a21c4016c44b41b305c4815d389e258bb9d9b422468d7",
+      "slice": "S1",
+      "sliceOrder": 2
+    },
+    {
+      "path": "tests/mcp/capability-deletion-reliability.test.mjs",
+      "sha256": "86b67e1a0e1b9f742aa91f26d57cbeeba1e2ec06a1bc8aad11ce35e9357b9293",
+      "slice": "S1",
+      "sliceOrder": 2
     },
     {
       "path": "tests/mcp/deletion-ledger-core.test.mjs",

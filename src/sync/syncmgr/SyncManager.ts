@@ -34,7 +34,16 @@ import { VectorClock } from '../vectorclock/index.js';
 import { ErrorCodes, StorageError, SyncError } from '../../errors.js';
 import type { Event } from '../../types/event.js';
 import type { Node, Edge } from '../../types/index.js';
-import { applyRemoteEvent, isApplyableEventType, type SyncConflict } from '../apply.js';
+import {
+  applyRemoteEvent,
+  buildSyncEventGuardProof,
+  collectSyncNodeOrigin,
+  getBoundDeletionGuard,
+  isApplyableEventType,
+  isDeletionGuardRequired,
+  type DeletionEvaluationLike,
+  type SyncConflict,
+} from '../apply.js';
 import { sanitizeNodeForSyncOrigin } from '../../memory/provenance.js';
 import { eventScopeNamespaces } from '../../storage/IdempotencyIndex.js';
 import {
@@ -1708,57 +1717,128 @@ export class SyncManager extends EventEmitter {
       ? await this.subscriptionPolicy.getBlockedDevices()
       : undefined;
 
-    for (const event of events) {
-      const alreadyHeld = Boolean(await this.eventLog.getEvent(event.id));
-      if (!alreadyHeld) {
-        const valid = await this.verifyEventTrust(event, peer);
-        if (!valid) {
-          throw new SyncError(`Event signature verification failed: ${event.id}`, ErrorCodes.SYNC_INVALID_EVENT);
+    const guard = getBoundDeletionGuard(this.storage);
+    const guardRequired = isDeletionGuardRequired(this.storage);
+    const guardActive = Boolean(guard) || guardRequired;
+
+    if (!guardActive) {
+      // 纯基线分支（!g && !req）：与既有 main 逐行一致，不改变任何裸测试行为。
+      for (const event of events) {
+        const alreadyHeld = Boolean(await this.eventLog.getEvent(event.id));
+        if (!alreadyHeld) {
+          const valid = await this.verifyEventTrust(event, peer);
+          if (!valid) {
+            throw new SyncError(`Event signature verification failed: ${event.id}`, ErrorCodes.SYNC_INVALID_EVENT);
+          }
+          if (revoked?.has(event.author)) {
+            continue;
+          }
         }
-        if (revoked?.has(event.author)) {
+        // 验签通过即确认（重复/冲突落败也已入日志，重收时为幂等重复）
+        ackedIds.push(event.id);
+
+        // 每次远端事件应用恰好一个 durable batch（exactEvents + projections/index repair）
+        const outcome = await this.coordinator.withWriteLock(async (session) => {
+          const existed = Boolean(await this.storage.getEvent(event.id));
+          const applied = await applyRemoteEvent(this.storage, event, session.permit, {
+            // Only events whose signature/trust was verified for this authenticated
+            // peer can carry trusted remote provenance; unverified/legacy direct
+            // application stays untrusted and stripped.
+            trustedPeerDeviceId: alreadyHeld ? null : peer.deviceId,
+          });
+          return { existed, applied };
+        }, { mode: 'default' });
+
+        if (alreadyHeld) {
+          // 已持有重复：仍执行 projection/index repair（applyRemoteEvent duplicate 路径）
+          duplicates += 1;
+          if (outcome.applied.conflict) {
+            conflicts.push(outcome.applied.conflict);
+            this.emit('conflict', outcome.applied.conflict);
+          }
           continue;
         }
-      }
-      // 验签通过即确认（重复/冲突落败也已入日志，重收时为幂等重复）
-      ackedIds.push(event.id);
-
-      // 每次远端事件应用恰好一个 durable batch（exactEvents + projections/index repair）
-      const outcome = await this.coordinator.withWriteLock(async (session) => {
-        const existed = Boolean(await this.storage.getEvent(event.id));
-        const applied = await applyRemoteEvent(this.storage, event, session.permit, {
-          // Only events whose signature/trust was verified for this authenticated
-          // peer can carry trusted remote provenance; unverified/legacy direct
-          // application stays untrusted and stripped.
-          trustedPeerDeviceId: alreadyHeld ? null : peer.deviceId,
-        });
-        return { existed, applied };
-      }, { mode: 'default' });
-
-      if (alreadyHeld) {
-        // 已持有重复：仍执行 projection/index repair（applyRemoteEvent duplicate 路径）
-        duplicates += 1;
-        if (outcome.applied.conflict) {
-          conflicts.push(outcome.applied.conflict);
-          this.emit('conflict', outcome.applied.conflict);
+        if (outcome.existed) {
+          duplicates += 1;
+          continue;
         }
-        continue;
+        const result = outcome.applied;
+        if (result.status === 'applied') {
+          received += 1;
+          appliedIds.push(event.id);
+          appliedNamespaces.add(normalizeNamespace(event.namespace));
+        } else if (result.status === 'stale' && !isApplyableEventType(event.type)) {
+          unknownEventTypes += 1;
+        }
+        if (result.conflict) {
+          conflicts.push(result.conflict);
+          this.emit('conflict', result.conflict);
+        }
       }
-      if (outcome.existed) {
-        duplicates += 1;
-        continue;
+    } else {
+      // guard 分支：ackedIds 后置 + 逐事件瞬态隔离（不 ack 延期，零队头阻塞）。
+      const deferredIds: string[] = [];
+      for (const event of events) {
+        const alreadyHeld = Boolean(await this.eventLog.getEvent(event.id));
+        if (!alreadyHeld) {
+          const valid = await this.verifyEventTrust(event, peer);
+          if (!valid) {
+            throw new SyncError(`Event signature verification failed: ${event.id}`, ErrorCodes.SYNC_INVALID_EVENT);
+          }
+          if (revoked?.has(event.author)) {
+            continue;
+          }
+        }
+        let outcome: {
+          existed: boolean;
+          applied: Awaited<ReturnType<typeof applyRemoteEvent>>;
+        };
+        try {
+          outcome = await this.coordinator.withWriteLock(async (session) => {
+            const existed = Boolean(await this.storage.getEvent(event.id));
+            const applied = await applyRemoteEvent(this.storage, event, session.permit, {
+              trustedPeerDeviceId: alreadyHeld ? null : peer.deviceId,
+              signatureVerified: alreadyHeld ? false : true,
+            });
+            return { existed, applied };
+          }, { mode: 'default' });
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          if (code === 'deletion_ledger_unavailable' || code === 'deletion_intent_pending') {
+            deferredIds.push(event.id);
+            continue;
+          }
+          throw error;
+        }
+        if (alreadyHeld) {
+          ackedIds.push(event.id);
+          duplicates += 1;
+          if (outcome.applied.conflict) {
+            conflicts.push(outcome.applied.conflict);
+            this.emit('conflict', outcome.applied.conflict);
+          }
+          continue;
+        }
+        if (outcome.existed) {
+          ackedIds.push(event.id);
+          duplicates += 1;
+          continue;
+        }
+        const result = outcome.applied;
+        ackedIds.push(event.id);
+        if (result.status === 'applied') {
+          received += 1;
+          appliedIds.push(event.id);
+          appliedNamespaces.add(normalizeNamespace(event.namespace));
+        } else if (result.status === 'stale' && !isApplyableEventType(event.type)) {
+          unknownEventTypes += 1;
+        }
+        if (result.conflict) {
+          conflicts.push(result.conflict);
+          this.emit('conflict', result.conflict);
+        }
       }
-      const result = outcome.applied;
-      if (result.status === 'applied') {
-        received += 1;
-        appliedIds.push(event.id);
-        appliedNamespaces.add(normalizeNamespace(event.namespace));
-      } else if (result.status === 'stale' && !isApplyableEventType(event.type)) {
-        unknownEventTypes += 1;
-      }
-      if (result.conflict) {
-        conflicts.push(result.conflict);
-        this.emit('conflict', result.conflict);
-      }
+      void deferredIds;
     }
 
     // 变更可订阅（一致性的可观测性）：本机刚应用了哪些远端事件、涉及哪些分区
@@ -1873,6 +1953,10 @@ export class SyncManager extends EventEmitter {
     const revoked = this.subscriptionPolicy.getBlockedDevices
       ? await this.subscriptionPolicy.getBlockedDevices()
       : undefined;
+    const snapshotGuard = getBoundDeletionGuard(this.storage);
+    if (!snapshotGuard && isDeletionGuardRequired(this.storage)) {
+      throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+    }
     let applied = 0;
     const peerId = peerDeviceId ?? 'unknown';
     const { canonicalJson, sha256Hex } = await import('../../storage/canonical.js');
@@ -1880,6 +1964,9 @@ export class SyncManager extends EventEmitter {
     const trustedNodes = snapshot.nodes.map((node) => sanitizeNodeForSyncOrigin(node, {
       trustedPeerDeviceId: trustedPeer,
     }));
+    if (snapshotGuard && typeof snapshotGuard.recordSnapshotTombstones === 'function') {
+      await snapshotGuard.recordSnapshotTombstones(trustedNodes, this.storage, trustedPeer);
+    }
     const sortedNodes = [...trustedNodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const sortedEdges = [...snapshot.edges].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const snapshotDigest = sha256Hex(canonicalJson({
@@ -1941,7 +2028,84 @@ export class SyncManager extends EventEmitter {
             appliedInBatch = 0;
             for (const entry of slice) {
               if (entry.kind === 'node') {
-                if (!shouldApplySnapshotEntity(await this.storage.getNode(entry.value.id), entry.value)) continue;
+                const localNode = await this.storage.getNode(entry.value.id);
+                if (!shouldApplySnapshotEntity(localNode, entry.value)) continue;
+                if (snapshotGuard && entry.value.deletedAt === undefined) {
+                  if (typeof snapshotGuard.refreshIfFileChanged === 'function') await snapshotGuard.refreshIfFileChanged();
+                  const origin = collectSyncNodeOrigin(entry.value);
+                  if (origin.domain === undefined && typeof entry.value.namespace === 'string') {
+                    const ns = entry.value.namespace.trim();
+                    if (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(ns)) origin.domain = ns;
+                  }
+                  const syntheticEvent = {
+                    id: `snapshot:${entry.value.id}`,
+                    type: 'node_created',
+                    data: { node: entry.value },
+                    timestamp: Date.now(),
+                    vectorClock: entry.value.vectorClock ?? {},
+                    author: peerId,
+                    namespace: entry.value.namespace,
+                    signature: '',
+                  } as unknown as Event;
+                  const localFacts = {
+                    eventAlreadyHeld: true,
+                    targetExistedLocally: Boolean(localNode),
+                    clientItemSeenBefore: false,
+                    targetLocalDeleted: Boolean(localNode && localNode.deletedAt !== undefined),
+                    causalNewerThanLocal: false,
+                    clientItemMatchesLocalLive: false,
+                    isDetail: false,
+                    allParentsLive: true,
+                  };
+                  const proof = buildSyncEventGuardProof(localFacts, syntheticEvent, origin, entry.value, false);
+                  let snapshotParentDeleted = false;
+                  const nodeMeta = entry.value.metadata && typeof entry.value.metadata === 'object'
+                    ? entry.value.metadata as Record<string, unknown>
+                    : {};
+                  const nodeInternal = nodeMeta.internalObject && typeof nodeMeta.internalObject === 'object'
+                    ? nodeMeta.internalObject as Record<string, unknown>
+                    : {};
+                  const nodeContent = entry.value.content && typeof entry.value.content === 'object'
+                    ? entry.value.content as Record<string, unknown>
+                    : {};
+                  const snapshotIsDetail = entry.value.type === 'detail_record' || nodeInternal.kind === 'detail_record';
+                  if (snapshotIsDetail) {
+                    const parentIds: string[] = [];
+                    for (const value of [nodeContent.recordIds, nodeInternal.recordIds]) {
+                      if (Array.isArray(value)) {
+                        for (const entry of value) if (typeof entry === 'string' && entry.length > 0) parentIds.push(entry);
+                      }
+                    }
+                    for (const parentId of new Set(parentIds)) {
+                      const parent = await this.storage.getNode(parentId).catch(() => null);
+                      if (parent && (parent.deletedAt !== undefined || parent.type === 'tombstone')) {
+                        snapshotParentDeleted = true;
+                        break;
+                      }
+                    }
+                  }
+                  const evaluation: DeletionEvaluationLike = snapshotGuard.evaluateDeletion(origin, {
+                    mode: 'sync_event',
+                    proof,
+                    ...(snapshotParentDeleted ? { parentRecordDeleted: true } : {}),
+                  });
+                  const unavailable = evaluation.action === 'unavailable' || evaluation.code === 'deletion_ledger_unavailable';
+                  const block = evaluation.action === 'block';
+                  const pending = evaluation.state === 'pending_intent';
+                  if (unavailable) throw new SyncError('deletion ledger unavailable', 'deletion_ledger_unavailable');
+                  if (block && pending) throw new SyncError('deletion intent pending', 'deletion_intent_pending');
+                  if (block) {
+                    const conflict: SyncConflict = {
+                      eventType: 'snapshot_node',
+                      nodeId: entry.value.id,
+                      localVersion: localNode,
+                      remoteEvent: syntheticEvent,
+                      resolution: 'auto',
+                    };
+                    this.emit('conflict', conflict);
+                    continue;
+                  }
+                }
                 projectedPuts.push(entry.value);
                 appliedInBatch += 1;
               } else {

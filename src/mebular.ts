@@ -31,6 +31,7 @@ import { JsonFileStorage } from './storage/JsonFileStorage.js';
 import { SqliteStorage } from './storage/SqliteStorage.js';
 import type { StorageAdapter } from './storage/StorageAdapter.js';
 import { SyncManager, type SyncResult } from './sync/syncmgr/SyncManager.js';
+import { bindDeletionGuard, requireDeletionGuard, type DeletionGuardLike } from './sync/apply.js';
 import {
   ConvergenceMonitor,
   hashPolicyState,
@@ -116,6 +117,10 @@ export interface MebularConfig {
   deviceName?: string;
   /** 存储适配器（G4）：'json'（缺省，JSONL）或 'sqlite'（node:sqlite，Node ≥ 22.5） */
   storageAdapter?: 'json' | 'sqlite';
+  /** W2：删除守卫句柄（仅构造配置，不进事件/图/sync 消息） */
+  deletionGuard?: DeletionGuardLike;
+  /** W2：强制要求删除守卫（缺句柄时 sync fail-closed，不回落裸基线） */
+  deletionGuardRequired?: boolean;
   encryption?: {
     /**
      * 静态加密作用域（G1）：
@@ -471,6 +476,8 @@ export class Mebular {
 
       // 5.5 同步管理器（携带用户主公钥：信任链验签，收口 D9；
       //    已确认集合持久化到存储旁路文件，重启后首帧不再冗余，6.4）
+      if (this.config.deletionGuard) bindDeletionGuard(this.storageImpl!, this.config.deletionGuard);
+      if (this.config.deletionGuardRequired || this.config.deletionGuard) requireDeletionGuard(this.storageImpl!);
       this.syncImpl = new SyncManager({
         eventLog: this.eventLogImpl,
         storage: this.storageImpl,

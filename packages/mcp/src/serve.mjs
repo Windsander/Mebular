@@ -18,6 +18,8 @@ import { TOOL_ALL_SCOPES } from './tools.mjs';
 import { attachFleetEvents, resolveFleetNamespace } from './fleet-events.mjs';
 import { READ_ROUTES, buildHandoffPlan, invalidateServiceStatusCache } from './admin.mjs';
 import { configPath } from './config.mjs';
+import { getSharedDeletionGuardForDataDir } from './capability-ledgers.mjs';
+import { isDeletionGuardRequired, getBoundDeletionGuard, bindDeletionGuard } from '../../../dist/sync/apply.js';
 import { createServiceFacade } from './service-facade.mjs';
 import { createDetailMaintenance } from './detail-maintenance.mjs';
 import {
@@ -42,6 +44,8 @@ import { resolveMemoryRuntimeEffectiveMode } from './memory-runtime-effective.mj
 import { APP_VERSION } from './version.mjs';
 import { acquireConfigFileLock } from './config-lock.mjs';
 import { resolveStaticAssetRoots } from './asset-roots.mjs';
+
+const serveAutoBoundGuards = new WeakSet();
 
 // 兼容既有导入方：APP_VERSION 的真源是 ./version.mjs。
 export { APP_VERSION } from './version.mjs';
@@ -5886,6 +5890,26 @@ export async function startHttpServer({
 
   // capability token 在监听前生成（sidecar 首次握手可读）；监听失败由下方 catch 撤销。
   if (isMemoryRuntimeEnabled(config)) await memoryCapability.prepare();
+
+  // W2：统一 listen 前删除守卫同引用断言（生产 createMebular 必须已绑定共享单例 H）；
+  // 兼容既有裸测试 app（未标 required 且未绑定）时绑定共享单例，required 缺失/错绑仍 fail-closed。
+  const storagePath = typeof runtime?.storagePath === 'string' && runtime.storagePath.length > 0
+    ? runtime.storagePath
+    : (typeof config?.storagePath === 'string' && config.storagePath.length > 0
+      ? config.storagePath
+      : join(home, 'store.jsonl'));
+  const listenBoundGuard = app ? getBoundDeletionGuard(app.storage) : undefined;
+  const listenGuardRequired = app ? isDeletionGuardRequired(app.storage) : false;
+  const listenSharedGuard = getSharedDeletionGuardForDataDir(storagePath);
+  const listenAutoBound = Boolean(app && app.storage && serveAutoBoundGuards.has(app.storage));
+  if (app && app.storage && ((!listenGuardRequired && listenBoundGuard === undefined)
+    || (listenAutoBound && listenBoundGuard !== listenSharedGuard))) {
+    bindDeletionGuard(app.storage, listenSharedGuard);
+    serveAutoBoundGuards.add(app.storage);
+  }
+  if (app && app.storage && (!isDeletionGuardRequired(app.storage) || getBoundDeletionGuard(app.storage) !== getSharedDeletionGuardForDataDir(storagePath))) {
+    throw Object.assign(new Error('deletion_ledger_unavailable'), { code: 'deletion_ledger_unavailable', status: 503 });
+  }
 
   let server;
   try {

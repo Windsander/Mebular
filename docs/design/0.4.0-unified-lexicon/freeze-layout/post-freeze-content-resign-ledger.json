@@ -56,7 +56,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/ingest.ts",
       "baseSha256AtFrozenRuntime": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf",
-      "approvedSha256": "67b7331d24b9151be05a8c6a2ba532b174e5ce8ce6bb46187db4f0044e0227bf",
+      "approvedSha256": "0dafdb2424cc092789324b4909099a3f4745d8937a0b86eb1468480e09801634",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -64,7 +64,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
       "baseSha256AtFrozenRuntime": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8",
-      "approvedSha256": "d0cf7e5ac11b58ff0ac9314f8d8d010db99abe5175af15ab8916be41bb8828df",
+      "approvedSha256": "6631471d8b1e9f8dd92ad09efc2f22b96b29f867d38f221bbef210930218eaba",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -72,7 +72,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox/codec.ts",
       "baseSha256AtFrozenRuntime": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88",
-      "approvedSha256": "638c22bffd8564adb23cea39ae14077d315a756447e268a8d617aa2160e3d951",
+      "approvedSha256": "aad20f03c559583fb3ecb3dde68ae37b6defe7033928090b94a3b1d8c1eb8660",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -88,7 +88,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox/intents-replacement.ts",
       "baseSha256AtFrozenRuntime": "7e06bc1a83d3b7bcfcb9a440e4258cff74b392a43f62240fab5d90e9d0c8b3a1",
-      "approvedSha256": "eb0a07033f84de84acfcd0565eb3db4d0b52364b930e39c877723bc11bcf4ea9",
+      "approvedSha256": "4f85b764ee7c1bc5a13e1241a3cf31c028a452dd151d813204dd4d5accd5eab3",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -96,7 +96,7 @@
     {
       "path": "packages/memory-runtime/src/sidecar/outbox/mutations.ts",
       "baseSha256AtFrozenRuntime": "1eb5e3c0f2f785c3251df89977fcfa8c3e05e01ceb59efd14fd8e08170c9915e",
-      "approvedSha256": "5cd11fb04e98bd2f410fec458ef3f1597874f69fd92b279a78bb9c8eef8ff0aa",
+      "approvedSha256": "a269cf9e200641e0e960e12cec3458d8bc164db0b21617040e6b564114f985e1",
       "slice": "S2",
       "sliceOrder": 3,
       "scopeKind": "sidecar-ts"
@@ -227,7 +227,7 @@
     },
     {
       "path": "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
-      "sha256": "8903a9fe9cbb2db436b52ea100d9ec763090c64a28c6b7a9671cb595057df8b0",
+      "sha256": "96e497a35781030e24af63518ab4cf475aec904832e9de2728b26e5027bcb708",
       "slice": "S2",
       "sliceOrder": 3
     },
@@ -251,13 +251,13 @@
     },
     {
       "path": "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
-      "sha256": "c95bb91cd45232560a5a3cd058aa2699d58aa09a3fe569088b65b7e14574c7cf",
+      "sha256": "d953f10ffbd8f67c146027fb8d5610c642611a812379e43acf6d961270ac0c66",
       "slice": "S2",
       "sliceOrder": 3
     },
     {
       "path": "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
-      "sha256": "d11e2370b23c0abd37fff8d8a458150c90dcaa7e0c426bc68842a89faed47b05",
+      "sha256": "e93939dfaa8b7bc1cc8e3de5a1434482b089857f5d0642c7ba5909e5abd0b6e1",
       "slice": "S2",
       "sliceOrder": 3
     },

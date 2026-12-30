@@ -16,6 +16,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  appendFileSync,
   chmodSync,
   closeSync,
   existsSync,
@@ -30,6 +31,12 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as deletionCore from './outbox/types.js';
+import {
+  classifyDeletionBatchItems,
+  filterB1WriteEvidence,
+  filterDetailSpanEntries,
+  type DeletionBatchAuditEntry,
+} from './outbox/codec.js';
 import {
   buildB1EvidenceChunks,
   evaluateB1NormalizedCandidate,
@@ -52,10 +59,14 @@ import { isModelExtractor } from './role-policy.js';
 import {
   buildDetailAttestationBody,
   buildWriteAttestationBody,
+  computeDetailItemDigests,
+  computeWriteItemDigests,
+  sortDetailSpans,
 } from './provenance-attestation.js';
 import type { B1CandidateExtractionMeta } from './candidates.js';
 import {
   finalizeB1DetailProvenance,
+  finalizeB1WriteProvenance,
   type B1WriteIdentity,
 } from './b1-ingest.js';
 import {
@@ -1195,11 +1206,114 @@ export class IngestService {
       }));
     }
     if (removedStagingIds.length > 0) {
-      await this.clearStagingForDeletionStrict(removedStagingIds, {
-        excludeOutboxIds: [...childIds, parent.id],
-        excludeExtractionIds: extractionIds,
-      });
+      const stagingIds = [...new Set(removedStagingIds)];
+      const jobId = `cl_${parent.id}_${deletionCore.sha256Hex([...stagingIds].sort().join('\u0000')).slice(0, 16)}`;
+      const job: DeletionStagingCleanupJob = {
+        id: jobId,
+        stagingIds,
+        excludeOutboxIds: [...new Set([...childIds, parent.id])],
+        excludeExtractionIds: [...new Set(extractionIds)],
+        createdAt: this.now(),
+      };
+      const jobs = this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id);
+      jobs.push(job);
+      let markerPersisted = false;
+      try {
+        this.saveDeletionStagingCleanupJobs(jobs);
+        markerPersisted = true;
+      } catch {
+        // marker 持久化失败不阻止本次清理；若清理也失败则重试落盘并向上抛。
+      }
+      try {
+        await this.clearStagingForDeletionStrict(stagingIds, {
+          excludeOutboxIds: job.excludeOutboxIds,
+          excludeExtractionIds: job.excludeExtractionIds,
+        });
+      } catch (cleanupError) {
+        if (!markerPersisted) {
+          try {
+            this.saveDeletionStagingCleanupJobs(
+              [...this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id), job],
+            );
+          } catch {
+            // marker 二次落盘仍失败：向上抛出 cleanup 错误，保持可重试诊断。
+          }
+        }
+        throw cleanupError;
+      }
+      this.saveDeletionStagingCleanupJobs(
+        this.loadDeletionStagingCleanupJobs().filter((entry) => entry.id !== job.id),
+      );
     }
+  }
+
+  private deletionStagingCleanupMarkerPath(): string {
+    return join(this.local.root, 'deletion-staging-cleanup.json');
+  }
+
+  private loadDeletionStagingCleanupJobs(): DeletionStagingCleanupJob[] {
+    const file = this.deletionStagingCleanupMarkerPath();
+    if (!existsSync(file)) return [];
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      if (!isObject(parsed) || !Array.isArray(parsed.jobs)) return [];
+      const jobs: DeletionStagingCleanupJob[] = [];
+      for (const raw of parsed.jobs) {
+        if (!isObject(raw)) continue;
+        if (typeof raw.id !== 'string' || raw.id.length === 0) continue;
+        const stagingIds = Array.isArray(raw.stagingIds)
+          ? raw.stagingIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        if (stagingIds.length === 0) continue;
+        jobs.push({
+          id: raw.id,
+          stagingIds: [...new Set(stagingIds)],
+          excludeOutboxIds: Array.isArray(raw.excludeOutboxIds)
+            ? raw.excludeOutboxIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [],
+          excludeExtractionIds: Array.isArray(raw.excludeExtractionIds)
+            ? raw.excludeExtractionIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [],
+          createdAt: deletionCore.isSafeTime(raw.createdAt) ? raw.createdAt as number : this.now(),
+        });
+      }
+      return jobs;
+    } catch {
+      return [];
+    }
+  }
+
+  private saveDeletionStagingCleanupJobs(jobs: readonly DeletionStagingCleanupJob[]): void {
+    const file = this.deletionStagingCleanupMarkerPath();
+    if (jobs.length === 0) {
+      rmSync(file, { force: true });
+      return;
+    }
+    batchLedgerAtomicWrite(file, `${JSON.stringify({ version: 1, jobs }, null, 2)}\n`);
+  }
+
+  /** §3.3/§3.5：已删独占 staging 清理失败后的可重试/可恢复收口（含重启/沉降重试）。 */
+  async retryPendingDeletionStagingCleanup(): Promise<number> {
+    const jobs = this.loadDeletionStagingCleanupJobs();
+    if (jobs.length === 0) return 0;
+    const remaining: DeletionStagingCleanupJob[] = [];
+    let cleaned = 0;
+    for (const job of jobs) {
+      try {
+        await this.clearStagingForDeletionStrict(job.stagingIds, {
+          excludeOutboxIds: job.excludeOutboxIds,
+          excludeExtractionIds: job.excludeExtractionIds,
+        });
+        cleaned += 1;
+      } catch (error) {
+        remaining.push(job);
+        this.degraded = true;
+        this.lastError = nowView(this.now(), 'staging_cleanup_failed', '已删 staging 清理重试失败');
+        void error;
+      }
+    }
+    this.saveDeletionStagingCleanupJobs(remaining);
+    return cleaned;
   }
 
   private async classifyOnlineDeletionBatch(
@@ -1256,6 +1370,326 @@ export class IngestService {
     this.markExtractionBatchDeleted(extractionId, 'deleted_target_skipped');
   }
 
+  private recordOnlineDeletionAudit(parentId: string, audit: readonly DeletionBatchAuditEntry[]): void {
+    if (audit.length === 0) return;
+    try {
+      const file = join(this.deletionMirror.dataDir, 'deletion-rebatch-audit.jsonl');
+      appendFileSync(file, `${JSON.stringify({
+        at: this.now(),
+        parentId,
+        entries: audit.map((entry) => ({
+          index: entry.index,
+          clientItemId: entry.clientItemId,
+          reason: entry.reason,
+        })),
+      })}\n`, { encoding: 'utf8', mode: 0o600 });
+      try { chmodSync(file, 0o600); } catch { /* ignore */ }
+    } catch {
+      // 审计写失败不阻断在线失败收口；warnings 仍记录剔除计数。
+    }
+  }
+
+  private scopeGuardFailureFor(error?: unknown): OutboxFailureView {
+    const now = this.now();
+    const message = error instanceof Error && error.message.length > 0
+      ? error.message
+      : '目标 scope 删除守卫不完整（incomplete/unproven）';
+    return {
+      code: 'scope_guard_incomplete',
+      message: redactText(message).text.slice(0, 256),
+      at: now,
+      status: 409,
+      retryable: false,
+      disposition: 'permanent',
+      stage: 'replay',
+    };
+  }
+
+  private async isolateOnlineWriteScopeGuardIncomplete(params: {
+    items: CapabilityWriteItem[];
+    requestId: string;
+    actor: Record<string, unknown>;
+    context: CandidateContext;
+    warnings: string[];
+    error?: unknown;
+  }): Promise<SettlementOutcome> {
+    const { items, requestId, actor, context, warnings, error } = params;
+    this.lifecycle?.assertAccepting('ingest.write.outbox');
+    const id = `ob_${sha256Hex(requestId).slice(0, 40)}`;
+    await this.enqueueWriteSafe(requestId, actor, items, context);
+    const failure = this.scopeGuardFailureFor(error);
+    const moved = await this.local.outbox.deadLetter(id, 'scope_guard_incomplete', failure).catch(() => false);
+    if (moved) {
+      await this.local.outbox.clearFinalizeMarker(id, { owner: undefined }).catch(() => false);
+    }
+    if (context.extractionId) {
+      this.markExtractionBatchDeleted(context.extractionId, 'scope_guard_incomplete');
+    }
+    this.noteFailed({
+      code: 'scope_guard_incomplete',
+      message: '目标 scope 删除守卫不完整（incomplete/unproven）',
+    });
+    return {
+      records: [],
+      queued: false,
+      failed: Math.max(1, items.length),
+      permanentFailures: Array.from({ length: Math.max(1, items.length) }, () => ({
+        code: 'scope_guard_incomplete',
+        retryable: false as const,
+      })),
+      degraded: true,
+      warnings: [...warnings, 'scope_guard_incomplete', 'scope_guard_isolated'],
+      status: 'failed',
+    };
+  }
+
+  private async isolateOnlineDetailScopeGuardIncomplete(params: {
+    batch: CapabilityDetailWriteItem[];
+    batchStagingIds: string[];
+    requestId: string;
+    actor: Record<string, unknown>;
+    outcome: DetailSettlementOutcome;
+    extractionIds: readonly string[];
+    context: CandidateContext;
+    error?: unknown;
+  }): Promise<void> {
+    const { batch, batchStagingIds, requestId, actor, outcome, extractionIds, context, error } = params;
+    this.lifecycle?.assertAccepting('ingest.detail.outbox');
+    const body = detailRequestBody(requestId, actor, batch);
+    const id = `ob_${sha256Hex(`${requestId}\u0000detail`).slice(0, 40)}`;
+    const detailDeadlines = batch
+      .map((item) => item.expiresAt)
+      .filter((value): value is number => typeof value === 'number' && value > 0);
+    const operationExpiresAt = detailDeadlines.length > 0 ? Math.min(...detailDeadlines) : undefined;
+    const meta = {
+      kind: 'detail',
+      ...(batch[0]?.domain ? { domain: batch[0].domain } : {}),
+      stagingChunkIds: [...batchStagingIds],
+      ...(extractionIds.length > 0 ? { extractionIds: [...new Set(extractionIds)] } : {}),
+      ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
+      originExplicit: context.b1?.releaseGate === true ? false : context.originExplicit === true,
+      ...(capabilityScopeFor(this.client, 'detail:write', requestId, body) ?? {}),
+    } as unknown as OutboxItem['meta'];
+    try {
+      await this.local.outbox.enqueue({
+        id,
+        requestId,
+        endpoint: '/detail',
+        method: 'POST',
+        body,
+        createdAt: this.now(),
+        ...(operationExpiresAt !== undefined ? { expiresAt: operationExpiresAt } : {}),
+        meta,
+      });
+    } catch (enqueueError) {
+      if (enqueueError instanceof LocalLayerError) {
+        throw new SidecarSettlementError(
+          enqueueError.code === 'outbox_full' ? 'outbox_full' : 'storage_full',
+          safeErrorMessage(enqueueError),
+          { status: 503, retryable: true },
+        );
+      }
+      throw enqueueError;
+    }
+    const failure = this.scopeGuardFailureFor(error);
+    const moved = await this.local.outbox.deadLetter(id, 'scope_guard_incomplete', failure).catch(() => false);
+    if (moved) {
+      await this.local.outbox.clearFinalizeMarker(id, { owner: undefined }).catch(() => false);
+    }
+    for (const extractionId of new Set(extractionIds)) {
+      this.markExtractionBatchDeleted(extractionId, 'scope_guard_incomplete');
+    }
+    appendWarnings(outcome.warnings, ['scope_guard_incomplete', 'scope_guard_isolated']);
+    outcome.failures.push({ code: 'scope_guard_incomplete', retryable: false });
+    outcome.failed += batch.length;
+    this.noteFailed({
+      code: 'scope_guard_incomplete',
+      message: '目标 scope 删除守卫不完整（incomplete/unproven）',
+    });
+  }
+
+  private prepareOnlineWriteSurvivor(
+    raw: CapabilityWriteItem,
+    removedSourceIds: ReadonlySet<string>,
+    context: CandidateContext,
+    actor: Record<string, unknown>,
+    retryRequestId: string,
+  ): CapabilityWriteItem {
+    const copy = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+    const prov = isObject(copy.provenance) ? copy.provenance as Record<string, unknown> : {};
+    copy.provenance = prov;
+    const isB1 = prov.evidenceVersion === 1;
+    if (isB1) {
+      const evidence = filterB1WriteEvidence(prov.evidence, removedSourceIds).map((entry) => JSON.parse(JSON.stringify(entry)) as Record<string, unknown>);
+      if (evidence.length === 0) {
+        throw new SidecarSettlementError('validation_failed', 'B1 write evidence 过滤后为空', { status: 422 });
+      }
+      prov.evidence = evidence;
+      for (const field of ['sourceChunkIds', 'rawChunkIds']) {
+        if (Array.isArray(prov[field])) {
+          prov[field] = (prov[field] as unknown[]).filter((id) => typeof id === 'string' && !removedSourceIds.has(id));
+        }
+      }
+      prov.messageIds = deletionCore.uniqSorted(
+        evidence.map((entry) => entry.messageId).filter((id) => typeof id === 'string'),
+        256,
+      );
+      const oldExtraction = isObject(prov.extraction) ? { ...(prov.extraction as Record<string, unknown>) } : {};
+      oldExtraction.schemaVersion = 'b1';
+      if (typeof oldExtraction.batchId !== 'string') {
+        const fallbackBatch = context.b1Extraction?.batchId ?? null;
+        if (typeof fallbackBatch === 'string') oldExtraction.batchId = fallbackBatch;
+      }
+      delete oldExtraction.requestId;
+      prov.extraction = oldExtraction;
+      delete prov.requestId;
+      const at = deletionCore.isSafeTime(prov.at)
+        ? prov.at as number
+        : (context.originCreatedAt ?? this.now());
+      const actorObj = isObject(actor) ? actor : {};
+      const finalized = finalizeB1WriteProvenance({
+        kind: typeof copy.kind === 'string' ? copy.kind : '',
+        confirmation: typeof prov.confirmation === 'string' ? prov.confirmation : 'none',
+        evidence,
+        evidenceStatus: prov.evidenceStatus ?? 'summary_only',
+        trustScore: prov.trustScore ?? 'unverified',
+        extraction: oldExtraction,
+        source: typeof prov.source === 'string' ? prov.source : context.source,
+        extractor: typeof prov.extractor === 'string' ? prov.extractor : context.extractor,
+        model: typeof prov.model === 'string' ? prov.model : context.model,
+        agentId: typeof prov.agentId === 'string'
+          ? prov.agentId
+          : (typeof actorObj.agentId === 'string' ? actorObj.agentId : context.agentId),
+        agentName: typeof prov.agentName === 'string'
+          ? prov.agentName
+          : (typeof actorObj.displayName === 'string'
+            ? actorObj.displayName
+            : context.agentName ?? null),
+        threadId: typeof prov.threadId === 'string'
+          ? prov.threadId
+          : (typeof copy.threadId === 'string' ? copy.threadId : context.threadId ?? null),
+        messageIds: prov.messageIds as string[],
+        rawChunkIds: Array.isArray(prov.rawChunkIds) ? prov.rawChunkIds as string[] : [],
+        at,
+        identity: {
+          hostId: typeof prov.hostId === 'string' ? prov.hostId : null,
+          deviceId: typeof prov.deviceId === 'string' ? prov.deviceId : null,
+        },
+        validFrom: typeof copy.validFrom === 'number' ? copy.validFrom : undefined,
+      } as any);
+      prov.evidence = finalized.evidence;
+      prov.evidenceStatus = finalized.evidenceStatus;
+      prov.trustScore = finalized.trustScore;
+      prov.trustPolicyVersion = finalized.trustPolicyVersion;
+      if (at !== undefined) prov.at = at;
+      if (finalized.validFrom !== undefined) copy.validFrom = finalized.validFrom;
+      copy.requestId = retryRequestId;
+      if (typeof oldExtraction.batchId === 'string') copy.batchId = oldExtraction.batchId;
+      const digests = computeWriteItemDigests(copy);
+      copy.provenanceDigest = digests.provenanceDigest;
+      copy.evidenceDigest = digests.evidenceDigest;
+    } else {
+      for (const field of ['sourceChunkIds', 'rawChunkIds']) {
+        if (Array.isArray(prov[field])) {
+          prov[field] = (prov[field] as unknown[]).filter((id) => typeof id === 'string' && !removedSourceIds.has(id));
+        }
+      }
+      if (isObject(prov.extraction)) {
+        delete (prov.extraction as Record<string, unknown>).batchId;
+        delete (prov.extraction as Record<string, unknown>).requestId;
+      }
+      delete prov.batchId;
+      delete prov.requestId;
+      delete copy.provenanceDigest;
+      delete copy.evidenceDigest;
+    }
+    return copy as unknown as CapabilityWriteItem;
+  }
+
+  private prepareOnlineDetailSurvivor(
+    raw: CapabilityDetailWriteItem,
+    liveParents: readonly string[],
+    removedSourceIds: ReadonlySet<string>,
+    context: CandidateContext,
+    actor: Record<string, unknown>,
+  ): CapabilityDetailWriteItem {
+    const copy = JSON.parse(JSON.stringify(raw)) as Record<string, unknown>;
+    const prov = isObject(copy.provenance) ? copy.provenance as Record<string, unknown> : {};
+    copy.provenance = prov;
+    copy.recordIds = [...liveParents];
+    const liveSet = new Set(liveParents);
+    const isB1 = prov.evidenceVersion === 1;
+    if (isB1) {
+      const detailSource = typeof prov.sourceChunkId === 'string' ? prov.sourceChunkId : undefined;
+      if (detailSource !== undefined && removedSourceIds.has(detailSource)) {
+        throw new SidecarSettlementError('validation_failed', 'B1 detail sourceChunkId 已删', { status: 422 });
+      }
+      let spans = filterDetailSpanEntries(prov.spans, liveSet, removedSourceIds)
+        .map((entry) => JSON.parse(JSON.stringify(entry)) as Record<string, unknown>);
+      let refs = filterDetailSpanEntries(prov.evidenceRefs, liveSet, removedSourceIds)
+        .map((entry) => JSON.parse(JSON.stringify(entry)) as Record<string, unknown>);
+      spans = sortDetailSpans(spans) as Array<Record<string, unknown>>;
+      refs = sortDetailSpans(refs) as Array<Record<string, unknown>>;
+      const at = deletionCore.isSafeTime(prov.at)
+        ? prov.at as number
+        : (context.originCreatedAt ?? this.now());
+      const actorObj = isObject(actor) ? actor : {};
+      const finalized = finalizeB1DetailProvenance({
+        provenance: { ...prov, spans, evidenceRefs: refs, at },
+        agentId: typeof prov.agentId === 'string'
+          ? prov.agentId
+          : (typeof actorObj.agentId === 'string' ? actorObj.agentId : context.agentId),
+        agentName: typeof prov.agentName === 'string'
+          ? prov.agentName
+          : (typeof actorObj.displayName === 'string'
+            ? actorObj.displayName
+            : context.agentName ?? null),
+        threadId: typeof prov.threadId === 'string'
+          ? prov.threadId
+          : (typeof copy.threadId === 'string' ? copy.threadId : context.threadId ?? null),
+        source: typeof prov.source === 'string' ? prov.source : context.source,
+        extractor: typeof prov.extractor === 'string' ? prov.extractor : context.extractor,
+        model: typeof prov.model === 'string' ? prov.model : context.model,
+        confirmation: typeof prov.confirmation === 'string' ? prov.confirmation : 'none',
+        spans,
+        evidenceRefs: refs,
+        at,
+        identity: {
+          hostId: typeof prov.hostId === 'string' ? prov.hostId : null,
+          deviceId: typeof prov.deviceId === 'string' ? prov.deviceId : null,
+        },
+      } as any);
+      prov.spans = finalized.spans;
+      prov.evidenceRefs = finalized.evidenceRefs;
+      prov.at = at;
+      delete prov.extraction;
+      delete prov.contentHash;
+      delete prov.requestId;
+      const digests = computeDetailItemDigests(copy);
+      if (Object.prototype.hasOwnProperty.call(copy, 'provenanceDigest')) {
+        copy.provenanceDigest = digests.provenanceDigest;
+      }
+      if (Object.prototype.hasOwnProperty.call(copy, 'evidenceDigest')) {
+        copy.evidenceDigest = digests.evidenceDigest;
+      }
+    } else {
+      for (const field of ['spans', 'evidenceRefs']) {
+        if (Array.isArray(prov[field])) {
+          prov[field] = filterDetailSpanEntries(prov[field], liveSet, removedSourceIds);
+        }
+      }
+      if (isObject(prov.extraction)) {
+        delete (prov.extraction as Record<string, unknown>).batchId;
+        delete (prov.extraction as Record<string, unknown>).requestId;
+      }
+      delete prov.batchId;
+      delete prov.requestId;
+      delete copy.provenanceDigest;
+      delete copy.evidenceDigest;
+    }
+    return copy as unknown as CapabilityDetailWriteItem;
+  }
+
   private async handleOnlineDetailDeletion409(params: {
     batch: CapabilityDetailWriteItem[];
     batchStagingIds: string[];
@@ -1265,13 +1699,13 @@ export class IngestService {
     extractionIds: readonly string[];
     context: CandidateContext;
     detailChunkIds: Map<string, string>;
-  }): Promise<'all' | 'partial' | 'none' | 'mirror_unavailable'> {
-    const { batch, batchStagingIds, requestId, actor, outcome, extractionIds, context, detailChunkIds } = params;
+    error?: unknown;
+  }): Promise<'all' | 'partial' | 'none' | 'mirror_unavailable' | 'isolated' | 'schema_invalid'> {
+    const { batch, batchStagingIds, requestId, actor, outcome, extractionIds, context, detailChunkIds, error } = params;
     const body = detailRequestBody(requestId, actor, batch);
     const meta: Record<string, unknown> = {
       ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
       originExplicit: context.b1?.releaseGate === true ? false : context.originExplicit === true,
-      ...(context.threadId ? { domain: context.threadId } : {}),
       ...(context.b1Extraction ? { b1Extraction: { batchId: context.b1Extraction.batchId ?? null } } : {}),
     };
     const plan = await this.classifyOnlineDeletionBatch(
@@ -1282,7 +1716,27 @@ export class IngestService {
       meta,
     );
     if (plan.mirrorUnavailable) return 'mirror_unavailable';
-    if (plan.removed.length === 0) return 'none';
+    if (plan.scopeGuardIncomplete) {
+      await this.isolateOnlineDetailScopeGuardIncomplete({
+        batch,
+        batchStagingIds,
+        requestId,
+        actor,
+        outcome,
+        extractionIds,
+        context,
+        error,
+      });
+      return 'isolated';
+    }
+    const auditWarning = plan.audit.length > 0
+      ? [`deletion_schema_invalid_dropped:${plan.audit.length}`]
+      : [];
+    if (auditWarning.length > 0) appendWarnings(outcome.warnings, auditWarning);
+    if (plan.audit.length > 0) this.recordOnlineDeletionAudit(`detail:${requestId}`, plan.audit);
+    if (plan.removed.length === 0 && plan.prunedDetailIndices.length === 0 && plan.audit.length === 0) {
+      return 'none';
+    }
     const removedCIs = plan.removed
       .map((index) => batch[index]?.clientItemId)
       .filter((value): value is string => typeof value === 'string');
@@ -1297,13 +1751,39 @@ export class IngestService {
       b1: context.b1?.releaseGate === true,
     };
     if (plan.kept.length === 0) {
-      await this.clearStagingForDeletionStrict(batchStagingIds, { excludeExtractionIds: extractionIds });
-      const purgeSet = new Set(batchStagingIds);
+      if (plan.removed.length === 0 || plan.audit.length > 0) {
+        // schema 坏项逐项剔除并记审计：不伪造 deleted_target_skipped、不清存活 staging。
+        if (removedStaging.size > 0) {
+          const purgeList = [...removedStaging];
+          await this.clearStagingForDeletionStrict(purgeList, { excludeExtractionIds: extractionIds });
+          const purgeSet = new Set(purgeList);
+          for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
+            if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
+          }
+          for (const extractionId of extractionIds) {
+            await this.updatePendingExtractionForDeletion(extractionId, (extraction) => ({
+              ...extraction,
+              stagingChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+              rawChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+            }));
+          }
+        }
+        for (const extractionId of extractionIds) {
+          this.markExtractionBatchDeleted(extractionId, 'deletion_schema_invalid');
+        }
+        return 'schema_invalid';
+      }
+      this.lifecycle?.assertAccepting('ingest.detail.settle');
+      const cleanupIds = plan.audit.length === 0
+        ? batchStagingIds
+        : [...removedStaging];
+      await this.clearStagingForDeletionStrict(cleanupIds, { excludeExtractionIds: extractionIds });
+      const purgeSet = new Set(cleanupIds);
       for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
         if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
       }
       for (const extractionId of extractionIds) {
-        await this.markPendingExtractionFailedDeleted(extractionId, batchStagingIds);
+        await this.markPendingExtractionFailedDeleted(extractionId, cleanupIds);
       }
       appendWarnings(outcome.warnings, ['deleted_target_skipped']);
       outcome.failures.push({ code: 'deleted_target_skipped', retryable: false });
@@ -1326,33 +1806,40 @@ export class IngestService {
       }
     }
     const keptItems: CapabilityDetailWriteItem[] = [];
-    let survivingStagingCount = 0;
     for (const index of plan.kept) {
       const item = batch[index];
       if (!item) continue;
       const liveParents = plan.liveParentIds.get(item.clientItemId) ?? item.recordIds;
-      const pruned: CapabilityDetailWriteItem = {
-        ...item,
-        recordIds: [...liveParents],
-      };
-      keptItems.push(pruned);
-      survivingStagingCount += 1;
+      keptItems.push(this.prepareOnlineDetailSurvivor(
+        item,
+        liveParents,
+        plan.removedSourceIds,
+        context,
+        actor,
+      ));
     }
     if (keptItems.length > 0) {
       const retryRequestId = this.detailRequestId(keptItems);
-      const survivingStaging = keptItems
+      const survivingStaging = [...new Set(keptItems
         .map((item) => detailChunkIds.get(item.clientItemId))
-        .filter((id): id is string => typeof id === 'string');
+        .filter((id): id is string => typeof id === 'string'))];
       await this.enqueueDetail(
         retryRequestId,
         actor,
         keptItems,
         survivingStaging,
         outcome,
-        survivingStagingCount,
+        keptItems.length,
         extractionIds,
         origin,
       );
+      const childId = `ob_${sha256Hex(`${retryRequestId}\u0000detail`).slice(0, 40)}`;
+      for (const extractionId of extractionIds) {
+        await this.updatePendingExtractionForDeletion(extractionId, (extraction) => ({
+          ...extraction,
+          outboxIds: [...new Set([...(extraction.outboxIds ?? []), childId])],
+        }));
+      }
       appendWarnings(outcome.warnings, ['deleted_409_partial_rebatch']);
     }
     return 'partial';
@@ -1365,12 +1852,12 @@ export class IngestService {
     actor: Record<string, unknown>;
     context: CandidateContext;
     warnings: string[];
+    error?: unknown;
   }): Promise<SettlementOutcome | null> {
-    const { items, requestBody, requestId, actor, context, warnings } = params;
+    const { items, requestBody, requestId, actor, context, warnings, error } = params;
     const meta: Record<string, unknown> = {
       ...(context.originCreatedAt !== undefined ? { originCreatedAt: context.originCreatedAt } : {}),
       originExplicit: context.b1?.releaseGate === true ? false : context.originExplicit === true,
-      ...(context.threadId ? { domain: context.threadId } : {}),
       ...(context.b1Extraction ? { b1Extraction: { batchId: context.b1Extraction.batchId ?? null } } : {}),
     };
     const plan = await this.classifyOnlineDeletionBatch(
@@ -1386,7 +1873,22 @@ export class IngestService {
         retryable: true,
       });
     }
-    if (plan.removed.length === 0) return null;
+    if (plan.scopeGuardIncomplete) {
+      return this.isolateOnlineWriteScopeGuardIncomplete({
+        items,
+        requestId,
+        actor,
+        context,
+        warnings,
+        error,
+      });
+    }
+    const auditWarnings = plan.audit.length > 0
+      ? [`deletion_schema_invalid_dropped:${plan.audit.length}`]
+      : [];
+    if (auditWarnings.length > 0) appendWarnings(warnings, auditWarnings);
+    if (plan.audit.length > 0) this.recordOnlineDeletionAudit(`write:${requestId}`, plan.audit);
+    if (plan.removed.length === 0 && plan.audit.length === 0) return null;
     const removedCis = plan.removed
       .map((index) => (items[index] as unknown as Record<string, unknown>)?.clientItemId)
       .filter((value): value is string => typeof value === 'string');
@@ -1397,9 +1899,43 @@ export class IngestService {
     }
     const excludeExtractionIds = context.extractionId ? [context.extractionId] : [];
     if (plan.kept.length === 0) {
+      if (plan.removed.length === 0 || plan.audit.length > 0) {
+        if (removedStaging.size > 0) {
+          const purgeList = [...removedStaging];
+          await this.clearStagingForDeletionStrict(purgeList, { excludeExtractionIds });
+          const purgeSet = new Set(purgeList);
+          for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
+            if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
+          }
+          for (const ci of removedCis) context.evidenceByClientItemId?.delete(ci);
+          if (context.extractionId) {
+            await this.updatePendingExtractionForDeletion(context.extractionId, (extraction) => ({
+              ...extraction,
+              stagingChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+              rawChunkIds: extraction.stagingChunkIds.filter((id) => !purgeSet.has(id)),
+            }));
+          }
+        }
+        if (context.extractionId) {
+          this.markExtractionBatchDeleted(context.extractionId, 'deletion_schema_invalid');
+        }
+        this.noteFailed({ code: 'validation_failed', message: 'deletion rebatch 剔除 schema 非法项' });
+        return {
+          records: [],
+          queued: false,
+          failed: Math.max(1, items.length),
+          permanentFailures: [{ code: 'validation_failed', retryable: false }],
+          degraded: true,
+          warnings: [...warnings],
+          status: 'failed',
+        };
+      }
       const allStaging = [...new Set([...context.stagingChunkIds, ...removedStaging])];
       await this.clearStagingForDeletionStrict(allStaging, { excludeExtractionIds });
-      context.stagingChunkIds.splice(0, context.stagingChunkIds.length);
+      const purgeSet = new Set(allStaging);
+      for (let i = context.stagingChunkIds.length - 1; i >= 0; i -= 1) {
+        if (purgeSet.has(context.stagingChunkIds[i]!)) context.stagingChunkIds.splice(i, 1);
+      }
       if (context.extractionId) {
         await this.markPendingExtractionFailedDeleted(context.extractionId, allStaging);
       }
@@ -1430,9 +1966,28 @@ export class IngestService {
         }));
       }
     }
-    const keptItems = plan.kept.map((index) => items[index]!).filter(Boolean);
-    const retryRequestId = this.writeRequestId(context.agentId, keptItems);
-    await this.enqueueWriteSafe(retryRequestId, actor, keptItems, context);
+    const estimatorRequestId = this.writeRequestId(
+      context.agentId,
+      plan.kept.map((index) => items[index]!).filter(Boolean),
+    );
+    const keptItems = plan.kept
+      .map((index) => items[index])
+      .filter((item): item is CapabilityWriteItem => Boolean(item))
+      .map((item) => this.prepareOnlineWriteSurvivor(
+        item,
+        plan.removedSourceIds,
+        context,
+        actor,
+        estimatorRequestId,
+      ));
+    await this.enqueueWriteSafe(estimatorRequestId, actor, keptItems, context);
+    if (context.extractionId) {
+      const childId = `ob_${sha256Hex(estimatorRequestId).slice(0, 40)}`;
+      await this.updatePendingExtractionForDeletion(context.extractionId, (extraction) => ({
+        ...extraction,
+        outboxIds: [...new Set([...(extraction.outboxIds ?? []), childId])],
+      }));
+    }
     this.noteQueued({ code: 'deleted_409_partial_rebatch', message: '部分候选已删除，存活项进入 outbox' });
     return {
       records: [],
@@ -1449,6 +2004,7 @@ export class IngestService {
   async init(): Promise<void> {
     this.stopped = false;
     await this.reconcileReplayFinalizations().catch(() => 0);
+    await this.retryPendingDeletionStagingCleanup().catch(() => 0);
     const outbox = await this.local.outbox.stats();
     if (outbox.items > 0) {
       this.degraded = true;
@@ -2485,6 +3041,7 @@ export class IngestService {
       this.lifecycle.noteAmbiguousSuccess('replay.apply_late_success');
       return false;
     }
+    await this.retryPendingDeletionStagingCleanup().catch(() => 0);
     if (item.endpoint !== '/detail') {
       if (item.meta?.kind === 'record') {
         return this.applyReplayedRecord(item, data);
@@ -3330,6 +3887,7 @@ export class IngestService {
     item: OutboxItem,
     outcome: OutboxReplayCompletion,
   ): Promise<boolean> {
+    await this.retryPendingDeletionStagingCleanup().catch(() => 0);
     const generation = this.stopGeneration;
     if (this.stopped || (this.lifecycle && !this.lifecycle.acceptsWork())) {
       const marker = await this.local.outbox.markNeedsFinalize(item.id, true, {
@@ -3599,6 +4157,9 @@ export class IngestService {
             }
           }
         }
+        if (permanentFailures.has('scope_guard_incomplete')) {
+          warnings.add('scope_guard_incomplete');
+        }
 
         const ttlMs = stored.expiresAt - this.now();
         // stop/drain 后已执行中的 finalize 不得再写/删 cache；留下 marker 供恢复重试。
@@ -3610,7 +4171,7 @@ export class IngestService {
           await this.local.cache.delete(key);
           continue;
         }
-        await this.local.cache.set<StoredExtraction>(key, {
+        const nextStored: StoredExtraction = {
           ...stored,
           status,
           records: [...records.values()],
@@ -3625,7 +4186,16 @@ export class IngestService {
             : {}),
           degraded: status !== 'completed' || (stored.degraded && realWarnings.length > 0),
           outboxIds: [...dependencyIds],
-        }, { ttlMs });
+        };
+        await this.local.cache.set<StoredExtraction>(key, nextStored, { ttlMs });
+        if (status === 'failed') {
+          const failureCodes = new Set(permanentFailures.keys());
+          if (failureCodes.has('scope_guard_incomplete')) {
+            this.recordExtractionBatch(nextStored, 'scope_guard_incomplete');
+          } else if (failureCodes.has('deleted_target_skipped')) {
+            this.recordExtractionBatch(nextStored, 'deleted_target_skipped');
+          }
+        }
     }
   }
 
@@ -4131,6 +4701,21 @@ export class IngestService {
         }
         if (error instanceof CapabilityClientError
           && error.status === 409
+          && error.code === 'scope_guard_incomplete') {
+          await this.isolateOnlineDetailScopeGuardIncomplete({
+            batch,
+            batchStagingIds,
+            requestId,
+            actor,
+            outcome,
+            extractionIds,
+            context,
+            error,
+          });
+          continue;
+        }
+        if (error instanceof CapabilityClientError
+          && error.status === 409
           && isDeletionConflictCode(error.code)) {
           const handled = await this.handleOnlineDetailDeletion409({
             batch,
@@ -4141,8 +4726,14 @@ export class IngestService {
             extractionIds,
             context,
             detailChunkIds,
+            error,
           });
-          if (handled === 'all' || handled === 'partial') continue;
+          if (handled === 'all' || handled === 'partial' || handled === 'isolated') continue;
+          if (handled === 'schema_invalid') {
+            outcome.failures.push({ code: 'validation_failed', retryable: false });
+            outcome.failed += batch.length;
+            continue;
+          }
           if (handled === 'mirror_unavailable') {
             appendWarnings(outcome.warnings, ['detail_write_failed:deletion_ledger_unavailable']);
             outcome.failures.push({ code: 'deletion_ledger_unavailable', retryable: true });
@@ -4396,6 +4987,18 @@ export class IngestService {
       }
       if (error instanceof CapabilityClientError
         && error.status === 409
+        && error.code === 'scope_guard_incomplete') {
+        return await this.isolateOnlineWriteScopeGuardIncomplete({
+          items,
+          requestId,
+          actor,
+          context,
+          warnings,
+          error,
+        });
+      }
+      if (error instanceof CapabilityClientError
+        && error.status === 409
         && isDeletionConflictCode(error.code)) {
         const handled = await this.handleOnlineWriteDeletion409({
           items,
@@ -4404,6 +5007,7 @@ export class IngestService {
           actor,
           context,
           warnings,
+          error,
         });
         if (handled) return handled;
       }
@@ -6226,112 +6830,29 @@ export function openExtractionDeletionBatchLedger(
 // S2 deletion batch classification helpers（online 409 / outbox replay 共用语义）
 // ---------------------------------------------------------------------------
 
+interface DeletionStagingCleanupJob {
+  id: string;
+  stagingIds: string[];
+  excludeOutboxIds: string[];
+  excludeExtractionIds: string[];
+  createdAt: number;
+}
+
 function isDeletionConflictCode(code: string): boolean {
-  return code === 'deleted_tombstone_prevents_resurrection'
-    || code === 'scope_guard_incomplete'
-    || code === 'deletion_epoch_conflict';
+  // 精确区分：scope_guard_incomplete 走本地终结隔离，不按已删目标清理。
+  return code === 'deleted_tombstone_prevents_resurrection';
 }
 
 interface DeletionBatchPlan {
   mirrorUnavailable: boolean;
+  scopeGuardIncomplete: boolean;
   removed: number[];
   kept: number[];
   liveParentIds: Map<string, string[]>;
-}
-
-function deletionOriginForOutboxItem(
-  endpoint: 'write' | 'detail',
-  inner: Record<string, unknown>,
-  item: OutboxItem,
-): Record<string, unknown> {
-  const body = isObject(item.body) ? item.body as Record<string, unknown> : {};
-  const meta = (isObject(item.meta) ? item.meta : {}) as Record<string, unknown>;
-  const prov = isObject(inner.provenance) ? inner.provenance as Record<string, unknown> : {};
-  const metadata = isObject(inner.metadata) ? inner.metadata as Record<string, unknown> : {};
-  const metaDomain = deletionCore.normalizeDomainValue(meta.domain);
-  const domain = deletionCore.normalizeDomainValue(inner.domain)
-    ?? (metaDomain !== undefined && meta.domain !== meta.threadId ? metaDomain : undefined);
-  const threadId = deletionCore.safeStr(inner.threadId, 160)
-    ?? deletionCore.safeStr(prov.threadId, 160)
-    ?? deletionCore.safeStr(meta.threadId, 160);
-  const clientItemId = deletionCore.safeStr(deletionCore.extractClientItemIdFromMetadata(metadata), 256)
-    ?? deletionCore.safeStr(inner.clientItemId, 256);
-  const pushStrings = (target: string[], value: unknown): void => {
-    if (typeof value === 'string' && value.length > 0) target.push(value);
-    else if (Array.isArray(value)) {
-      for (const entry of value) if (typeof entry === 'string' && entry.length > 0) target.push(entry);
-    }
-  };
-  const sourceChunkIds: string[] = [];
-  pushStrings(sourceChunkIds, prov.sourceChunkId);
-  pushStrings(sourceChunkIds, prov.sourceChunkIds);
-  pushStrings(sourceChunkIds, inner.sourceChunkIds);
-  for (const key of ['spans', 'evidenceRefs', 'evidence']) {
-    const list = Array.isArray(prov[key]) ? prov[key] as unknown[] : (Array.isArray(inner[key]) ? inner[key] as unknown[] : []);
-    for (const entry of list) {
-      if (!isObject(entry)) continue;
-      pushStrings(sourceChunkIds, entry.sourceChunkId);
-      if (isObject(entry.detailRef)) pushStrings(sourceChunkIds, entry.detailRef.sourceChunkId);
-    }
-  }
-  const ledgerBatchId = typeof meta.ledgerBatchId === 'string' ? meta.ledgerBatchId : undefined;
-  const batchIdsRaw: string[] = [];
-  const b1Extraction = isObject(meta.b1Extraction) ? meta.b1Extraction as Record<string, unknown> : {};
-  pushStrings(batchIdsRaw, b1Extraction.batchId);
-  pushStrings(batchIdsRaw, body.batchId);
-  pushStrings(batchIdsRaw, inner.batchId);
-  pushStrings(batchIdsRaw, isObject(prov.extraction) ? prov.extraction.batchId : undefined);
-  pushStrings(batchIdsRaw, prov.batchId);
-  pushStrings(batchIdsRaw, meta.batchId);
-  pushStrings(batchIdsRaw, metadata.batchId);
-  if (isObject(metadata.idempotency)) pushStrings(batchIdsRaw, metadata.idempotency.batchId);
-  const batchIds = deletionCore.uniqSorted(
-    ledgerBatchId ? batchIdsRaw.filter((id) => id !== ledgerBatchId) : batchIdsRaw,
-    256,
-  ).slice(0, 32);
-  const ledgerRequestId = typeof meta.ledgerRequestId === 'string' ? meta.ledgerRequestId : undefined;
-  const requestIdsRaw: string[] = [];
-  pushStrings(requestIdsRaw, item.requestId);
-  pushStrings(requestIdsRaw, body.requestId);
-  pushStrings(requestIdsRaw, inner.requestId);
-  pushStrings(requestIdsRaw, meta.requestId);
-  pushStrings(requestIdsRaw, metadata.requestId);
-  if (isObject(metadata.idempotency)) pushStrings(requestIdsRaw, metadata.idempotency.requestId);
-  const requestIds = deletionCore.uniqSorted(
-    ledgerRequestId ? requestIdsRaw.filter((id) => id !== ledgerRequestId) : requestIdsRaw,
-    256,
-  ).slice(0, 16);
-  const evidenceTimes: unknown[] = [];
-  for (const key of ['spans', 'evidenceRefs', 'evidence']) {
-    const list = Array.isArray(prov[key]) ? prov[key] as unknown[] : (Array.isArray(inner[key]) ? inner[key] as unknown[] : []);
-    for (const entry of list) if (isObject(entry)) evidenceTimes.push(entry.at);
-  }
-  const createdAt = earliestSafeTime(
-    meta.originCreatedAt,
-    item.createdAt,
-    inner.createdAt,
-    body.originCreatedAt,
-    prov.at,
-    ...evidenceTimes,
-  );
-  const b1 = prov.evidenceVersion === 1
-    || (isObject(body.provenance) && body.provenance.evidenceVersion === 1);
-  const explicit = b1 ? false : meta.originExplicit === true;
-  const recordId = deletionCore.safeStr(inner.recordId, 256);
-  const detailId = endpoint === 'detail' ? deletionCore.safeStr(inner.detailId, 256) : undefined;
-  return deletionCore.omitUndefinedKeys({
-    domain,
-    threadId,
-    clientItemId,
-    ...(recordId !== undefined ? { recordId } : {}),
-    ...(detailId !== undefined ? { detailId } : {}),
-    batchIds,
-    requestIds,
-    sourceChunkIds: deletionCore.uniqSorted(sourceChunkIds, 256).slice(0, 128),
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    b1,
-    explicit,
-  }) as Record<string, unknown>;
+  audit: DeletionBatchAuditEntry[];
+  removedSourceIds: Set<string>;
+  prunedDetailIndices: number[];
+  removedStagingIds: string[];
 }
 
 function classifyDeletionBatch(
@@ -6340,60 +6861,27 @@ function classifyDeletionBatch(
   items: readonly Record<string, unknown>[],
   item: OutboxItem,
 ): DeletionBatchPlan {
-  const liveParentIds = new Map<string, string[]>();
   mirror.refreshIfFileChanged();
-  if (!mirror.available || mirror.ledgerState === 'unavailable') {
-    return {
-      mirrorUnavailable: true,
-      removed: [],
-      kept: items.map((_, index) => index),
-      liveParentIds,
-    };
-  }
-  const state = mirror.ledgerState;
-  const index = mirror.index;
-  const incompleteNs = mirror.incompleteNamespaces;
-  const removed: number[] = [];
-  const kept: number[] = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const inner = isObject(items[i]) ? items[i] as Record<string, unknown> : {};
-    let liveParents: string[] | undefined;
-    if (endpoint === 'detail') {
-      const recordIds = Array.isArray(inner.recordIds)
-        ? inner.recordIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-        : [];
-      liveParents = recordIds.filter((id) => !deletionCore.isRecordTargetDeleted(index, id, {
-        ledgerState: state,
-        incompleteNs,
-      }));
-      if (recordIds.length > 0 && liveParents.length === 0) {
-        if (typeof inner.clientItemId === 'string') liveParentIds.set(inner.clientItemId, []);
-        removed.push(i);
-        continue;
-      }
-    }
-    const origin = deletionOriginForOutboxItem(endpoint, inner, item);
-    const evaluation = deletionCore.evaluateDeletion(index, origin, {
-      ledgerState: state,
-      incompleteNs,
-      externalTombstoneViews: [],
-    }) as Record<string, unknown>;
-    if (evaluation.action === 'unavailable') {
-      return {
-        mirrorUnavailable: true,
-        removed: [],
-        kept: items.map((_, indexItem) => indexItem),
-        liveParentIds,
-      };
-    }
-    if (evaluation.action === 'block') {
-      removed.push(i);
-      continue;
-    }
-    kept.push(i);
-    if (endpoint === 'detail' && typeof inner.clientItemId === 'string' && liveParents !== undefined) {
-      liveParentIds.set(inner.clientItemId, liveParents);
-    }
-  }
-  return { mirrorUnavailable: false, removed, kept, liveParentIds };
+  const classification = classifyDeletionBatchItems({
+    endpoint,
+    items,
+    item,
+    mirror: {
+      available: mirror.available,
+      ledgerState: mirror.ledgerState,
+      index: mirror.index,
+      incompleteNamespaces: mirror.incompleteNamespaces,
+    },
+  });
+  return {
+    mirrorUnavailable: classification.mirrorUnavailable,
+    scopeGuardIncomplete: classification.scopeGuardIncomplete,
+    removed: classification.removed,
+    kept: classification.kept,
+    liveParentIds: classification.liveParentIds,
+    audit: classification.audit,
+    removedSourceIds: classification.removedSourceIds,
+    prunedDetailIndices: classification.prunedDetailIndices,
+    removedStagingIds: classification.removedStagingIds,
+  };
 }

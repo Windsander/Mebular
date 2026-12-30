@@ -368,4 +368,98 @@ describe('W2 S2 sidecar real-process e2e', () => {
     expect(extraction.body.data.status).toBe('completed');
     expect(readFileSync(stagingFile, 'utf8').trim()).toBe('');
   });
+
+  it('IN scope_guard_incomplete online ingest isolates to dead outbox, keeps staging, and records batch reason', async () => {
+    const home = tempHome();
+    const cap = await startCapability(home);
+    const sidecar = await startSidecar(home, cap.ready);
+    cap.child.stdin.write('incomplete\n');
+    const ack = await cap.waitFor((entry) => entry.event === 'incomplete');
+    expect(ack.ok).toBe(true);
+    const ingest = await sidecarRequest(sidecar.ready, '/ingest', {
+      body: {
+        requestId: 'req_e2e_in_online',
+        agentId: 'opencode',
+        threadId: 'th_e2e_in_online',
+        chunks: [{ role: 'user', text: '我喜欢靛蓝主题', messageId: 'm_e2e_in_online' }],
+      },
+    });
+    expect([200, 202]).toContain(ingest.status);
+    expect(ingest.body.ok).toBe(true);
+    expect(ingest.body.data.extraction.status).toBe('failed');
+    expect(ingest.body.data.warnings).toContain('scope_guard_incomplete');
+    expect(ingest.body.data.warnings).not.toContain('deleted_target_skipped');
+    expect(ingest.body.data.stagingChunkIds.length).toBeGreaterThan(0);
+    const stagingFile = join(home, 'memory-runtime', 'staging', 'chunks.jsonl');
+    expect(existsSync(stagingFile)).toBe(true);
+    expect(readFileSync(stagingFile, 'utf8').trim().length).toBeGreaterThan(0);
+    const deadDir = join(home, 'memory-runtime', 'outbox', 'dead');
+    const deadFiles = readdirSync(deadDir).filter((name) => name.endsWith('.json'));
+    expect(deadFiles).toHaveLength(1);
+    const dead = JSON.parse(readFileSync(join(deadDir, deadFiles[0]), 'utf8'));
+    expect(dead.error).toBe('scope_guard_incomplete');
+    expect(dead.body.items.length).toBeGreaterThan(0);
+    expect(dead.meta.stagingChunkIds.length).toBeGreaterThan(0);
+    const batchRows = readFileSync(join(home, 'memory-runtime', 'extraction-batch-ledger.jsonl'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line));
+    const latest = batchRows.filter((row) => row.batchId === ingest.body.data.extraction.id).at(-1);
+    expect(latest).toMatchObject({ status: 'failed', reason: 'scope_guard_incomplete' });
+    const query = await capabilityRequest(cap.ready, '/query', {
+      body: { actor: { type: 'agent', agentId: 'opencode' }, query: '靛蓝', domains: ['user'], limit: 5 },
+      idempotencyKey: 'req_e2e_in_online_query',
+    });
+    expect(query.status).toBe(200);
+    expect(query.body.data.records).toHaveLength(0);
+  });
+
+  it('IN scope_guard_incomplete outbox replay preserves original record in dead/ and staging across restart', async () => {
+    const home = tempHome();
+    const cap = await startCapability(home);
+    const sidecar = await startSidecar(home, cap.ready);
+    await killHard(cap.child);
+    const queued = await sidecarRequest(sidecar.ready, '/ingest', {
+      body: {
+        requestId: 'req_e2e_in_outbox',
+        agentId: 'opencode',
+        threadId: 'th_e2e_in_outbox',
+        chunks: [{ role: 'user', text: '我喜欢青色主题', messageId: 'm_e2e_in_outbox' }],
+      },
+    });
+    expect([200, 202]).toContain(queued.status);
+    expect(queued.body.ok).toBe(true);
+    const extractionId = queued.body.data.extraction.id;
+    const outboxDir = join(home, 'memory-runtime', 'outbox');
+    expect(readdirSync(outboxDir).filter((name) => name.endsWith('.json')).length).toBeGreaterThan(0);
+    await killHard(sidecar.child);
+    const cap2 = await startCapability(home);
+    cap2.child.stdin.write('incomplete\n');
+    const ack = await cap2.waitFor((entry) => entry.event === 'incomplete');
+    expect(ack.ok).toBe(true);
+    const sidecar2 = await startSidecar(home, cap2.ready);
+    sidecar2.child.stdin.write('replay\n');
+    const deadDir = join(outboxDir, 'dead');
+    const deadFile = await waitFor(() => {
+      if (!existsSync(deadDir)) return null;
+      const files = readdirSync(deadDir).filter((name) => name.endsWith('.json'));
+      return files.length === 1 ? files[0] : null;
+    }, 20000, 100);
+    expect(readdirSync(outboxDir).filter((name) => name.endsWith('.json'))).toHaveLength(0);
+    const dead = JSON.parse(readFileSync(join(deadDir, deadFile), 'utf8'));
+    expect(dead.error).toBe('scope_guard_incomplete');
+    expect(dead.body.items.length).toBeGreaterThan(0);
+    expect(dead.meta.stagingChunkIds.length).toBeGreaterThan(0);
+    const stagingFile = join(home, 'memory-runtime', 'staging', 'chunks.jsonl');
+    expect(existsSync(stagingFile)).toBe(true);
+    expect(readFileSync(stagingFile, 'utf8').trim().length).toBeGreaterThan(0);
+    const extraction = await waitFor(async () => {
+      const res = await sidecarRequest(sidecar2.ready, `/extractions/${extractionId}`, { method: 'GET' });
+      return res.status === 200 && res.body.data?.status === 'failed' ? res : null;
+    }, 15000, 100);
+    expect(extraction.body.data.warnings).toContain('scope_guard_incomplete');
+    expect(extraction.body.data.warnings).not.toContain('deleted_target_skipped');
+    const batchRows = readFileSync(join(home, 'memory-runtime', 'extraction-batch-ledger.jsonl'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line));
+    const latest = batchRows.filter((row) => row.batchId === extractionId).at(-1);
+    expect(latest).toMatchObject({ status: 'failed', reason: 'scope_guard_incomplete' });
+  });
 });

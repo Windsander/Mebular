@@ -8,6 +8,8 @@
 // 本模块不 import @mebular/core，不打开图/事件日志。
 
 import { randomUUID } from 'node:crypto';
+import { appendFileSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
 import { CapabilityClient, CapabilityClientError, type CapabilityOutboxHeaderOptions } from './capability-client.js';
 import { SidecarSettlementError } from './errors.js';
 import type { IngestErrorView, OutboxReplaySummary, SidecarDeletionMirrorStore } from './ingest.js';
@@ -15,6 +17,12 @@ import type { LifecycleGate } from './lifecycle-gate.js';
 import { OUTBOX_READER_HEARTBEAT_MS } from './outbox-rotation.js';
 import { redactText } from './text.js';
 import * as deletionCore from './outbox/types.js';
+import {
+  classifyDeletionBatchItems,
+  filterB1WriteEvidence,
+  filterDetailSpanEntries,
+  type DeletionBatchAuditEntry,
+} from './outbox/codec.js';
 import type { OutboxHost } from './outbox/host.js';
 import {
   reconcileDeletionReplacements,
@@ -852,6 +860,69 @@ export class OutboxReplayer {
     await this.onComplete(item, outcome);
   }
 
+  /** 409 scope_guard_incomplete：本地终结隔离（dead/ 保留原始记录可审计，不 rm/不清 staging）。 */
+  private async isolateScopeGuardIncomplete(
+    leased: OutboxItem,
+    owner: string | undefined,
+    error: CapabilityClientError,
+  ): Promise<ItemOutcome> {
+    const now = this.now();
+    const failure: OutboxFailureView = {
+      code: 'scope_guard_incomplete',
+      message: redactText(error.message || '目标 scope 删除守卫不完整（incomplete/unproven）').text.slice(0, 256),
+      at: now,
+      status: 409,
+      retryable: false,
+      disposition: 'permanent',
+      stage: 'replay',
+    };
+    const completion = await this.outbox.completeReplay(leased.id, {
+      outcome: 'dead',
+      owner,
+      now,
+      error: 'scope_guard_incomplete',
+      failure,
+    });
+    await this.notifyComplete(leased.id, completion);
+    return {
+      outcome: completion === 'skipped' ? 'skipped' : 'dead',
+      error: {
+        code: 'scope_guard_incomplete',
+        message: failure.message ?? 'scope_guard_incomplete',
+        at: now,
+        status: 409,
+        retryable: false,
+        disposition: 'permanent',
+        stage: 'replay',
+      },
+    };
+  }
+
+  private recordDeletionRebatchAudit(parentId: string, audit: readonly DeletionBatchAuditEntry[]): void {
+    if (audit.length === 0) return;
+    const payload = JSON.stringify({
+      at: this.now(),
+      parentId,
+      entries: audit.map((entry) => ({
+        index: entry.index,
+        clientItemId: entry.clientItemId,
+        reason: entry.reason,
+      })),
+    });
+    const roots = new Set<string>([this.outbox.root]);
+    const mirrorDataDir = this.deletionMirror?.dataDir;
+    if (typeof mirrorDataDir === 'string' && mirrorDataDir.length > 0) roots.add(mirrorDataDir);
+    for (const root of roots) {
+      try {
+        const file = join(root, 'deletion-rebatch-audit.jsonl');
+        appendFileSync(file, `${payload}\n`, { encoding: 'utf8', mode: 0o600 });
+        try { chmodSync(file, 0o600); } catch { /* ignore */ }
+      } catch {
+        // 审计写失败不覆盖原始记录（dead/replaced 仍保留）；另一路径或调用方继续保守处理。
+      }
+    }
+  }
+
   /** S2 §3.3–§3.5：outbox POST 409 → 刷新 mirror → 全删/部分 rebatch/无法解释重查。 */
   private async handleDeletionConflict(
     leased: OutboxItem,
@@ -922,6 +993,18 @@ export class OutboxReplayer {
       if (plan.mirrorUnavailable) {
         return retryFailure('deletion_ledger_unavailable', '删除账本不可用', 503, true);
       }
+      if (plan.scopeGuardIncomplete) {
+        return retryFailure('scope_guard_incomplete', '目标 scope 删除守卫不完整（incomplete/unproven）', 409, false);
+      }
+      if (plan.audit.length > 0) this.recordDeletionRebatchAudit(leased.id, plan.audit);
+      if (plan.mode === 'invalid') {
+        return retryFailure(
+          'deletion_rebatch_schema_invalid',
+          `deletion rebatch 剔除 ${plan.audit.length} 个 schema 非法项（原记录保留 dead/ 审计）`,
+          422,
+          false,
+        );
+      }
       if (plan.mode === 'none') {
         if (attempt < 2) {
           await this.sleep(50 * 2 ** attempt);
@@ -989,6 +1072,7 @@ export class OutboxReplayer {
         result = await replaceForDeletion(host, leased.id, children, {
           owner,
           now: this.now(),
+          ...(plan.audit.length > 0 ? { audit: plan.audit } : {}),
         });
       } catch (replaceError) {
         const code = replaceError instanceof LocalLayerError ? replaceError.code : 'storage_full';
@@ -1173,6 +1257,13 @@ export class OutboxReplayer {
       }
       if (error instanceof CapabilityClientError
         && error.status === 409
+        && error.code === 'scope_guard_incomplete') {
+        // §3.3/§1144：IN unproven 不是已删目标；本地终结隔离到 dead/（保留原始 body 审计，
+        // 停止自动重发、不清 staging、不伪造 deleted_target_skipped）。
+        return this.isolateScopeGuardIncomplete(leased, owner, error);
+      }
+      if (error instanceof CapabilityClientError
+        && error.status === 409
         && isReplayDeletionConflictCode(error.code)) {
         const deletionOutcome = await this.handleDeletionConflict(leased, owner, error, leaseMs);
         if (deletionOutcome) return deletionOutcome;
@@ -1229,8 +1320,8 @@ export class OutboxReplayer {
 // ---------------------------------------------------------------------------
 
 function isReplayDeletionConflictCode(code: string): boolean {
+  // scope_guard_incomplete 独立走本地终结隔离；绝不按已删目标清理/rm。
   return code === 'deleted_tombstone_prevents_resurrection'
-    || code === 'scope_guard_incomplete'
     || code === 'deletion_epoch_conflict';
 }
 
@@ -1290,110 +1381,18 @@ function legacyOutboxHeadersFor(item: OutboxItem): CapabilityOutboxHeaderOptions
   };
 }
 
-function replayOutboxOrigin(
-  endpoint: 'write' | 'detail',
-  inner: Record<string, unknown>,
-  item: OutboxItem,
-): Record<string, unknown> {
-  const body = isReplayObject(item.body) ? item.body : {};
-  const meta = (isReplayObject(item.meta) ? item.meta : {}) as Record<string, unknown>;
-  const prov = isReplayObject(inner.provenance) ? inner.provenance as Record<string, unknown> : {};
-  const metadata = isReplayObject(inner.metadata) ? inner.metadata as Record<string, unknown> : {};
-  const metaDomain = deletionCore.normalizeDomainValue(meta.domain);
-  const domain = deletionCore.normalizeDomainValue(inner.domain)
-    ?? (metaDomain !== undefined && meta.domain !== meta.threadId ? metaDomain : undefined);
-  const threadId = deletionCore.safeStr(inner.threadId, 160)
-    ?? deletionCore.safeStr(prov.threadId, 160)
-    ?? deletionCore.safeStr(meta.threadId, 160);
-  const clientItemId = deletionCore.safeStr(deletionCore.extractClientItemIdFromMetadata(metadata), 256)
-    ?? deletionCore.safeStr(inner.clientItemId, 256);
-  const pushStrings = (target: string[], value: unknown): void => {
-    if (typeof value === 'string' && value.length > 0) target.push(value);
-    else if (Array.isArray(value)) {
-      for (const entry of value) if (typeof entry === 'string' && entry.length > 0) target.push(entry);
-    }
-  };
-  const sourceChunkIds: string[] = [];
-  pushStrings(sourceChunkIds, prov.sourceChunkId);
-  pushStrings(sourceChunkIds, prov.sourceChunkIds);
-  pushStrings(sourceChunkIds, inner.sourceChunkIds);
-  for (const key of ['spans', 'evidenceRefs', 'evidence']) {
-    const list = Array.isArray(prov[key]) ? prov[key] as unknown[] : (Array.isArray(inner[key]) ? inner[key] as unknown[] : []);
-    for (const entry of list) {
-      if (!isReplayObject(entry)) continue;
-      pushStrings(sourceChunkIds, entry.sourceChunkId);
-      if (isReplayObject(entry.detailRef)) pushStrings(sourceChunkIds, entry.detailRef.sourceChunkId);
-    }
-  }
-  const ledgerBatchId = typeof meta.ledgerBatchId === 'string' ? meta.ledgerBatchId : undefined;
-  const batchIdsRaw: string[] = [];
-  const b1Extraction = isReplayObject(meta.b1Extraction) ? meta.b1Extraction as Record<string, unknown> : {};
-  pushStrings(batchIdsRaw, b1Extraction.batchId);
-  pushStrings(batchIdsRaw, body.batchId);
-  pushStrings(batchIdsRaw, inner.batchId);
-  pushStrings(batchIdsRaw, isReplayObject(prov.extraction) ? prov.extraction.batchId : undefined);
-  pushStrings(batchIdsRaw, prov.batchId);
-  pushStrings(batchIdsRaw, meta.batchId);
-  pushStrings(batchIdsRaw, metadata.batchId);
-  if (isReplayObject(metadata.idempotency)) pushStrings(batchIdsRaw, metadata.idempotency.batchId);
-  const batchIds = deletionCore.uniqSorted(
-    ledgerBatchId ? batchIdsRaw.filter((id) => id !== ledgerBatchId) : batchIdsRaw,
-    256,
-  ).slice(0, 32);
-  const ledgerRequestId = typeof meta.ledgerRequestId === 'string' ? meta.ledgerRequestId : undefined;
-  const requestIdsRaw: string[] = [];
-  pushStrings(requestIdsRaw, item.requestId);
-  pushStrings(requestIdsRaw, body.requestId);
-  pushStrings(requestIdsRaw, inner.requestId);
-  pushStrings(requestIdsRaw, meta.requestId);
-  pushStrings(requestIdsRaw, metadata.requestId);
-  if (isReplayObject(metadata.idempotency)) pushStrings(requestIdsRaw, metadata.idempotency.requestId);
-  const requestIds = deletionCore.uniqSorted(
-    ledgerRequestId ? requestIdsRaw.filter((id) => id !== ledgerRequestId) : requestIdsRaw,
-    256,
-  ).slice(0, 16);
-  const evidenceTimes: unknown[] = [];
-  for (const key of ['spans', 'evidenceRefs', 'evidence']) {
-    const list = Array.isArray(prov[key]) ? prov[key] as unknown[] : (Array.isArray(inner[key]) ? inner[key] as unknown[] : []);
-    for (const entry of list) if (isReplayObject(entry)) evidenceTimes.push(entry.at);
-  }
-  const createdAt = replayEarliestSafeTime(
-    meta.originCreatedAt,
-    item.createdAt,
-    inner.createdAt,
-    body.originCreatedAt,
-    prov.at,
-    ...evidenceTimes,
-  );
-  const b1 = prov.evidenceVersion === 1
-    || (isReplayObject(body.provenance) && body.provenance.evidenceVersion === 1);
-  const explicit = b1 ? false : meta.originExplicit === true;
-  const recordId = deletionCore.safeStr(inner.recordId, 256);
-  const detailId = endpoint === 'detail' ? deletionCore.safeStr(inner.detailId, 256) : undefined;
-  return deletionCore.omitUndefinedKeys({
-    domain,
-    threadId,
-    clientItemId,
-    ...(recordId !== undefined ? { recordId } : {}),
-    ...(detailId !== undefined ? { detailId } : {}),
-    batchIds,
-    requestIds,
-    sourceChunkIds: deletionCore.uniqSorted(sourceChunkIds, 256).slice(0, 128),
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    b1,
-    explicit,
-  }) as Record<string, unknown>;
-}
-
 interface ReplayDeletionPlan {
   mirrorUnavailable: boolean;
-  mode: 'all' | 'partial' | 'none';
+  scopeGuardIncomplete: boolean;
+  mode: 'all' | 'partial' | 'none' | 'invalid';
   removed: number[];
   kept: number[];
   removedCount: number;
   removedStagingIds: string[];
   liveParentIds: Map<string, string[]>;
   removedSourceIds: Set<string>;
+  audit: DeletionBatchAuditEntry[];
+  prunedDetailIndices: number[];
 }
 
 function classifyReplayDeletionPlan(
@@ -1402,6 +1401,7 @@ function classifyReplayDeletionPlan(
 ): ReplayDeletionPlan {
   const empty: ReplayDeletionPlan = {
     mirrorUnavailable: false,
+    scopeGuardIncomplete: false,
     mode: 'none',
     removed: [],
     kept: [],
@@ -1409,83 +1409,57 @@ function classifyReplayDeletionPlan(
     removedStagingIds: [],
     liveParentIds: new Map(),
     removedSourceIds: new Set(),
+    audit: [],
+    prunedDetailIndices: [],
   };
   if ((item.endpoint !== '/write' && item.endpoint !== '/detail') || !isReplayObject(item.body)) return empty;
-  const items = Array.isArray(item.body.items) ? item.body.items.filter(isReplayObject) : [];
+  const items = Array.isArray(item.body.items) ? item.body.items : [];
   if (items.length === 0) return empty;
   const endpoint = item.endpoint === '/detail' ? 'detail' : 'write';
-  mirror.refreshIfFileChanged();
-  if (!mirror.available || mirror.ledgerState === 'unavailable') {
+  const classification = classifyDeletionBatchItems({
+    endpoint,
+    items,
+    item,
+    mirror: {
+      available: mirror.available,
+      ledgerState: mirror.ledgerState,
+      index: mirror.index,
+      incompleteNamespaces: mirror.incompleteNamespaces,
+    },
+  });
+  if (classification.mirrorUnavailable) {
     return { ...empty, mirrorUnavailable: true };
   }
-  const state = mirror.ledgerState;
-  const index = mirror.index;
-  const incompleteNs = mirror.incompleteNamespaces;
-  const removed: number[] = [];
-  const kept: number[] = [];
-  const removedSourceIds = new Set<string>();
-  const liveParentIds = new Map<string, string[]>();
-  for (let i = 0; i < items.length; i += 1) {
-    const inner = items[i]!;
-    let liveParents: string[] | undefined;
-    if (endpoint === 'detail') {
-      const recordIds = Array.isArray(inner.recordIds)
-        ? inner.recordIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-        : [];
-      liveParents = recordIds.filter((id) => !deletionCore.isRecordTargetDeleted(index, id, {
-        ledgerState: state,
-        incompleteNs,
-      }));
-      if (recordIds.length > 0 && liveParents.length === 0) {
-        if (typeof inner.clientItemId === 'string') liveParentIds.set(inner.clientItemId, []);
-        removed.push(i);
-        const origin = replayOutboxOrigin(endpoint, inner, item);
-        for (const sid of (origin.sourceChunkIds as string[] | undefined) ?? []) removedSourceIds.add(sid);
-        continue;
-      }
-    }
-    const origin = replayOutboxOrigin(endpoint, inner, item);
-    const evaluation = deletionCore.evaluateDeletion(index, origin, {
-      ledgerState: state,
-      incompleteNs,
-      externalTombstoneViews: [],
-    }) as Record<string, unknown>;
-    if (evaluation.action === 'unavailable') {
-      return { ...empty, mirrorUnavailable: true };
-    }
-    if (evaluation.action === 'block') {
-      removed.push(i);
-      for (const sid of (origin.sourceChunkIds as string[] | undefined) ?? []) removedSourceIds.add(sid);
-      continue;
-    }
-    kept.push(i);
-    if (endpoint === 'detail' && typeof inner.clientItemId === 'string' && liveParents !== undefined) {
-      liveParentIds.set(inner.clientItemId, liveParents);
-    }
+  if (classification.scopeGuardIncomplete) {
+    return { ...empty, scopeGuardIncomplete: true, kept: classification.kept };
   }
-  const meta = isReplayObject(item.meta) ? item.meta as Record<string, unknown> : {};
-  const evidence = isReplayObject(meta.evidence) ? meta.evidence as Record<string, unknown> : {};
-  const removedStaging = new Set<string>();
-  for (const indexRemoved of removed) {
-    const inner = items[indexRemoved]!;
-    const ci = typeof inner.clientItemId === 'string' ? inner.clientItemId : '';
-    const entry = ci && isReplayObject(evidence[ci]) ? evidence[ci] as Record<string, unknown> : null;
-    if (entry && Array.isArray(entry.stagingChunkIds)) {
-      for (const id of entry.stagingChunkIds) if (typeof id === 'string') removedStaging.add(id);
+  const removed = classification.removed;
+  const kept = classification.kept;
+  let mode: ReplayDeletionPlan['mode'] = 'none';
+  if (kept.length === 0) {
+    if (classification.audit.length > 0) {
+      // 存在非删除致 schema 坏项且无存活项：逐项剔除后保留原项于 dead/，不伪造 deleted_target_skipped。
+      mode = 'invalid';
+    } else if (removed.length > 0) {
+      mode = 'all';
     }
+  } else if (removed.length > 0
+    || classification.audit.length > 0
+    || classification.prunedDetailIndices.length > 0) {
+    mode = 'partial';
   }
-  const mode: ReplayDeletionPlan['mode'] = removed.length === 0
-    ? 'none'
-    : kept.length === 0 ? 'all' : 'partial';
   return {
     mirrorUnavailable: false,
+    scopeGuardIncomplete: false,
     mode,
     removed,
     kept,
     removedCount: removed.length,
-    removedStagingIds: [...removedStaging],
-    liveParentIds,
-    removedSourceIds,
+    removedStagingIds: classification.removedStagingIds,
+    liveParentIds: classification.liveParentIds,
+    removedSourceIds: classification.removedSourceIds,
+    audit: classification.audit,
+    prunedDetailIndices: classification.prunedDetailIndices,
   };
 }
 
@@ -1516,17 +1490,11 @@ function rebuildB1WriteItem(
   delete oldExtraction.requestId;
   prov.extraction = oldExtraction;
   delete prov.requestId;
-  const evidence = Array.isArray(prov.evidence)
-    ? (prov.evidence as unknown[]).filter(isReplayObject).filter((entry) => {
-      const sid = typeof entry.sourceChunkId === 'string' ? entry.sourceChunkId : '';
-      if (sid && removedSourceIds.has(sid)) return false;
-      if (isReplayObject(entry.detailRef)) {
-        const detailSid = typeof entry.detailRef.sourceChunkId === 'string' ? entry.detailRef.sourceChunkId : '';
-        if (detailSid && removedSourceIds.has(detailSid)) return false;
-      }
-      return true;
-    }).map((entry) => cloneReplayJson(entry))
-    : [];
+  const evidence = filterB1WriteEvidence(prov.evidence, removedSourceIds)
+    .map((entry) => cloneReplayJson(entry));
+  if (evidence.length === 0) {
+    throw new LocalLayerError('invalid_outbox_item', 'B1 write evidence 过滤后为空，不应进入 rebatch 子项');
+  }
   prov.evidence = evidence;
   for (const field of ['sourceChunkIds', 'rawChunkIds']) {
     if (Array.isArray(prov[field])) {
@@ -1571,6 +1539,7 @@ function rebuildB1WriteItem(
   prov.evidenceStatus = finalized.evidenceStatus;
   prov.trustScore = finalized.trustScore;
   prov.trustPolicyVersion = finalized.trustPolicyVersion;
+  if (at !== undefined) prov.at = at;
   (prov.extraction as Record<string, unknown>).batchId = newBatchId;
   if (finalized.validFrom !== undefined) item.validFrom = finalized.validFrom;
   const digests = computeWriteItemDigests(item);
@@ -1588,27 +1557,21 @@ function rebuildB1DetailItem(
 ): void {
   const prov = isReplayObject(item.provenance) ? item.provenance as Record<string, unknown> : {};
   item.provenance = prov;
+  const detailSource = typeof prov.sourceChunkId === 'string' ? prov.sourceChunkId : undefined;
+  if (detailSource !== undefined && removedSourceIds.has(detailSource)) {
+    throw new LocalLayerError('invalid_outbox_item', 'B1 detail sourceChunkId 已删，不应进入 rebatch 子项');
+  }
   const originalParents = Array.isArray(item.recordIds)
     ? (item.recordIds as unknown[]).filter((id): id is string => typeof id === 'string')
     : [];
   const live = liveParents ?? originalParents;
   item.recordIds = [...live];
   item.requestId = newRequestId;
-  const deadParents = new Set(originalParents.filter((id) => !live.includes(id)));
-  const keepEntry = (entry: unknown): entry is Record<string, unknown> => {
-    if (!isReplayObject(entry)) return false;
-    const recordId = typeof entry.recordId === 'string' ? entry.recordId : '';
-    if (recordId && deadParents.has(recordId)) return false;
-    const sid = typeof entry.sourceChunkId === 'string' ? entry.sourceChunkId : '';
-    if (sid && removedSourceIds.has(sid)) return false;
-    return true;
-  };
-  let spans = Array.isArray(prov.spans)
-    ? (prov.spans as unknown[]).filter(keepEntry).map((entry) => cloneReplayJson(entry))
-    : [];
-  let refs = Array.isArray(prov.evidenceRefs)
-    ? (prov.evidenceRefs as unknown[]).filter(keepEntry).map((entry) => cloneReplayJson(entry))
-    : [];
+  const liveSet = new Set(live);
+  let spans = filterDetailSpanEntries(prov.spans, liveSet, removedSourceIds)
+    .map((entry) => cloneReplayJson(entry));
+  let refs = filterDetailSpanEntries(prov.evidenceRefs, liveSet, removedSourceIds)
+    .map((entry) => cloneReplayJson(entry));
   spans = sortDetailSpans(spans) as Array<Record<string, unknown>>;
   refs = sortDetailSpans(refs) as Array<Record<string, unknown>>;
   const actor = isReplayObject(parentBody.actor) ? parentBody.actor : {};
@@ -1647,7 +1610,14 @@ function rebuildB1DetailItem(
   delete prov.extraction;
   delete prov.contentHash;
   delete prov.requestId;
-  computeDetailItemDigests(item);
+  const digests = computeDetailItemDigests(item);
+  // 仅更新既有 digest 字段，避免向 capability schema 引入原本不存在的顶层字段。
+  if (Object.prototype.hasOwnProperty.call(item, 'provenanceDigest')) {
+    item.provenanceDigest = digests.provenanceDigest;
+  }
+  if (Object.prototype.hasOwnProperty.call(item, 'evidenceDigest')) {
+    item.evidenceDigest = digests.evidenceDigest;
+  }
 }
 
 function rebuildLegacyRebatchItem(
@@ -1679,7 +1649,14 @@ function rebuildLegacyRebatchItem(
     const originalParents = Array.isArray(item.recordIds)
       ? (item.recordIds as unknown[]).filter((id): id is string => typeof id === 'string')
       : [];
-    item.recordIds = [...(liveParents ?? originalParents)];
+    const live = liveParents ?? originalParents;
+    item.recordIds = [...live];
+    const liveSet = new Set(live);
+    for (const field of ['spans', 'evidenceRefs']) {
+      if (Array.isArray(prov[field])) {
+        prov[field] = filterDetailSpanEntries(prov[field], liveSet, removedSourceIds);
+      }
+    }
   }
 }
 
@@ -1690,11 +1667,11 @@ function buildDeletionRebatchChildren(
 ): DeletionRebatchChild[] {
   const parentBody = isReplayObject(parent.body) ? parent.body as Record<string, unknown> : {};
   const parentMeta = (isReplayObject(parent.meta) ? parent.meta : {}) as Record<string, unknown>;
-  const allItems = Array.isArray(parentBody.items) ? parentBody.items.filter(isReplayObject) : [];
+  const allItems: unknown[] = Array.isArray(parentBody.items) ? parentBody.items : [];
   const endpoint = parent.endpoint === '/detail' ? 'detail' : 'write';
   const keptEntries = plan.kept
     .map((index) => ({ index, item: allItems[index] }))
-    .filter((entry): entry is { index: number; item: Record<string, unknown> } => Boolean(entry.item));
+    .filter((entry): entry is { index: number; item: Record<string, unknown> } => isReplayObject(entry.item));
   const groups = new Map<'b1' | 'legacy', Array<{ index: number; item: Record<string, unknown> }>>();
   for (const entry of keptEntries) {
     const prov = isReplayObject(entry.item.provenance) ? entry.item.provenance : {};
@@ -1800,9 +1777,12 @@ function buildDeletionRebatchChildren(
     delete nextMeta.ledgerRequestId;
     delete nextMeta.extractionBatchId;
     delete nextMeta.capabilityScope;
+    nextMeta.requestId = newRequestId;
+    nextMeta.batchId = newBatchId;
     nextMeta.rebatch = true;
     if (originAt !== undefined) nextMeta.originCreatedAt = originAt;
     nextMeta.originExplicit = cls === 'b1' ? false : parentMeta.originExplicit === true;
+    if (plan.audit.length > 0) nextMeta.deletionRebatchAudit = plan.audit;
     const keptCis = entries
       .map(({ item }) => item.clientItemId)
       .filter((value): value is string => typeof value === 'string');

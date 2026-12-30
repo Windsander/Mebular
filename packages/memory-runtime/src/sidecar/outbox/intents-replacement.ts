@@ -526,7 +526,8 @@ function deletionChildOf(parent: OutboxItem, child: DeletionRebatchChild): Outbo
     lineageRootId: child.lineageRootId ?? child.id,
     generation: child.generation ?? parent.generation ?? 0,
     splitDepth: child.splitDepth ?? (parent.splitDepth ?? 0) + 1,
-    parentId: parent.id,
+    // 多 (endpoint,cls) sibling 子项各自独立 lineage root，不写 parentId：
+    // 避免既有 enforceSingleExecutableLeaf 把并行兄弟子批按 parentId 归并成单 leaf。
     state: 'active',
     meta: minimizeOutboxValue(child.meta ?? {}) as NonNullable<OutboxItem['meta']>,
   };
@@ -543,7 +544,6 @@ function sameDeletionChildDefinition(a: OutboxItem, b: OutboxItem): boolean {
 
 function sameDeletionChildLineage(a: OutboxItem, b: OutboxItem): boolean {
   return a.lineageRootId === b.lineageRootId
-    && a.parentId === b.parentId
     && a.generation === b.generation
     && a.splitDepth === b.splitDepth
     && a.createdAt === b.createdAt
@@ -559,7 +559,7 @@ export async function replaceForDeletion(
   host: OutboxHost,
   parentId: string,
   children: readonly DeletionRebatchChild[],
-  options: { owner?: string; now?: number } = {},
+  options: { owner?: string; now?: number; audit?: readonly unknown[] } = {},
 ): Promise<DeletionReplacementResult> {
   const now = options.now ?? host.now();
   if (children.length === 0) {
@@ -685,6 +685,10 @@ export async function replaceForDeletion(
             }
             await host.deletionReplacementFault?.('children-written');
             const retired = deletionReplacedParent(current, built.map((child) => child.id), now);
+            if (Array.isArray(options.audit) && options.audit.length > 0) {
+              // 无正文审计（仅 index/clientItemId/reason）：schema 坏项剔除记录随 replaced 父项留档。
+              (retired as unknown as Record<string, unknown>).deletionRebatchAudit = options.audit;
+            }
             await writeJsonAtomic(host.replacedPathFor(current.id), retired);
             await host.removeExecutablePath(parentPath);
             parentRetired = true;

@@ -1461,7 +1461,12 @@ export async function enforceSingleExecutableLeaf(host: OutboxHost, now: number,
       if (typeof item.lineageRootId === 'string' && item.lineageRootId.length > 0) {
         union(item.id, `root\u0000${item.lineageRootId}`);
       }
-      if (typeof item.parentId === 'string') union(item.id, item.parentId);
+      // S2 deletion rebatch：按 (endpoint,cls) 拆出的并行兄弟子批各自独立 lineageRootId，
+      // meta.rebatch=true（§3.4(8)）标记其允许并存；不因历史 parentId 边被合并成单 leaf。
+      const parallelDeletionRebatch = (item.meta as Record<string, unknown> | undefined)?.rebatch === true
+        && typeof item.lineageRootId === 'string'
+        && item.lineageRootId === item.id;
+      if (typeof item.parentId === 'string' && !parallelDeletionRebatch) union(item.id, item.parentId);
       if (typeof item.replacedBy === 'string') union(item.id, item.replacedBy);
       if (typeof item.meta?.replacementOf === 'string') union(item.id, item.meta.replacementOf);
     }

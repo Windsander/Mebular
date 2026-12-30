@@ -75,6 +75,9 @@ process.stdout.write(`${JSON.stringify({
   token,
 })}\n`);
 
+const { getSharedDeletionGuardForDataDir } = await import(`${ROOT}/packages/mcp/src/capability-ledgers.mjs`);
+const { createEmptyGuardState, markNamespaceIncomplete } = await import(`${ROOT}/packages/mcp/src/deletion-ledger.mjs`);
+
 let stopping = false;
 async function shutdown() {
   if (stopping) return;
@@ -86,8 +89,42 @@ async function shutdown() {
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });
 process.stdin.setEncoding('utf8');
+let stdinBuffer = '';
 process.stdin.on('data', (chunk) => {
-  if (chunk.includes('stop')) void shutdown();
+  stdinBuffer += chunk;
+  let index = stdinBuffer.indexOf('\n');
+  while (index >= 0) {
+    const command = stdinBuffer.slice(0, index).trim();
+    stdinBuffer = stdinBuffer.slice(index + 1);
+    if (command === 'stop') {
+      void shutdown();
+      return;
+    }
+    if (command === 'incomplete') {
+      try {
+        const guard = getSharedDeletionGuardForDataDir(home);
+        const ledger = guard.ledger;
+        ledger.refreshIfFileChanged();
+        if (ledger.missing) ledger.initialize(2);
+        let state = createEmptyGuardState(0);
+        for (const domain of ['default', 'user']) {
+          state = markNamespaceIncomplete(state, {
+            domain,
+            reasonCode: 'scope_evidence_lost',
+            now: Date.now() + 3_600_000,
+            markedClock: { 'device-peer': 1 },
+            unresolvedTombstoneIds: [],
+            unresolvedScopeIds: [`sclost:e2e-domain-${domain}`],
+          });
+        }
+        ledger.saveGuardState(state);
+        process.stdout.write(`${JSON.stringify({ event: 'incomplete', ok: true, domains: ['default', 'user'] })}\n`);
+      } catch (error) {
+        process.stdout.write(`${JSON.stringify({ event: 'incomplete', ok: false, error: String(error?.message ?? error) })}\n`);
+      }
+    }
+    index = stdinBuffer.indexOf('\n');
+  }
 });
 process.stdin.resume();
 // keep process alive

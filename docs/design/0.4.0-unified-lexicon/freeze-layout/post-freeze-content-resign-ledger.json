@@ -56,7 +56,7 @@
     {
       "path": "src/memory/MemoryService.ts",
       "baseSha256AtFrozenRuntime": "6b0da4a60d3e22e51959bc948d4003a8fe9ec187d16b858acabcd67a54ede02f",
-      "approvedSha256": "4d3482ddf2deedff3e621f32989ba278d82a40453f0b654fa91f425fec242611",
+      "approvedSha256": "4c99ba6c300c0c196bec130b840779e397c3245a3efc3a60676cd70b204c80a9",
       "slice": "S1",
       "sliceOrder": 2,
       "scopeKind": "core-ts"
@@ -81,7 +81,7 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-ledgers.mjs",
-      "sha256": "5a51201a2110403c4a6a452939669a8e25df0badee57d7e4bb27a9eaba382313",
+      "sha256": "98928b0ec439c795218306cb2e6717fddd0c754c02219b20106cf72ece0a0040",
       "slice": "S1",
       "sliceOrder": 2
     },

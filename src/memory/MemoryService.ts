@@ -3105,11 +3105,7 @@ export class MemoryService {
         }
       }
       if (plan) {
-        try {
-          this.commitDeletionPlan(guard, plan, T0, this.mebular.deviceId);
-        } catch (error) {
-          throw error;
-        }
+        this.commitDeletionPlan(guard, plan, T0, this.mebular.deviceId);
       }
       void deleteDescriptorIndex;
       return { deleted, notFound, internal, newlyDeleted: recordTargets.map((entry) => entry.id), detailsDeleted };

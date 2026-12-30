@@ -1905,7 +1905,7 @@ function _localCreateGuard(dataDir, options = {}) {
     return undefined;
   };
 
-  guard.abortLocalDeletionPlan = function abortLocalDeletionPlan(plan, abortOptions = {}) {
+  guard.abortLocalDeletionPlan = function abortLocalDeletionPlan(plan) {
     if (!isPlainObject(plan)) return undefined;
     const wrapper = ensureLedgerWrapper();
     wrapper.refreshIfFileChanged();
@@ -2171,7 +2171,6 @@ function _localCreateGuard(dataDir, options = {}) {
     if (!pending) return undefined;
     if (pending.done) return undefined;
     const data = isPlainObject(event?.data) ? event.data : {};
-    const nodeId = safeStr(data.nodeId, 256) ?? pending.nodeId;
     const deletionTime = isSafeTime(data.deletionTime) ? data.deletionTime : pending.deletionTime;
     const deviceId = safeStr(event?.author, 256) ?? 'sync';
     if (pending.narrow && !pending.narrow.alreadyCommitted) {
@@ -2819,7 +2818,6 @@ async function executeGuardedCapabilityDelete(payload, context, guardHandle, app
       metadataOverride: { ...(isPlainObject(entry.node.metadata) ? entry.node.metadata : {}), deletedReason: 'record_deleted' },
     })),
   ];
-  const tombstoneBySpec = new Map(tombstoneEntries.map((entry) => [entry.specIndex, entry]));
   const preparedPuts = [];
   const originalPutIds = new Set(updatedPuts.map((node) => node.id));
   const prepareProjections = ({ localEvents }) => {

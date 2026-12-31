@@ -1,10 +1,12 @@
 // Outbox C1.1 permanent-mixed replacement intent 与 recovery。
 import { randomUUID } from 'node:crypto';
 import { readdir, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
+import { fsyncDirectoriesOnce } from './durable-write.js';
 import { type OutboxHost } from './host.js';
 import { isExecutableOutboxState, isRotationIntent, outboxBodyHash } from '../outbox-rotation.js';
-import { isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, stableJson } from './codec.js';
+import { blockedByParentOf, deletionReplacedParent, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, stableJson, withBlockedByParent, withoutBlockedByParent } from './codec.js';
 import { OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxFailureView, type OutboxItem, type OutboxReplacementIntent, type OutboxReplacementResult } from './types.js';
 
@@ -489,3 +491,674 @@ export async function finishReplacementPending(host: OutboxHost, id: string, now
     await rm(pendingPath, { force: true }).catch(() => undefined);
     void now;
   }
+
+/** S2 deletion rebatch 子项定义（由 outbox-replayer 按确定性公式构造）。 */
+export interface DeletionRebatchChild {
+  id: string;
+  requestId: string;
+  endpoint: string;
+  method: 'GET' | 'POST';
+  body: unknown;
+  createdAt: number;
+  expiresAt?: number;
+  meta?: OutboxItem['meta'];
+  lineageRootId?: string;
+  generation?: number;
+  splitDepth?: number;
+}
+
+export interface DeletionReplacementResult {
+  outcome: 'replaced' | 'duplicate' | 'skipped';
+  children: OutboxItem[];
+}
+
+function deletionChildOf(parent: OutboxItem, child: DeletionRebatchChild): OutboxItem {
+  return {
+    version: 1,
+    id: child.id,
+    requestId: child.requestId,
+    endpoint: child.endpoint.startsWith('/') ? child.endpoint : `/${child.endpoint}`,
+    method: child.method,
+    body: minimizeOutboxValue(child.body),
+    createdAt: child.createdAt,
+    ...(typeof child.expiresAt === 'number' && child.expiresAt > 0 ? { expiresAt: child.expiresAt } : {}),
+    attempts: 0,
+    lastAttemptAt: null,
+    lastError: null,
+    lineageRootId: child.lineageRootId ?? child.id,
+    generation: child.generation ?? parent.generation ?? 0,
+    splitDepth: child.splitDepth ?? (parent.splitDepth ?? 0) + 1,
+    // 多 (endpoint,cls) sibling 子项各自独立 lineage root，不写 parentId：
+    // 避免既有 enforceSingleExecutableLeaf 把并行兄弟子批按 parentId 归并成单 leaf。
+    state: 'active',
+    meta: minimizeOutboxValue(child.meta ?? {}) as NonNullable<OutboxItem['meta']>,
+  };
+}
+
+function sameDeletionChildDefinition(a: OutboxItem, b: OutboxItem): boolean {
+  return a.id === b.id
+    && a.requestId === b.requestId
+    && a.endpoint === b.endpoint
+    && a.method === b.method
+    && stableJson(a.body) === stableJson(b.body)
+    && outboxBodyHash(a.body) === outboxBodyHash(b.body);
+}
+
+function sameDeletionChildLineage(a: OutboxItem, b: OutboxItem): boolean {
+  return a.lineageRootId === b.lineageRootId
+    && a.generation === b.generation
+    && a.splitDepth === b.splitDepth
+    && a.createdAt === b.createdAt
+    && a.expiresAt === b.expiresAt;
+}
+
+/**
+ * S2 §3.5 outbox 删除替换崩溃安全状态机（CD-W2-S2-REDESIGN-01 Design A）：
+ *
+ * 持久化 journal（位于 local root 的 deletion-replacement-journal.json，非 outbox 扫描目录）+
+ * 原子 rename(active/<id>.json → replaced/<id>.json) + 双目录 fsync：
+ * 任何进程 SIGKILL / 断电点都不存在同一 id 同时出现在 active/ 与 replaced/ 的窗口。
+ *
+ * 阶段（journal.phase）：
+ *   prepared → children_written → parent_moved → parent_redacted/children_unblocking → 删除 journal entry
+ *
+ * 崩溃恢复真值表（仅按磁盘权威事实判定，journal 为加速/审计提示，过期 phase 绝不误导恢复方向）：
+ *  T1 activeParent 缺失 & replaced 存在（新原子 rename 已过 P2 提交点） → COMMIT（补 redaction + 解 block + 清 journal）
+ *  T2 activeParent 存在 & replaced 已是 deletion_rebatch（旧版 W2–W3 残留） → COMMIT（删 activeParent + 解 block）
+ *  T3 activeParent 存在 & 无 committed deletion_rebatch replaced（P0/P1 窗口） → ABORT（删本次 blocked children，父原样保留可重试）
+ *  T4 activeParent 缺失 & replaced 缺失（孤儿 blocked children） → ABORT/CLEAN（移除孤儿 blocked children，清 journal）
+ */
+export const DELETION_REBATCH_DUPLICATE_ERROR = 'lineage id 同时存在于多个状态目录，拒绝跨状态覆盖';
+
+const DELETION_REPLACE_JOURNAL_FILE = 'deletion-replacement-journal.json';
+
+type DeletionReplaceJournalPhase = 'prepared' | 'children_written' | 'parent_moved' | 'parent_redacted' | 'children_unblocking';
+
+interface DeletionReplaceJournalEntry {
+  parentId: string;
+  childIds: string[];
+  lineageRootId: string;
+  phase: DeletionReplaceJournalPhase;
+  createdAt: number;
+  now: number;
+  audit?: unknown[];
+}
+
+function deletionReplaceJournalPath(host: OutboxHost): string {
+  return join(dirname(host.root), DELETION_REPLACE_JOURNAL_FILE);
+}
+
+function validJournalPhase(value: unknown): value is DeletionReplaceJournalPhase {
+  return value === 'prepared' || value === 'children_written' || value === 'parent_moved'
+    || value === 'parent_redacted' || value === 'children_unblocking';
+}
+
+async function readDeletionReplaceJournal(host: OutboxHost): Promise<Record<string, DeletionReplaceJournalEntry>> {
+  const parsed = await readJsonFile<{ entries?: unknown }>(deletionReplaceJournalPath(host));
+  const out: Record<string, DeletionReplaceJournalEntry> = {};
+  if (!parsed || typeof parsed !== 'object' || !parsed.entries || typeof parsed.entries !== 'object' || Array.isArray(parsed.entries)) {
+    return out;
+  }
+  for (const [key, raw] of Object.entries(parsed.entries as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.parentId !== 'string' || r.parentId.length === 0 || !Array.isArray(r.childIds)
+      || !validJournalPhase(r.phase) || r.childIds.some((id) => typeof id !== 'string' || id.length === 0)) continue;
+    out[r.parentId] = {
+      parentId: r.parentId,
+      childIds: [...new Set(r.childIds as string[])].sort(),
+      lineageRootId: typeof r.lineageRootId === 'string' && r.lineageRootId.length > 0 ? r.lineageRootId : key,
+      phase: r.phase,
+      createdAt: typeof r.createdAt === 'number' ? r.createdAt : Date.now(),
+      now: typeof r.now === 'number' ? r.now : Date.now(),
+      ...(Array.isArray(r.audit) ? { audit: r.audit } : {}),
+    };
+  }
+  return out;
+}
+
+async function writeDeletionReplaceJournalDurable(
+  host: OutboxHost,
+  entries: Record<string, DeletionReplaceJournalEntry>,
+): Promise<void> {
+  const path = deletionReplaceJournalPath(host);
+  const keys = Object.keys(entries);
+  if (keys.length === 0) {
+    await rm(path, { force: true });
+    await fsyncDirectoriesOnce([dirname(path)]).catch(() => undefined);
+    return;
+  }
+  await writeJsonAtomic(path, { version: 1, entries });
+  await fsyncDirectoriesOnce([dirname(path)]).catch(() => undefined);
+}
+
+function withMetaWithoutLineageError(item: OutboxItem, clearAllDeletionErrors: boolean): OutboxItem {
+  const meta = item.meta ? { ...(item.meta as Record<string, unknown>) } : undefined;
+  if (!meta) return item;
+  const err = meta.lineageNormalizationError;
+  const shouldClear = typeof err === 'string'
+    && (err === DELETION_REBATCH_DUPLICATE_ERROR || clearAllDeletionErrors);
+  if (!shouldClear) return item;
+  delete meta.lineageNormalizationError;
+  const next: Record<string, unknown> = { ...(item as unknown as Record<string, unknown>) };
+  if (Object.keys(meta).length === 0) delete next.meta;
+  else next.meta = meta;
+  return next as unknown as OutboxItem;
+}
+
+async function cleanupDeletionReplaceTempFiles(host: OutboxHost, parentId: string): Promise<void> {
+  const prefix = `.rebatch-retired-${parentId}-`;
+  const names = await readdir(host.replacedRoot).catch(() => [] as string[]);
+  for (const name of names) {
+    if (name.startsWith(prefix) && name.endsWith('.tmp')) {
+      await rm(join(host.replacedRoot, name), { force: true }).catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * 不加 exclusive / rotation lock / lineage lock 的内部单父项收口；
+ * 调用方（reconcileDeletionReplacementsUnderLock）负责持 host.exclusive + mutation lock，并按需持有 lineage locks。
+ */
+async function reconcileOneDeletionReplaceParentUnlocked(
+  host: OutboxHost,
+  parentId: string,
+  now: number,
+  journal: Record<string, DeletionReplaceJournalEntry>,
+): Promise<{ unblocked: number; aborted: number; journalDirty: boolean }> {
+  const entry = journal[parentId];
+  const parentPath = host.pathFor(parentId);
+  const replacedPath = host.replacedPathFor(parentId);
+  const activeParent = await readJsonFile<OutboxItem>(parentPath);
+  const replacedParent = await readJsonFile<OutboxItem>(replacedPath);
+  const hasActiveParent = isOutboxItem(activeParent);
+  const hasReplacedFile = isOutboxItem(replacedParent);
+  const replacedReason = hasReplacedFile
+    ? (replacedParent as unknown as { replacedReason?: unknown }).replacedReason : undefined;
+  const replacedIsDeletionCommitted = hasReplacedFile && replacedReason === 'deletion_rebatch';
+
+  // 收集该 parent 下所有带 blockedByParent 的 active 子项及 journal/replacedChildren 声明的 childIds。
+  const activeAll = await host.readRawItems(host.root);
+  const blockedChildrenIds = new Set<string>();
+  for (const item of activeAll) {
+    if (blockedByParentOf(item) === parentId) blockedChildrenIds.add(item.id);
+  }
+  const declaredChildIds = new Set<string>(entry?.childIds ?? []);
+  for (const id of blockedChildrenIds) declaredChildIds.add(id);
+  const replacedChildrenRaw = hasReplacedFile
+    ? (replacedParent as unknown as { replacedChildren?: unknown }).replacedChildren : undefined;
+  if (Array.isArray(replacedChildrenRaw)) {
+    for (const id of replacedChildrenRaw) if (typeof id === 'string' && id.length > 0 && id !== parentId) declaredChildIds.add(id);
+  }
+  const allChildIds = [...declaredChildIds].filter((id) => id !== parentId).sort();
+
+  // T1：原子 rename 已提交（active 无父、replaced 有该父文件）→ COMMIT。
+  // T2：旧版复制写残留（active 父与 replaced 均存在且 replacedReason=deletion_rebatch）→ COMMIT。
+  const commit = (hasReplacedFile && !hasActiveParent && (replacedIsDeletionCommitted || Boolean(entry) || blockedChildrenIds.size > 0))
+    || (hasActiveParent && replacedIsDeletionCommitted);
+
+  let unblocked = 0;
+  let aborted = 0;
+  let journalDirty = false;
+
+  if (!commit) {
+    // T3 / T4：替换未提交或孤儿 blocked children——父若 active 则保持原样可重试，仅清理 blocked children。
+    for (const childId of allChildIds) {
+      if (!blockedChildrenIds.has(childId)) continue;
+      const childPath = host.pathFor(childId);
+      const cur = await readJsonFile<OutboxItem>(childPath);
+      if (isOutboxItem(cur) && blockedByParentOf(cur) === parentId) {
+        await host.removeExecutablePath(childPath);
+        aborted += 1;
+      }
+    }
+    // 旧版曾给未提交的 active 父打上跨目录重复错误 marker 时清除之（其子已清、replaced 未提交，父不再重复）。
+    if (hasActiveParent && !hasReplacedFile) {
+      const cleanedParent = withMetaWithoutLineageError(activeParent as OutboxItem, false);
+      if (cleanedParent !== activeParent) {
+        await writeJsonAtomic(parentPath, cleanedParent);
+      }
+    }
+    await fsyncDirectoriesOnce([host.root]).catch(() => undefined);
+    if (entry) {
+      delete journal[parentId];
+      journalDirty = true;
+    }
+    await cleanupDeletionReplaceTempFiles(host, parentId);
+    return { unblocked, aborted, journalDirty };
+  }
+
+  // COMMIT：active 父必须消失、replaced 必须是已脱敏 `replaced` 记录、children 解除 blocked（并清除替换诱发的 lineageNormalizationError）。
+  if (hasActiveParent) {
+    await host.removeExecutablePath(parentPath);
+  }
+  const effectiveChildIdsForRecord = allChildIds.length > 0
+    ? allChildIds
+    : (Array.isArray(replacedChildrenRaw) ? (replacedChildrenRaw as unknown[]).filter((x): x is string => typeof x === 'string') : []);
+  const replacedNeedsRedact = !hasReplacedFile || !replacedIsDeletionCommitted
+    || (replacedParent as unknown as { state?: unknown }).state !== 'replaced'
+    || (replacedParent && typeof (replacedParent as unknown as { body?: unknown }).body === 'object'
+      && Object.keys(((replacedParent as unknown as { body?: Record<string, unknown> }).body) ?? {}).length > 0);
+  if (hasReplacedFile && replacedNeedsRedact) {
+    const redactedBase = deletionReplacedParent(
+      replacedParent as OutboxItem,
+      effectiveChildIdsForRecord,
+      entry?.now ?? (replacedParent as unknown as { replacedAt?: number }).replacedAt ?? now,
+    );
+    const rec = redactedBase as unknown as Record<string, unknown>;
+    if (entry?.audit && entry.audit.length > 0) rec.deletionRebatchAudit = entry.audit;
+    await writeJsonAtomic(replacedPath, redactedBase);
+  }
+
+  for (const childId of allChildIds) {
+    const childPath = host.pathFor(childId);
+    const child = await readJsonFile<OutboxItem>(childPath);
+    if (!isOutboxItem(child)) continue;
+    let next = withoutBlockedByParent(child);
+    const isDeletionChildMeta = (next.meta as Record<string, unknown> | undefined)?.rebatch === true;
+    next = withMetaWithoutLineageError(next, isDeletionChildMeta);
+    const changed = blockedByParentOf(child) !== undefined || next !== child || JSON.stringify(next.meta ?? null) !== JSON.stringify(child.meta ?? null);
+    if (changed) {
+      await writeJsonAtomic(childPath, next);
+      unblocked += 1;
+    }
+  }
+  await fsyncDirectoriesOnce([host.root, host.replacedRoot]).catch(() => undefined);
+  await cleanupDeletionReplaceTempFiles(host, parentId);
+  if (entry) {
+    delete journal[parentId];
+    journalDirty = true;
+  }
+  return { unblocked, aborted, journalDirty };
+}
+
+/**
+ * 不加任何 exclusive / rotation lock 的内部总收口（供 normalizeLineagesUnlocked 与公共 wrapper 在已持锁上下文调用）。
+ */
+export async function reconcileDeletionReplacementsUnderLock(
+  host: OutboxHost,
+  now = host.now(),
+): Promise<{ unblocked: number; aborted: number }> {
+  const journal = await readDeletionReplaceJournal(host);
+  const activeRaw = await host.readRawItems(host.root);
+  const replacedRaw = await host.readReplacedItems();
+  const parentIds = new Set<string>(Object.keys(journal));
+  for (const item of activeRaw) {
+    const pid = blockedByParentOf(item);
+    if (pid) parentIds.add(pid);
+  }
+  for (const item of replacedRaw) {
+    const r = item as unknown as { replacedReason?: unknown };
+    if (r.replacedReason === 'deletion_rebatch') parentIds.add(item.id);
+  }
+
+  let unblocked = 0;
+  let aborted = 0;
+  let journalDirty = false;
+  const owner = `del_reconcile_${randomUUID()}`;
+
+  for (const parentId of [...parentIds].sort()) {
+    const entry = journal[parentId];
+    const lineageRoots = new Set<string>([entry?.lineageRootId ?? parentId]);
+    for (const c of activeRaw) {
+      if (blockedByParentOf(c) === parentId || c.id === parentId) {
+        lineageRoots.add(c.lineageRootId ?? c.id);
+        if (entry?.childIds.includes(c.id)) lineageRoots.add(c.id);
+      }
+    }
+    if (entry) for (const cid of entry.childIds) lineageRoots.add(cid);
+    const roots = [...lineageRoots];
+    const result = await host.withLineageLocks(roots, owner, now, async () =>
+      reconcileOneDeletionReplaceParentUnlocked(host, parentId, now, journal));
+    unblocked += result.unblocked;
+    aborted += result.aborted;
+    if (result.journalDirty) journalDirty = true;
+  }
+
+  // 兼容旧版已解 block 但残留 lineageNormalizationError 的子项：仅当该 child.id 明确出现在某 deletion_rebatch replaced 父的
+  // replacedChildren 中且 active 无同名父文件冲突时清除替换诱发的错误栅栏。
+  const committedChildIds = new Set<string>();
+  for (const item of replacedRaw) {
+    const r = item as unknown as { replacedReason?: unknown; replacedChildren?: unknown };
+    if (r.replacedReason === 'deletion_rebatch' && Array.isArray(r.replacedChildren)) {
+      for (const id of r.replacedChildren) if (typeof id === 'string') committedChildIds.add(id);
+    }
+  }
+  if (committedChildIds.size > 0) {
+    const afterActive = await host.readRawItems(host.root);
+    for (const item of afterActive) {
+      if (!committedChildIds.has(item.id)) continue;
+      const err = (item.meta as Record<string, unknown> | undefined)?.lineageNormalizationError;
+      if (err !== DELETION_REBATCH_DUPLICATE_ERROR) continue;
+      await host.withLineageLocks([item.lineageRootId ?? item.id], owner, now, async () => {
+        const cur = await readJsonFile<OutboxItem>(host.pathFor(item.id));
+        if (!isOutboxItem(cur)) return;
+        const cleaned = withMetaWithoutLineageError(cur, false);
+        if (cleaned !== cur) {
+          await writeJsonAtomic(host.pathFor(item.id), cleaned);
+          host.lineagesNormalized = false;
+        }
+      });
+    }
+  }
+
+  if (journalDirty) await writeDeletionReplaceJournalDurable(host, journal);
+  return { unblocked, aborted };
+}
+
+/**
+ * S2 §3.5 outbox 原子替换：journal → 写 blocked children → 原子 rename 父到 replaced/ + 双目录 fsync
+ * → 原子覆盖脱敏 replaced 父 → 原子解子 block → 清 journal。
+ * 任何 SIGKILL 窗口均无 active/replaced 同 id 双文件、无父子同时可租、无永久 lineageNormalizationError。
+ */
+export async function replaceForDeletion(
+  host: OutboxHost,
+  parentId: string,
+  children: readonly DeletionRebatchChild[],
+  options: { owner?: string; now?: number; audit?: readonly unknown[] } = {},
+): Promise<DeletionReplacementResult> {
+  const now = options.now ?? host.now();
+  if (children.length === 0) {
+    throw new LocalLayerError('invalid_outbox_item', 'deletion rebatch 需要至少一个 child');
+  }
+  const ids = new Set<string>();
+  for (const child of children) {
+    if (!OUTBOX_ITEM_RE.test(child.id) || child.id === parentId || ids.has(child.id)) {
+      throw new LocalLayerError('invalid_outbox_item', 'deletion rebatch child id 非法或重复');
+    }
+    ids.add(child.id);
+  }
+  return host.exclusive(async () => {
+    if (host.recoveryBlockedFlag) return { outcome: 'skipped', children: [] };
+    await host.init();
+    const mutationOwner = `deletion_replace_mut_${randomUUID()}`;
+    try {
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', mutationOwner, now);
+    } catch (error) {
+      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+        return { outcome: 'skipped', children: [] };
+      }
+      throw error;
+    }
+    try {
+      if (!host.lineagesNormalized) {
+        const report = await host.normalizeLineagesUnlocked(now);
+        host.assertNormalizationApplied(report);
+      }
+      let activeParent = await readJsonFile<OutboxItem>(host.pathFor(parentId));
+      // 若存在本父项上次未完成 journal，先在锁内幂等收口再判定。
+      {
+        const preJournal = await readDeletionReplaceJournal(host);
+        if (preJournal[parentId]) {
+          await host.withLineageLocks([preJournal[parentId]!.lineageRootId, parentId], mutationOwner, now, async () => {
+            const journalMap = await readDeletionReplaceJournal(host);
+            const r = await reconcileOneDeletionReplaceParentUnlocked(host, parentId, now, journalMap);
+            if (r.journalDirty) await writeDeletionReplaceJournalDurable(host, journalMap);
+          });
+          activeParent = await readJsonFile<OutboxItem>(host.pathFor(parentId));
+        }
+      }
+      if (!isOutboxItem(activeParent)) {
+        const replacedParent = await readJsonFile<OutboxItem>(host.replacedPathFor(parentId));
+        const replacedChildren = Array.isArray((replacedParent as unknown as { replacedChildren?: unknown })?.replacedChildren)
+          ? ((replacedParent as unknown as { replacedChildren: unknown[] }).replacedChildren.filter((v): v is string => typeof v === 'string'))
+          : [];
+        if (isOutboxItem(replacedParent)
+          && (replacedParent as unknown as { replacedReason?: unknown }).replacedReason === 'deletion_rebatch'
+          && children.every((child) => replacedChildren.includes(child.id))) {
+          const resolved: OutboxItem[] = [];
+          for (const child of children) {
+            const expected = deletionChildOf(replacedParent, child);
+            const existing = await readJsonFile<OutboxItem>(host.pathFor(child.id));
+            if (!isOutboxItem(existing)) return { outcome: 'skipped', children: [] };
+            const unblocked = withoutBlockedByParent(existing);
+            if (blockedByParentOf(existing) !== undefined) {
+              await writeJsonAtomic(host.pathFor(child.id), unblocked);
+            }
+            if (!sameDeletionChildDefinition(unblocked, expected)) {
+              throw new LocalLayerError('outbox_conflict', 'deletion rebatch 已存在 child 与定义不一致');
+            }
+            resolved.push(unblocked);
+          }
+          await fsyncDirectoriesOnce([host.root]).catch(() => undefined);
+          return { outcome: 'duplicate', children: resolved };
+        }
+        return { outcome: 'skipped', children: [] };
+      }
+      const parent = activeParent;
+      if (!isExecutableOutboxState(parent.state)
+        || parent.replacedBy
+        || isReplacementIntent(parent.replacementIntent)
+        || isRotationIntent(parent.rotationIntent)
+        || !host.lifecycleAllows(parent)) {
+        return { outcome: 'skipped', children: [] };
+      }
+      if (options.owner !== undefined) {
+        if (parent.replayLeaseOwner !== options.owner) return { outcome: 'skipped', children: [] };
+        if (typeof parent.replayLeaseUntil === 'number' && parent.replayLeaseUntil <= now) {
+          return { outcome: 'skipped', children: [] };
+        }
+      }
+      const lineageRootId = parent.lineageRootId ?? parent.id;
+      const lineageOwner = `deletion_replace_${randomUUID()}`;
+      try {
+        return await host.withLineageLocks([lineageRootId], lineageOwner, now, async () => {
+          if (!host.lifecycleWorkOpen() || !host.lifecycleAllows(parent)) {
+            return { outcome: 'skipped', children: [] };
+          }
+          const current = await readJsonFile<OutboxItem>(host.pathFor(parentId));
+          if (!isOutboxItem(current) || !isExecutableOutboxState(current.state)
+            || current.replacedBy || !host.lifecycleAllows(current)) {
+            return { outcome: 'skipped', children: [] };
+          }
+          const built = children.map((child) => deletionChildOf(current, child));
+          for (const expected of built) {
+            const existing = await readJsonFile<OutboxItem>(host.pathFor(expected.id));
+            if (isOutboxItem(existing)) {
+              if (!sameDeletionChildDefinition(existing, expected)
+                || !sameDeletionChildLineage(existing, expected)
+                || !isExecutableOutboxState(existing.state)) {
+                throw new LocalLayerError('outbox_conflict', 'deletion rebatch child 定义/lineage 不一致');
+              }
+              continue;
+            }
+            const dead = await readJsonFile<OutboxItem>(host.deadPathFor(expected.id));
+            const replaced = await readJsonFile<OutboxItem>(host.replacedPathFor(expected.id));
+            if (isOutboxItem(dead) || isOutboxItem(replaced)) {
+              throw new LocalLayerError('outbox_conflict', 'deletion rebatch child id 已终态占位');
+            }
+          }
+          const childIds = new Set(built.map((child) => child.id));
+          const remaining = (await host.readItems())
+            .filter((entry) => entry.id !== current.id && !childIds.has(entry.id));
+          const remainingBytes = remaining.reduce((total, entry) => total + itemBytes(entry), 0);
+          const addedBytes = built.reduce((total, entry) => total + itemBytes(withBlockedByParent(entry, current.id)), 0);
+          if (remaining.length + built.length > host.maxItems
+            || remainingBytes + addedBytes > host.maxBytes) {
+            throw new LocalLayerError('outbox_full', 'outbox 无法容纳 deletion rebatch children；原项保持活动');
+          }
+
+          // 预生成脱敏父对象（不落正式 .json 路径）；提交点由 P2 的 rename 决定，脱敏文件为可丢弃优化提示。
+          const retired = deletionReplacedParent(current, built.map((child) => child.id), now);
+          if (Array.isArray(options.audit) && options.audit.length > 0) {
+            (retired as unknown as Record<string, unknown>).deletionRebatchAudit = options.audit;
+          }
+          const stagedTempPath = join(host.replacedRoot, `.rebatch-retired-${current.id}-${randomUUID()}.tmp`);
+          await writeJsonAtomic(stagedTempPath, retired);
+          await fsyncDirectoriesOnce([host.replacedRoot]).catch(() => undefined);
+
+          const journalPath = deletionReplaceJournalPath(host);
+          void journalPath;
+          const journalMap = await readDeletionReplaceJournal(host);
+          const entry: DeletionReplaceJournalEntry = {
+            parentId: current.id,
+            childIds: built.map((child) => child.id).sort(),
+            lineageRootId: lineageRootId,
+            phase: 'prepared',
+            createdAt: now,
+            now,
+            ...(Array.isArray(options.audit) && options.audit.length > 0 ? { audit: options.audit as unknown[] } : {}),
+          };
+          journalMap[current.id] = entry;
+          await writeDeletionReplaceJournalDurable(host, journalMap);
+          await host.deletionReplacementFault?.('journal-prepared');
+
+          let movedToReplaced = false;
+          const parentPath = host.pathFor(current.id);
+          const replacedPath = host.replacedPathFor(current.id);
+          try {
+            // P1：写入带 blockedByParent 的子项（不可租）。
+            for (const child of built) {
+              const childPath = host.pathFor(child.id);
+              const existing = await readJsonFile<OutboxItem>(childPath);
+              if (isOutboxItem(existing)) continue;
+              await writeJsonAtomic(childPath, withBlockedByParent(child, current.id));
+            }
+            await fsyncDirectoriesOnce([host.root]).catch(() => undefined);
+            entry.phase = 'children_written';
+            journalMap[current.id] = { ...entry };
+            await writeDeletionReplaceJournalDurable(host, journalMap);
+            await host.deletionReplacementFault?.('children-written');
+
+            // P2：同文件系统原子 rename——active/<id>.json 消失与 replaced/<id>.json> 出现是同一原子时刻。
+            await rename(parentPath, replacedPath);
+            movedToReplaced = true;
+            await fsyncDirectoriesOnce([host.root, host.replacedRoot]);
+            entry.phase = 'parent_moved';
+            journalMap[current.id] = { ...entry };
+            await writeDeletionReplaceJournalDurable(host, journalMap);
+            await host.deletionReplacementFault?.('parent-moved');
+
+            // P3：原子覆盖脱敏父记录并 fsync。
+            await writeJsonAtomic(replacedPath, retired);
+            await fsyncDirectoriesOnce([host.replacedRoot]);
+            await rm(stagedTempPath, { force: true }).catch(() => undefined);
+            entry.phase = 'parent_redacted';
+            journalMap[current.id] = { ...entry };
+            await writeDeletionReplaceJournalDurable(host, journalMap);
+            await host.deletionReplacementFault?.('parent-replaced');
+
+            // P4：逐子原子解除 blockedByParent（崩溃残留由 reconcile 幂等补齐）。
+            entry.phase = 'children_unblocking';
+            journalMap[current.id] = { ...entry };
+            await writeDeletionReplaceJournalDurable(host, journalMap);
+            for (const child of built) {
+              const childPath = host.pathFor(child.id);
+              const currentChild = await readJsonFile<OutboxItem>(childPath);
+              if (!isOutboxItem(currentChild)) continue;
+              if (blockedByParentOf(currentChild) !== undefined) {
+                await writeJsonAtomic(childPath, withoutBlockedByParent(currentChild));
+              }
+              // 每原子解除一个子项后回调：第 k 次触发即“已解锁 k 个、尚余 N-k 个仍 blocked”的精确中点。
+              await host.deletionReplacementFault?.('children-unblocking');
+            }
+            await fsyncDirectoriesOnce([host.root]);
+
+            // P5：移除 journal entry 并 fsync local root。
+            delete journalMap[current.id];
+            await writeDeletionReplaceJournalDurable(host, journalMap);
+            await host.deletionReplacementFault?.('children-unblocked');
+
+            const finalized: OutboxItem[] = [];
+            for (const child of built) {
+              const stored = await readJsonFile<OutboxItem>(host.pathFor(child.id));
+              finalized.push(isOutboxItem(stored) ? stored : child);
+            }
+            return { outcome: 'replaced', children: finalized };
+          } catch (error) {
+            // 进程内异常（非 SIGKILL）回滚仅限 P2 提交点之前：父仍在 active，移除本次写入的 blocked children 与 journal。
+            if (!movedToReplaced) {
+              for (const childId of built.map((child) => child.id)) {
+                const childPath = host.pathFor(childId);
+                const child = await readJsonFile<OutboxItem>(childPath);
+                if (isOutboxItem(child) && blockedByParentOf(child) === current.id) {
+                  await host.removeExecutablePath(childPath).catch(() => undefined);
+                }
+              }
+              await fsyncDirectoriesOnce([host.root]).catch(() => undefined);
+              const rollbackJournal = await readDeletionReplaceJournal(host);
+              delete rollbackJournal[current.id];
+              await writeDeletionReplaceJournalDurable(host, rollbackJournal).catch(() => undefined);
+              await cleanupDeletionReplaceTempFiles(host, current.id);
+            }
+            throw error;
+          }
+        });
+      } catch (error) {
+        if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+          return { outcome: 'skipped', children: [] };
+        }
+        throw error;
+      }
+    } finally {
+      await host.releaseRotationLock(host.rotationLockPath(), mutationOwner);
+    }
+  });
+}
+
+/**
+ * 启动/replay 前幂等收口 deletion rebatch 的所有窗口（公共入口：持有 host.exclusive + mutation rotation lock）。
+ */
+export async function reconcileDeletionReplacements(
+  host: OutboxHost,
+  now = host.now(),
+): Promise<{ unblocked: number; aborted: number }> {
+  if (host.recoveryBlockedFlag) return { unblocked: 0, aborted: 0 };
+  return host.exclusive(async () => {
+    if (host.recoveryBlockedFlag) return { unblocked: 0, aborted: 0 };
+    await host.init();
+    const owner = `del_rec_main_${randomUUID()}`;
+    try {
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', owner, now);
+    } catch (error) {
+      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') {
+        return { unblocked: 0, aborted: 0 };
+      }
+      throw error;
+    }
+    try {
+      return await reconcileDeletionReplacementsUnderLock(host, now);
+    } finally {
+      await host.releaseRotationLock(host.rotationLockPath(), owner).catch(() => undefined);
+    }
+  });
+}
+
+/** 原子写入独立 quarantine dead 记录后移除 active 原子批（不建 needsFinalize marker、不清 extraction）。 */
+export async function retireQuarantinedOutboxBatch(
+  host: OutboxHost,
+  originalId: string,
+  quarantineRecords: readonly OutboxItem[],
+  options: { owner?: string; now?: number } = {},
+): Promise<boolean> {
+  const now = options.now ?? host.now();
+  return host.exclusive(async () => {
+    if (host.recoveryBlockedFlag) return false;
+    await host.init();
+    const owner = `quar_retire_${randomUUID()}`;
+    try {
+      await host.acquireRotationLock(host.rotationLockPath(), 'mutation', owner, now);
+    } catch (error) {
+      if (error instanceof LocalLayerError && error.code === 'rotation_lock_held') return false;
+      throw error;
+    }
+    try {
+      const activePath = host.pathFor(originalId);
+      const current = await readJsonFile<OutboxItem>(activePath);
+      if (!isOutboxItem(current)) return false;
+      if (options.owner !== undefined && current.replayLeaseOwner !== options.owner) return false;
+      const roots = [...new Set(quarantineRecords.map((q) => q.id).concat([current.lineageRootId ?? current.id]))];
+      return await host.withLineageLocks(roots, owner, now, async () => {
+        for (const rec of quarantineRecords) {
+          await writeJsonAtomic(host.deadPathFor(rec.id), rec);
+        }
+        await fsyncDirectoriesOnce([host.deadRoot]);
+        await rm(activePath, { force: true });
+        await fsyncDirectoriesOnce([host.root]);
+        return true;
+      });
+    } finally {
+      await host.releaseRotationLock(host.rotationLockPath(), owner).catch(() => undefined);
+    }
+  });
+}

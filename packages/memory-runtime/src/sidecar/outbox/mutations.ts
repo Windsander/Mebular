@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { ensurePrivateDir, readJsonFile, writeJsonAtomic } from '../atomic-json.js';
 import { type OutboxHost } from './host.js';
 import { OUTBOX_LINEAGE_LOCKS_DIR, isExecutableOutboxState, isRotationIntent } from '../outbox-rotation.js';
-import { isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
+import { blockedByParentOf, isAmbiguousItem, isOutboxItem, isReplacementIntent, itemBytes, minimizeOutboxValue, revivalIntentOf, sameEnqueueDefinition } from './codec.js';
 import { type LineageNormalizationResult, hasLegacyLineageMetadata, normalizeLineageMembers } from './lineage.js';
 import { LINEAGE_LOCK_WAIT_MS, OUTBOX_ITEM_RE, OUTBOX_MAX_QUEUE_MS } from './paths.js';
 import { ensureOutboxIndexLocked, finalizeOutboxIndexAfterOwnWrite, indexHasLineageReference, indexPendingChildParent, indexPendingHit, indexStats, invalidateOutboxIndex, observeOutboxIndexPostLock, observeOutboxIndexPreLock, openOutboxStateVersionReader, readOutboxStateVersionSync, rememberActiveItem } from './state-index.js';
@@ -17,6 +17,7 @@ import { hashNormalizeBeforeContent, NormalizeJournalWriter, normalizeMaterializ
 import { createTransientLineageLockBatch, disposeTransientLineageLockBatch, pidAlive } from './locks.js';
 import { LocalLayerError, type OutboxEnqueueInput, type OutboxEnqueueResult, type OutboxFailureView, type OutboxItem } from './types.js';
 import { maintenanceLeaseFreshForOutbox, recoverReintentsUnderMutationLock } from './reintent.js';
+import { reconcileDeletionReplacementsUnderLock } from './intents-replacement.js';
 
 export function setRecoveryBlocked(host: OutboxHost, blocked: boolean): void {
     host.recoveryBlockedFlag = blocked;
@@ -683,6 +684,7 @@ export async function normalizeLineagesUnlocked(host: OutboxHost, now: number): 
     blocked: number;
     errors: Array<{ lineageRootId: string; error: string }>;
   }> {
+    await reconcileDeletionReplacementsUnderLock(host, now);
     const diagnostic = createNormalizeDiagnostic();
     try {
       return await normalizeLineagesUnlockedInternal(host, now, diagnostic);
@@ -1099,6 +1101,7 @@ export function hasExecutionFence(host: OutboxHost, item: OutboxItem): boolean {
 export function isNonExecutableItem(host: OutboxHost, item: OutboxItem): boolean {
     return !isExecutableOutboxState(item.state)
       || Boolean(item.replacedBy)
+      || blockedByParentOf(item) !== undefined
       || host.hasExecutionFence(item);
   }
 
@@ -1460,9 +1463,16 @@ export async function enforceSingleExecutableLeaf(host: OutboxHost, now: number,
       if (typeof item.lineageRootId === 'string' && item.lineageRootId.length > 0) {
         union(item.id, `root\u0000${item.lineageRootId}`);
       }
-      if (typeof item.parentId === 'string') union(item.id, item.parentId);
+      // S2 deletion rebatch：按 (endpoint,cls) 拆出的并行兄弟子批各自独立 lineageRootId，
+      // meta.rebatch=true（§3.4(8)）标记其允许并存；不因历史 parentId 边被合并成单 leaf。
+      const parallelDeletionRebatch = (item.meta as Record<string, unknown> | undefined)?.rebatch === true
+        && typeof item.lineageRootId === 'string'
+        && item.lineageRootId === item.id;
+      if (typeof item.parentId === 'string' && !parallelDeletionRebatch) union(item.id, item.parentId);
       if (typeof item.replacedBy === 'string') union(item.id, item.replacedBy);
-      if (typeof item.meta?.replacementOf === 'string') union(item.id, item.meta.replacementOf);
+      if (typeof item.meta?.replacementOf === 'string' && !parallelDeletionRebatch) {
+        union(item.id, item.meta.replacementOf);
+      }
     }
     const groups = new Map<string, OutboxItem[]>();
     for (const item of active) {

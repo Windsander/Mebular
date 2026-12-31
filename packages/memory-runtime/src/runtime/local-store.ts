@@ -300,9 +300,18 @@ export class RuntimeLocalStore {
     return this.exclusive(async () => {
       await this.ensureStagingLoaded();
       const before = this.staging.length;
+      const previous = this.staging;
       this.staging = this.staging.filter((entry) => !target.has(entry.chunk.id));
       const removed = before - this.staging.length;
-      if (removed > 0) await this.writeStagingAtomic();
+      if (removed > 0) {
+        try {
+          await this.writeStagingAtomic();
+        } catch (error) {
+          // §3.3：写失败必须回滚内存 staging，不能让内存与磁盘 JSONL 分裂。
+          this.staging = previous;
+          throw error;
+        }
+      }
       return removed;
     });
   }

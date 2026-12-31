@@ -29,6 +29,10 @@ export interface OutboxHost {
   readonly sleep: (ms: number) => Promise<void>;
   readonly rotationFault?: (phase: OutboxRotationPhase) => void | Promise<void>;
   readonly replacementFault?: (phase: OutboxReplacementPhase) => void | Promise<void>;
+  /** S2 deletion rebatch 原子替换故障注入点（可选；用于崩溃/恢复测试）。 */
+  readonly deletionReplacementFault?: (
+    phase: 'journal-prepared' | 'children-written' | 'parent-moved' | 'parent-replaced' | 'children-unblocking' | 'children-unblocked',
+  ) => void | Promise<void>;
   readonly replayLeaseFault?: (phase: 'after-lineage-lock') => void | Promise<void>;
   readonly rotationLockFault?: (phase: 'stale-observed' | 'reclaim-guard-acquired') => void | Promise<void>;
   readonly restoreFault?: (phase: 'link' | 'fallback-read' | 'fallback-write') => void | Promise<void>;

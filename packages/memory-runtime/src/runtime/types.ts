@@ -543,3 +543,85 @@ export type CandidateRecord =
       tags?: string[];
       relatedTo?: string[];
     };
+
+// ---------- 0.4 W2 S2 deletion mirror / extraction batch ledger 本地只读视图类型 ----------
+
+/** sidecar 本地删除账本镜像的可用/不完整状态（与 capability 侧同口径）。 */
+export type DeletionLedgerState =
+  | 'healthy'
+  | 'incomplete_scope_guard'
+  | 'origin_incomplete'
+  | 'unavailable';
+
+export interface SidecarDeletionMirrorOptions {
+  /** sidecar dataDir（`<home>/memory-runtime`），与 capability 删除账本同目录。 */
+  dataDir: string;
+  now?: () => number;
+}
+
+export interface SidecarDeletionMirrorStats {
+  available: boolean;
+  missing: boolean;
+  reason: string | null;
+  ledgerState: DeletionLedgerState;
+  ledgerPath: string;
+  guardStatePath: string;
+  rows: number;
+  views: number;
+  pendingViews: number;
+  statKey: string;
+  guardStatKey: string;
+  refreshCount: number;
+}
+
+/** extraction 删除批账本行（无正文/路径/凭据；仅稳定 ID/状态/时间）。 */
+export interface ExtractionBatchLedgerEntry {
+  batchId: string;
+  extractionId?: string;
+  status: 'pending' | 'completed' | 'failed';
+  createdAt: number;
+  updatedAt: number;
+  reason?: string;
+  requestIds?: string[];
+  stagingChunkIds?: string[];
+}
+
+export interface ExtractionBatchLedgerRow extends ExtractionBatchLedgerEntry {
+  recordType: 'extraction_batch';
+  ledgerVersion: 1;
+  event: 'batch_upsert' | 'batch_settled' | 'batch_failed';
+  seq: number;
+  prevHash: string;
+  checksum: string;
+}
+
+export interface ExtractionBatchLedgerPendingView {
+  batchId: string;
+  extractionId?: string;
+  status: 'pending';
+  createdAt: number;
+  updatedAt: number;
+  reason?: string;
+  requestIds?: string[];
+  stagingChunkIds?: string[];
+}
+
+export interface ExtractionBatchLedgerStats {
+  available: boolean;
+  missing: boolean;
+  reason: string | null;
+  filePath: string;
+  rows: number;
+  batches: number;
+  pending: number;
+  statKey: string;
+  refreshCount: number;
+}
+
+export interface ExtractionBatchLedgerOptions {
+  /** sidecar dataDir；文件固定 `<dataDir>/extraction-batch-ledger.jsonl`。 */
+  dataDir?: string;
+  /** 测试/嵌入覆盖；缺省使用 dataDir 下的固定文件名。 */
+  filePath?: string;
+  now?: () => number;
+}

@@ -82,6 +82,8 @@ export interface SettlementRuntimeOptions {
     [key: string]: unknown;
   };
   now?: () => number;
+  /** S2：删除 mirror / extraction batch ledger 固定数据目录（与 capability 账本同目录）。 */
+  deletionDataDir?: string;
   replayerIntervalMs?: number;
   autoStartReplayer?: boolean;
   localMaintenanceIntervalMs?: number;
@@ -501,6 +503,7 @@ export class SettlementRuntime {
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
       ...(options.dependencies ? { dependencies: options.dependencies } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.deletionDataDir ? { deletionDataDir: options.deletionDataDir } : {}),
     };
     this.ingest = new IngestService(ingestOptions);
     this.objects = new MemoryObjectService({
@@ -564,6 +567,15 @@ export class SettlementRuntime {
     this.replayer = new OutboxReplayer({
       outbox: options.local.outbox,
       client: options.client,
+      deletionMirror: this.ingest.deletionMirror,
+      onDeletionRebatchPrepare: (parent, children, removedStagingIds) => (
+        this.ingest.persistDeletionRebatchJob(parent, children, removedStagingIds)
+      ),
+      onDeletionRebatchAbort: (parent) => this.ingest.abortDeletionRebatchJob(parent.id),
+      onDeletionRebatch: (parent, children, removedStagingIds) => (
+        this.ingest.applyDeletionRebatch(parent, children, removedStagingIds)
+      ),
+      onDeletionSettled: (item) => this.ingest.finalizeDeletedOutbox(item),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.replayerIntervalMs !== undefined ? { intervalMs: options.replayerIntervalMs } : {}),
@@ -661,7 +673,30 @@ export class SettlementRuntime {
     await this.flushPolicy();
     // 先让 replayer 在 finalize 仍可用时完成有界 flush，再关闭收口入口。
     await this.replayer.stop({ flushMs: 2000 });
+    // S2 stop() drain：有界等待 replayer draining 收口（in-flight/renew/unregister），
+    // 同时保持 operator stop 在永久 gate 下仍有界返回（超时保留 draining 语义）。
+    if (this.replayer.draining) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        this.replayer.waitForDrain().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 250);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
     this.ingest.stop();
+  }
+
+  /** S2 §4.3 `/deletions/query` 转发（host token 路由；Q7 回落由 ingest 处理）。 */
+  queryDeletionsForHttp(body: unknown): Promise<{
+    status: number;
+    data: unknown;
+    warnings: string[];
+    degraded: boolean;
+  }> {
+    return this.ingest.queryDeletionsForHttp(body);
   }
 
   get degraded(): boolean {

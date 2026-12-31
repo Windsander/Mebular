@@ -201,7 +201,7 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-ledgers.mjs",
-      "sha256": "71ecd92628a610162f97ee36574d33599e0c90d3861d595839f6e3dfb7ae50ec",
+      "sha256": "dded73e5674664c084dc7fc0c323de2d431a8cd188b7d8c293c0de683580ad0e",
       "slice": "S1",
       "sliceOrder": 2
     },
@@ -243,7 +243,7 @@
     },
     {
       "path": "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
-      "sha256": "9e8a2c98bfd83eab98b17cde6179e0fe790915b293d1e1f59af5c9cd77a48b0f",
+      "sha256": "ee7b0fc2357736d4c45f8fdd8c4b28cf3ffdd952db5328894ed5b16b3e030f49",
       "slice": "S2",
       "sliceOrder": 3
     },
@@ -255,7 +255,7 @@
     },
     {
       "path": "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs",
-      "sha256": "e4d13242b754f4e07fa3515a68a28c97939d70244a1db2f5b7e3536a40cc3b98",
+      "sha256": "1028b243453a093b10ebecf96f3e596f5b1e44a5eaca3b79db74b6f6820bebab",
       "slice": "S2",
       "sliceOrder": 3
     },
@@ -267,49 +267,49 @@
     },
     {
       "path": "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
-      "sha256": "45f99d8629bfd59af9afc35f70907f6e96e14713671dbe9f29fa852bfe6bb480",
+      "sha256": "365bdcff94cefd8e7fd7f410d924a1b6a921d662b2f5fcb9b1f8f1a1f07854b6",
       "slice": "S2",
       "sliceOrder": 3
     },
     {
       "path": "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs",
-      "sha256": "ddc783db62632feca83e77650e345c1105233234cdd19779c1f87d365f3cc195",
+      "sha256": "c95e2161fc872c1bee198d2f75b4fe3ede370e4fc90e9dae7738d72c271ec3cc",
       "slice": "S3",
       "sliceOrder": 4
     },
     {
       "path": "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
-      "sha256": "e93939dfaa8b7bc1cc8e3de5a1434482b089857f5d0642c7ba5909e5abd0b6e1",
+      "sha256": "a341cdc81a2ca00f07671dd9cbfd44935d0e569864e50cb7229a4dd1b75e701c",
       "slice": "S2",
       "sliceOrder": 3
     },
     {
       "path": "tests/integration/w2-deletion/helpers/w2-plugin-child.mjs",
-      "sha256": "88fed2a48eae8d7109958be2a45496190872ac809439ccecba6edaa4501cc03b",
+      "sha256": "79ebe87a39980f28d46ee7d93d5b6f8c877e7f6816e44d7dd00ff7f8528e2272",
       "slice": "S3",
       "sliceOrder": 4
     },
     {
       "path": "tests/integration/w2-deletion/helpers/w2-sidecar-child.mjs",
-      "sha256": "66080bf23b67ba9a9f3126669f6f179f8242e9108598fd7071b1473beb352d79",
+      "sha256": "a86a30d475c390819c4e5bd9307686e8ce0ba8deae823943b5695e42be653fd6",
       "slice": "S2",
       "sliceOrder": 3
     },
     {
       "path": "tests/mcp/b1-sync-deletion-guard.test.mjs",
-      "sha256": "1cd870e6d897eed8af917f1c162a9c1c568f5b27cf202702737a9bc45a1e6f24",
+      "sha256": "994c3927af690e0aef068b54b7eebb2339c6adc47db89dfa5c71028733a00a6e",
       "slice": "S1",
       "sliceOrder": 2
     },
     {
       "path": "tests/mcp/capability-deletion-reliability.test.mjs",
-      "sha256": "c4187194478cba5bbdb6b36707e48be010197f258c9189b79862533a63c514b9",
+      "sha256": "437be3409d569d71f83b220968983177a58142c05fed44fe756840544af3d10c",
       "slice": "S1",
       "sliceOrder": 2
     },
     {
       "path": "tests/mcp/deletion-ledger-core.test.mjs",
-      "sha256": "47cef967e011851d55781c99ecae12ef179f472d8e137c8d2c3c1f3fce25fbbe",
+      "sha256": "1b6bbb0c284382adaa44f5a61e22e7265af3206e5f367a143b6c08162f24328c",
       "slice": "S0",
       "sliceOrder": 1
     },
@@ -321,7 +321,7 @@
     },
     {
       "path": "tests/opencode-plugin/b1-extraction-runtime.test.mjs",
-      "sha256": "682171bb06cda94d1228e6864a9c650d72a82ee2849b951d5476d391bf9aa312",
+      "sha256": "66cec56382faad688254a1d0f761e574da5552770d6afff89e32526636029a04",
       "slice": "S3",
       "sliceOrder": 4
     }

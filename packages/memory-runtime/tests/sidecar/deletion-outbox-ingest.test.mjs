@@ -971,7 +971,9 @@ describe('G1 P1-1 outbox partial 409 fixpoint and schema audit', () => {
     expect(JSON.stringify(replaced)).not.toContain('DO_NOT_LEAK_BODY');
     const auditFile = join(outboxRoot, 'deletion-rebatch-audit.jsonl');
     expect(existsSync(auditFile)).toBe(true);
-    expect(statSync(auditFile).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect(statSync(auditFile).mode & 0o777).toBe(0o600);
+    }
     const auditText = readFileSync(auditFile, 'utf8');
     expect(auditText).not.toContain('DO_NOT_LEAK_BODY');
     const auditRecord = JSON.parse(auditText.trim().split('\n')[0]);

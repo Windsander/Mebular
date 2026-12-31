@@ -594,7 +594,7 @@ describe('spool delivery state machine', () => {
     const entry = writeEntry(spool, makeEntry('ses_qpost', 'post rename failure'));
     const originalChmod = spool.chmodFile.bind(spool);
     spool.chmodFile = (file, mode) => {
-      if (String(file).includes('/quarantine/')) {
+      if (String(file).replace(/\\/g, '/').includes('/quarantine/')) {
         const error = new Error('injected quarantine chmod EIO');
         error.code = 'EIO';
         throw error;
@@ -635,7 +635,7 @@ describe('spool delivery state machine', () => {
     spool.chmodFile = originalChmod;
     const originalFsyncDir = spool.fsyncDir.bind(spool);
     spool.fsyncDir = (dirPath = spool.dir) => {
-      if (String(dirPath).includes('/quarantine')) {
+      if (String(dirPath).replace(/\\/g, '/').includes('/quarantine')) {
         const error = new Error('injected quarantine dir fsync EIO');
         error.code = 'EIO';
         throw error;

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // W2 S2 e2e helper: real memory-runtime sidecar child process via startSidecar.
 // 使用真实磁盘/MCP capability HTTP/outbox/staging/replayer；stdout ready 行 + stdin 控制命令。
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 
 const ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
@@ -21,7 +22,7 @@ if (!home || !capabilityUrl || !capabilityToken) {
 }
 mkdirSync(home, { recursive: true, mode: 0o700 });
 
-const { startSidecar } = await import(`${ROOT}/packages/memory-runtime/dist/sidecar/main.js`);
+const { startSidecar } = await import(pathToFileURL(join(ROOT, 'packages', 'memory-runtime', 'dist', 'sidecar', 'main.js')).href);
 
 const handle = await startSidecar({
   home,

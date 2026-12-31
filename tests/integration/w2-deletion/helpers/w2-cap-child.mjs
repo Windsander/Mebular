@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // W2 S2 e2e helper: real MCP capability (Mebular + MemoryService + startHttpServer) child process.
 // 使用真实磁盘/密钥/HTTP；仅通过 stdout 一行 JSON 报告 ready，无 mock。
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 
@@ -22,9 +22,9 @@ mkdirSync(home, { recursive: true, mode: 0o700 });
 process.env.MEBULAR_CLOUD_ROOT = join(home, 'cloud');
 process.env.MEBULAR_HOME = home;
 
-const { IdentityManager, Mebular, MemoryService } = await import(`${ROOT}/dist/index.js`);
-const { startHttpServer } = await import(`${ROOT}/packages/mcp/src/serve.mjs`);
-const { readCapabilityToken } = await import(`${ROOT}/packages/mcp/src/memory-runtime-token.mjs`);
+const { IdentityManager, Mebular, MemoryService } = await import(pathToFileURL(join(ROOT, 'dist', 'index.js')).href);
+const { startHttpServer } = await import(pathToFileURL(join(ROOT, 'packages', 'mcp', 'src', 'serve.mjs')).href);
+const { readCapabilityToken } = await import(pathToFileURL(join(ROOT, 'packages', 'mcp', 'src', 'memory-runtime-token.mjs')).href);
 
 const master = await new IdentityManager().generateUserMasterKey();
 const app = new Mebular({
@@ -75,8 +75,8 @@ process.stdout.write(`${JSON.stringify({
   token,
 })}\n`);
 
-const { getSharedDeletionGuardForDataDir } = await import(`${ROOT}/packages/mcp/src/capability-ledgers.mjs`);
-const { createEmptyGuardState, markNamespaceIncomplete } = await import(`${ROOT}/packages/mcp/src/deletion-ledger.mjs`);
+const { getSharedDeletionGuardForDataDir } = await import(pathToFileURL(join(ROOT, 'packages', 'mcp', 'src', 'capability-ledgers.mjs')).href);
+const { createEmptyGuardState, markNamespaceIncomplete } = await import(pathToFileURL(join(ROOT, 'packages', 'mcp', 'src', 'deletion-ledger.mjs')).href);
 
 let stopping = false;
 async function shutdown() {

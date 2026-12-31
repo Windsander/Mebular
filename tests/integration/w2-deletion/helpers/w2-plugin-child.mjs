@@ -2,7 +2,8 @@
 // W2 S3 e2e helper: real opencode-plugin controller child process with real
 // on-disk spool and HTTP delivery to a real sidecar (which talks to a real
 // capability). No mock transport; stdin JSON commands drive enqueue/deliver.
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
@@ -23,13 +24,13 @@ if (!home || !runtimeUrl) {
 }
 mkdirSync(home, { recursive: true, mode: 0o700 });
 
-const { createController } = await import(`${ROOT}/packages/opencode-plugin/index.js`);
+const { createController } = await import(pathToFileURL(join(ROOT, 'packages', 'opencode-plugin', 'index.js')).href);
 const {
   B1_SPOOL_TTL_MS,
   computeBatchIdentity,
   enrichChunksWithSourceIds,
   prepareBatchChunks,
-} = await import(`${ROOT}/packages/opencode-plugin/extraction-spool.js`);
+} = await import(pathToFileURL(join(ROOT, 'packages', 'opencode-plugin', 'extraction-spool.js')).href);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ctx = {

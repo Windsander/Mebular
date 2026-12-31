@@ -1132,8 +1132,9 @@ function _localCreateGuard(dataDir, options = {}) {
   }
 
   function computeRebuildFromSources(instance, nodes, events) {
-    const list = Array.isArray(nodes) ? nodes : [];
-    const evs = Array.isArray(events) ? events : [];
+    if (!Array.isArray(nodes) || !Array.isArray(events)) throw new Error('dual source malformed');
+    const list = nodes;
+    const evs = events;
     const prior = instance.loadGuardState();
     const liveNodeIds = new Set(
       list.filter((n) => isPlainObject(n) && typeof n.id === 'string' && !isSafeTime(n.deletedAt)).map((n) => n.id),
@@ -1147,24 +1148,35 @@ function _localCreateGuard(dataDir, options = {}) {
   }
 
   async function recoverCorruptLedger(instance) {
-    let nodes = [];
-    let events = [];
+    let nodes;
+    let events;
     if (storageRef) {
+      if (typeof storageRef.listNodes !== 'function' || typeof storageRef.listEvents !== 'function') {
+        throw new Error('dual source unavailable');
+      }
       const [rawNodes, rawEvents] = await Promise.all([
-        typeof storageRef.listNodes === 'function' ? storageRef.listNodes() : [],
-        typeof storageRef.listEvents === 'function' ? storageRef.listEvents() : [],
+        storageRef.listNodes(),
+        storageRef.listEvents(),
       ]);
-      nodes = Array.isArray(rawNodes) ? rawNodes : [];
-      events = Array.isArray(rawEvents) ? rawEvents : [];
+      if (!Array.isArray(rawNodes) || !Array.isArray(rawEvents)) {
+        throw new Error('dual source malformed');
+      }
+      nodes = rawNodes;
+      events = rawEvents;
     } else {
       const homeDir = path.dirname(resolvedDataDir);
       const parsed = _localParseLocalStoreSync(homeDir);
-      if (parsed.unavailable) throw new Error(parsed.reason || 'dual source unavailable');
+      if (parsed.missing || parsed.unavailable) {
+        throw new Error(parsed.reason || 'dual source unavailable');
+      }
+      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.events)) {
+        throw new Error('dual source malformed');
+      }
       if (parsed.keys && parsed.keys.size > 0) {
         syncVerifier = _localBuildSyncVerifier(parsed.keys, parsed.userMasterPublicKey);
       }
-      nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
-      events = Array.isArray(parsed.events) ? parsed.events : [];
+      nodes = parsed.nodes;
+      events = parsed.events;
     }
     const quarantinePath = instance.quarantineCorrupt();
     if (!quarantinePath) throw new Error('corrupt ledger quarantine failed');
@@ -2566,6 +2578,7 @@ function _localCreateGuard(dataDir, options = {}) {
       if (isPlainObject(scopeMirror)) {
         const trace = traceMetadataAdditiveMirror(scopeMirror, node.id, () => false, verifiedMap);
         if (!trace.traceable) {
+          if (!isPlainClock(node.vectorClock)) throw _localUnavailable();
           const domain = normalizeDomainValue(node.namespace);
           if (domain !== undefined) {
             const raw = scopeMirror;
@@ -2580,7 +2593,7 @@ function _localCreateGuard(dataDir, options = {}) {
               domain,
               reasonCode: 'scope_evidence_lost',
               now: node.deletedAt,
-              markedClock: isPlainObject(node.vectorClock) ? node.vectorClock : {},
+              markedClock: node.vectorClock,
               unresolvedTombstoneIds: [],
               unresolvedScopeIds,
             });

@@ -221,7 +221,9 @@ describe('ExtractionDeletionBatchLedger', () => {
     if (process.platform !== 'win32') {
       expect(statSync(file).mode & 0o777).toBe(0o600);
       chmodSync(file, 0o644);
-      ledger.settleBatch('ext_ok', 'failed', 'deleted_target_skipped');
+    }
+    ledger.settleBatch('ext_ok', 'failed', 'deleted_target_skipped');
+    if (process.platform !== 'win32') {
       expect(statSync(file).mode & 0o777).toBe(0o600);
     }
     expect(ledger.latest('ext_ok')).toMatchObject({ status: 'failed', reason: 'deleted_target_skipped' });

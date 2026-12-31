@@ -151,8 +151,10 @@ describe('deletion ledger store (write-ahead chain, torn tail, migration, query/
       const ledger = createDeletionLedger({ dataDir: dir, now: () => 1000 });
       ledger.initialize(2);
       expect(ledger.ledgerPath).toBe(path.join(dir, 'deletion-ledger.jsonl'));
-      expect((fs.statSync(dir).mode & 0o777)).toBe(0o700);
-      expect((fs.statSync(ledger.ledgerPath).mode & 0o777)).toBe(0o600);
+      if (process.platform !== 'win32') {
+        expect((fs.statSync(dir).mode & 0o777)).toBe(0o700);
+        expect((fs.statSync(ledger.ledgerPath).mode & 0o777)).toBe(0o600);
+      }
       const intent = {
         operationId: 'op1', tombstoneId: 't1', scope: 'record', domain: 'user', reason: 'user_requested', requestedAt: 100,
         origin: { source: 'local' }, targets: [{ targetType: 'record', targetId: 'r1', origin: { domain: 'user', clientItemId: 'ci1', requestIds: ['q1'] } }],
@@ -572,7 +574,9 @@ describe('capability receipt ledger', () => {
       expect(ledger.activePins(120).map((p) => p.pinId)).toEqual(['pin2']);
       expect(ledger.unreleasedPins().map((p) => p.pinId)).toEqual(['pin2']);
       expect(ledger.summary()).toMatchObject({ receiptCount: 3, pinCount: 2, releasedPinCount: 1, unreclaimedPinCount: 1 });
-      expect((fs.statSync(path.join(dir, RECEIPT_LEDGER_FILE)).mode & 0o777)).toBe(0o600);
+      if (process.platform !== 'win32') {
+        expect((fs.statSync(path.join(dir, RECEIPT_LEDGER_FILE)).mode & 0o777)).toBe(0o600);
+      }
       const reread = createCapabilityReceiptLedger({ dataDir: dir });
       reread.refreshIfFileChanged();
       expect(reread.summary()).toMatchObject({ available: true, receiptCount: 3, pinCount: 2 });

@@ -1829,4 +1829,80 @@ describe('G2 repair: old snapshot untraceable tombstone IN (HTTP) and corrupt le
     expect(fs.existsSync(`${ledgerPath3}.corrupt-quarantine`)).toBe(true);
     expect(storageWrites).toBe(0);
   });
+
+  it('M7b 双源缺失/畸形/缺方法：quarantine 之前 fail-closed U，不 quarantine、保留原坏 ledger、query U 且 evaluateDeletion 不 allow', async () => {
+    const expectUnavailableWithoutQuarantine = (guard, ledgerPath, beforeBytes) => {
+      expect(guard.ledger.available).toBe(false);
+      expect(guard.ledger.currentLedgerState()).toBe('unavailable');
+      expect(guard.ledger.rows.some((r) => r.event === 'committed')).toBe(false);
+      expect(guard.queryDeletion({ limit: 10 })).toMatchObject({
+        status: 'unavailable',
+        mode: 'list',
+        ledgerState: 'unavailable',
+        code: 'deletion_ledger_unavailable',
+        matches: [],
+      });
+      expect(guard.queryDeletion({ items: [{ domain: 'user', clientItemId: 'ci-m7b-missing' }] })).toMatchObject({
+        httpStatus: 503,
+        status: 'unavailable',
+        mode: 'guard_check',
+        ledgerState: 'unavailable',
+        code: 'deletion_ledger_unavailable',
+        decisions: [],
+      });
+      expect(guard.evaluateDeletion({ domain: 'user', clientItemId: 'ci-m7b-missing', recordId: 'victim' }, {})).toMatchObject({
+        action: 'unavailable',
+        code: 'deletion_ledger_unavailable',
+        httpStatus: 503,
+        state: 'unavailable',
+      });
+      expect(fs.existsSync(`${ledgerPath}.corrupt-quarantine`)).toBe(false);
+      expect(fs.existsSync(ledgerPath)).toBe(true);
+      expect(fs.readFileSync(ledgerPath).equals(beforeBytes)).toBe(true);
+    };
+
+    // 1) local corrupt ledger with no store.jsonl/store.json (parsed.missing)
+    const dirMissing = await mkdtemp(join(tmpdir(), 'w2-m7b-missing-'));
+    cleanups.push(() => rm(dirMissing, { recursive: true, force: true }));
+    const ledgerPathMissing = corruptChecksumLedger(join(dirMissing, 'memory-runtime'));
+    const beforeMissing = fs.readFileSync(ledgerPathMissing);
+    const guardMissing = getSharedDeletionGuardForDataDir(dirMissing);
+    await guardMissing.prepare();
+    expectUnavailableWithoutQuarantine(guardMissing, ledgerPathMissing, beforeMissing);
+    expect(fs.existsSync(join(dirMissing, 'store.jsonl'))).toBe(false);
+    expect(fs.existsSync(join(dirMissing, 'store.json'))).toBe(false);
+
+    // 2) storageRef listNodes/listEvents returning null or non-array
+    for (const [label, nodesResult, eventsResult] of [
+      ['null', null, null],
+      ['nonarray', {}, []],
+    ]) {
+      const dirBad = await mkdtemp(join(tmpdir(), `w2-m7b-${label}-`));
+      cleanups.push(() => rm(dirBad, { recursive: true, force: true }));
+      const ledgerPathBad = corruptChecksumLedger(join(dirBad, 'memory-runtime'));
+      const beforeBad = fs.readFileSync(ledgerPathBad);
+      let storageWrites = 0;
+      const guardBad = getSharedDeletionGuardForDataDir(dirBad);
+      guardBad.attachStorage({
+        listNodes: async () => nodesResult,
+        listEvents: async () => eventsResult,
+        getCoordinator: () => ({ onCommittedLocalEvents: () => () => {} }),
+        putNode: async () => { storageWrites += 1; },
+        putEvent: async () => { storageWrites += 1; },
+      });
+      await guardBad.prepare();
+      expectUnavailableWithoutQuarantine(guardBad, ledgerPathBad, beforeBad);
+      expect(storageWrites).toBe(0);
+    }
+
+    // 3) attachStorage({}) missing listNodes/listEvents methods
+    const dirNoMethods = await mkdtemp(join(tmpdir(), 'w2-m7b-nomethods-'));
+    cleanups.push(() => rm(dirNoMethods, { recursive: true, force: true }));
+    const ledgerPathNoMethods = corruptChecksumLedger(join(dirNoMethods, 'memory-runtime'));
+    const beforeNoMethods = fs.readFileSync(ledgerPathNoMethods);
+    const guardNoMethods = getSharedDeletionGuardForDataDir(dirNoMethods);
+    guardNoMethods.attachStorage({});
+    await guardNoMethods.prepare();
+    expectUnavailableWithoutQuarantine(guardNoMethods, ledgerPathNoMethods, beforeNoMethods);
+  });
 });

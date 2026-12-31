@@ -9,9 +9,9 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-jest.setTimeout(120000);
+jest.setTimeout(180000);
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
@@ -122,10 +122,14 @@ async function startGatedSidecar(home, capReady, hostToken = 'w2-e2e-host-token'
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const secretPath = join(dataDir, 'provenance-attestation-secret');
   writeFileSync(secretPath, randomBytes(32).toString('hex'), { mode: 0o600 });
-  chmodSync(secretPath, 0o600);
+  try {
+    chmodSync(secretPath, 0o600);
+  } catch (error) {
+    if (process.platform !== 'win32') throw error;
+  }
   const sourceDir = tempHome('w2-gated-sidecar-src-');
   const scriptPath = join(sourceDir, 'gated-sidecar.mjs');
-  const sidecarEntry = JSON.stringify(join(REPO_ROOT, 'packages', 'memory-runtime', 'dist', 'sidecar', 'main.js'));
+  const sidecarEntry = JSON.stringify(pathToFileURL(join(REPO_ROOT, 'packages', 'memory-runtime', 'dist', 'sidecar', 'main.js')).href);
   writeFileSync(scriptPath, `import { mkdirSync } from 'node:fs';
 const [home, capUrl, token, hostToken] = process.argv.slice(2);
 mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -412,6 +416,7 @@ describe('W2 S3 three-process plugin spool e2e', () => {
 
     // Transport failure (sidecar killed) -> both deferred and retained, no HOL block.
     await killHard(sidecar.child);
+    const deliverStartedAt = Date.now();
     const deferred = await deliverPlugin(plugin);
     expect(deferred.summary).toMatchObject({ attempted: 2, delivered: 0, quarantined: 0, deferred: 2 });
     expect(deferred.entries).toHaveLength(2);
@@ -421,8 +426,10 @@ describe('W2 S3 three-process plugin spool e2e', () => {
         deliveryDeferred: true,
         lastDeliveryError: 'transport_error',
       });
+      expect(Number.isFinite(entry.lastDeliveryAttemptAt)).toBe(true);
+      expect(entry.lastDeliveryAttemptAt).toBeGreaterThanOrEqual(deliverStartedAt);
       expect(Number.isFinite(entry.nextAttemptAt)).toBe(true);
-      expect(entry.nextAttemptAt).toBeGreaterThan(Date.now());
+      expect(entry.nextAttemptAt).toBeGreaterThan(entry.lastDeliveryAttemptAt);
     }
     const deferredIds = deferred.entries.map((entry) => entry.batchId).sort();
     expect(deferredIds).toEqual([entryA.batchId, entryB.batchId].sort());

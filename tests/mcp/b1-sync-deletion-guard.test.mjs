@@ -1438,6 +1438,7 @@ describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / sn
       const storage = new MemoryStorage();
       const node = makeNode('snap-tomb', {
         deletedAt: 5000,
+        vectorClock: { 'device-peer': 7 },
         metadata: {
           deletionScopeV1: {
             v: 1, scope: 'domain', scopeId: 'snap-scope', domain: 'default', deletedAt: 5000,
@@ -1451,6 +1452,26 @@ describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / sn
       expect(state.incompleteNamespaces.default?.reasonCodes).toEqual(
         expect.arrayContaining(['scope_evidence_lost']),
       );
+      expect(state.incompleteNamespaces.default?.markedClock).toEqual({ 'device-peer': 7 });
+      expect(state.scopeGuardWatermark).toEqual({});
+
+      const before = guard.ledger.loadGuardState();
+      for (const badClock of [undefined, {}, { legacy: 0 }, { '': 1 }, { A: -1 }, { A: 1.5 }, { A: '1' }]) {
+        const bad = makeNode('snap-tomb-bad', {
+          deletedAt: 5000,
+          ...(badClock === undefined ? {} : { vectorClock: badClock }),
+          metadata: {
+            deletionScopeV1: {
+              v: 1, scope: 'domain', scopeId: 'snap-scope-bad', domain: 'default', deletedAt: 5000,
+              evidenceEventIds: ['missing-event-bad'],
+            },
+          },
+        });
+        await expect(guard.recordSnapshotTombstones([bad], storage, 'peer'))
+          .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+        expect(bad.metadata?.deletionScopeV1).toBeDefined();
+        expect(guard.ledger.loadGuardState()).toEqual(before);
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

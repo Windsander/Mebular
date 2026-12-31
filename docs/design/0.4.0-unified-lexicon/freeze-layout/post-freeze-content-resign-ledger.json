@@ -3,7 +3,7 @@
   "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
   "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
-  "highestApprovedSliceOrder": 3,
+  "highestApprovedSliceOrder": 4,
   "modifiedFiles": [
     {
       "path": "packages/mcp/src/config.mjs",
@@ -142,6 +142,22 @@
       "scopeKind": "sidecar-ts"
     },
     {
+      "path": "packages/opencode-plugin/extraction-spool.js",
+      "baseSha256AtFrozenRuntime": "ef31bdf5951e81714e159a767c0ebb3ff907e0ddcd1d6c8bbe7ff6a9e0a4ad8b",
+      "approvedSha256": "28f106541f410964c7ae6deae5bf3a321fc00bc0d215a7e4a8f477d06f359ede",
+      "slice": "S3",
+      "sliceOrder": 4,
+      "scopeKind": "other-check11"
+    },
+    {
+      "path": "packages/opencode-plugin/index.js",
+      "baseSha256AtFrozenRuntime": "e88f65f6df66f87663666a517b421d37e5ed0e40ff5909f349f6c5065c9bebd9",
+      "approvedSha256": "f6e8873012c3c05d0f5bfb4316ea0902537a66825b060e3bb1196e5e63ed8f97",
+      "slice": "S3",
+      "sliceOrder": 4,
+      "scopeKind": "other-check11"
+    },
+    {
       "path": "src/core/GraphStore.ts",
       "baseSha256AtFrozenRuntime": "f69efb73dba5024f7e32ee6649636f068d4919321438db55eea1e44a2d7427da",
       "approvedSha256": "e818b4beb51083686bd04f80f36a316340def821941339cde3067038237603e7",
@@ -256,10 +272,22 @@
       "sliceOrder": 3
     },
     {
+      "path": "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs",
+      "sha256": "7b5921afca3a7e9638efbfde7bf7f424c82f461bdee9ce91648642a1fb4320fb",
+      "slice": "S3",
+      "sliceOrder": 4
+    },
+    {
       "path": "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
       "sha256": "e93939dfaa8b7bc1cc8e3de5a1434482b089857f5d0642c7ba5909e5abd0b6e1",
       "slice": "S2",
       "sliceOrder": 3
+    },
+    {
+      "path": "tests/integration/w2-deletion/helpers/w2-plugin-child.mjs",
+      "sha256": "65998e67e259e667766b9dee1c41fbf2412f90c0096536e09a0903e204e5b9c7",
+      "slice": "S3",
+      "sliceOrder": 4
     },
     {
       "path": "tests/integration/w2-deletion/helpers/w2-sidecar-child.mjs",
@@ -290,6 +318,12 @@
       "sha256": "bd29a28f768cf83e45f3cb5e103667aa225c6ce8f48ad691f7dfb8b1afae133f",
       "slice": "S0",
       "sliceOrder": 1
+    },
+    {
+      "path": "tests/opencode-plugin/b1-extraction-runtime.test.mjs",
+      "sha256": "d7667c94936bdfe92d58f936674ff73386c3b133cc4b9084b019fcbcea995b5c",
+      "slice": "S3",
+      "sliceOrder": 4
     }
   ]
 }

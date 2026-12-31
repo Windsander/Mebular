@@ -1895,6 +1895,10 @@ export function createController(dependencies = {}) {
   });
   const extractionSpool = new ExtractionSpool({ home: config.home, now });
   const b1PendingChunks = new Map();
+  const spoolDeliveryState = {
+    lastRunAt: null,
+    lastSummary: null,
+  };
 
   function refreshExtractionSelection() {
     const sidecarVersion = runtimeState.versionData
@@ -1924,12 +1928,175 @@ export function createController(dependencies = {}) {
         metadataBytes: 0,
         corrupt: 0,
         deadLetterCount: 0,
+        quarantineCount: 0,
+        deliveredCount: 0,
+        delivery: {
+          attempted: extractionSpool.stats.spoolDeliveryAttempts,
+          delivered: extractionSpool.stats.spoolDelivered,
+          deferred: extractionSpool.stats.spoolDeliveryDeferred,
+          quarantined: extractionSpool.stats.spoolDeliveryQuarantined,
+          errors: extractionSpool.stats.spoolDeliveryErrors,
+        },
+        deliveryState: {
+          lastRunAt: spoolDeliveryState.lastRunAt,
+          lastSummary: spoolDeliveryState.lastSummary ? { ...spoolDeliveryState.lastSummary, results: [] } : null,
+        },
         stats: { ...extractionSpool.stats },
       };
     }
     const snapshot = extractionSpool.snapshot();
     const { dir: _dir, ...safe } = snapshot;
-    return safe;
+    return {
+      ...safe,
+      deliveryState: {
+        lastRunAt: spoolDeliveryState.lastRunAt,
+        lastSummary: spoolDeliveryState.lastSummary ? { ...spoolDeliveryState.lastSummary, results: [] } : null,
+      },
+    };
+  }
+
+  function normalizeSidecarSpoolResponse(result) {
+    if (!isObject(result)) {
+      return { status: 0, body: { status: 'unavailable', error: { code: 'transport_error' } } };
+    }
+    const status = Number.isInteger(result.status) ? result.status : null;
+    const document = isObject(result.document) ? result.document : null;
+    const data = isObject(result.data)
+      ? result.data
+      : (isObject(document?.data) ? document.data : {});
+    const warnings = Array.isArray(result.warnings)
+      ? result.warnings
+      : (Array.isArray(document?.warnings) ? document.warnings : []);
+    const warningCodes = warnings.filter((warning) => typeof warning === 'string');
+    const hasWarning = (needle) => warningCodes.some((warning) => warning === needle || warning.includes(needle));
+    if (status === 200 && result.ok === true) {
+      if (hasWarning('scope_guard_incomplete')) {
+        return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
+      }
+      if (hasWarning('deleted_target_skipped') || hasWarning('deleted_tombstone_prevents_resurrection')) {
+        return { status: 409, body: { error: { code: 'deleted_tombstone_prevents_resurrection' } } };
+      }
+      const extraction = isObject(data.extraction) ? data.extraction : {};
+      const extractionStatus = asText(extraction.status);
+      const queued = data.queued === true;
+      if (queued || extractionStatus === 'pending' || extractionStatus === 'queued') {
+        return { status: 200, body: { status: 'pending' } };
+      }
+      if (extractionStatus === 'completed') {
+        return { status: 200, body: { status: 'ok', data } };
+      }
+      return { status: 200, body: { status: 'unavailable', data } };
+    }
+    if (status === 409) {
+      const code = asText(result.code)
+        || asText(document?.error?.code)
+        || asText(document?.code)
+        || 'conflict';
+      return { status: 409, body: { error: { code } } };
+    }
+    if (status === 202) return { status: 202, body: { status: 'pending' } };
+    if (status === 503) return { status: 503, body: document ?? { status: 'unavailable', retryable: true } };
+    if (status === null) {
+      return {
+        status: 0,
+        body: {
+          status: 'unavailable',
+          error: { code: asText(result.code) || 'transport_error' },
+        },
+      };
+    }
+    return {
+      status,
+      body: document ?? {
+        status: 'unavailable',
+        error: { code: asText(result.code) || 'runtime_error' },
+      },
+    };
+  }
+
+  async function deliverSpoolEntryToSidecar(entry) {
+    if (!isObject(entry)) {
+      return { status: 0, body: { status: 'unavailable', error: { code: 'entry_invalid' } } };
+    }
+    if (!config.runtimeUrl && !refreshDiscovery(false)) {
+      return { status: 0, body: { status: 'unavailable', error: { code: 'runtime_url_missing' } } };
+    }
+    const chunks = Array.isArray(entry.chunks) ? entry.chunks : [];
+    let candidates = null;
+    if (typeof entry.candidatesEncoding === 'string' && entry.candidatesEncoding.length > 0 && entry.candidatesHash) {
+      const decoded = extractionSpool.verifyStoredCandidates(entry);
+      if (!decoded?.ok || !Array.isArray(decoded.candidates)) {
+        return {
+          status: 0,
+          body: { status: 'unavailable', error: { code: 'candidates_invalid' } },
+        };
+      }
+      candidates = decoded.candidates;
+    }
+    const extractor = candidates && candidates.length > 0 ? 'host' : 'heuristic';
+    const agentId = asText(entry.agentId) || config.agentId;
+    const threadId = asText(entry.threadId) || asText(entry.sessionKey);
+    const requestId = asText(entry.requestIdH) || asText(entry.requestIdFb) || asText(entry.batchId);
+    const body = {
+      requestId,
+      actor: { type: 'agent', agentId },
+      agentId,
+      ...(threadId ? { threadId } : {}),
+      source: 'host',
+      allowRemote: false,
+      extractor,
+      chunks: wireChunks(chunks),
+      ...(candidates ? { candidates } : {}),
+      ...(isObject(entry) && entry.batchId ? {
+        extraction: {
+          batchId: entry.batchId,
+          promptVersion: entry.promptVersion ?? 'b1-prompt-v1',
+          schemaVersion: entry.schemaVersion ?? 'b1',
+          extractor,
+          degraded: false,
+          fallbackReason: null,
+        },
+      } : {}),
+      ...(Number.isFinite(entry.originCreatedAt) ? { originCreatedAt: entry.originCreatedAt } : {}),
+    };
+    const result = await requestJson('/ingest', body, {
+      timeoutMs: config.ingestTimeoutMs,
+      idempotencyKey: requestId,
+    });
+    return normalizeSidecarSpoolResponse(result);
+  }
+
+  async function deliverSpool(options = {}) {
+    if (closed) {
+      return {
+        ok: false,
+        code: 'closed',
+        attempted: 0,
+        delivered: 0,
+        quarantined: 0,
+        deferred: 0,
+        skipped: 0,
+        errors: 0,
+        results: [],
+      };
+    }
+    const send = typeof options.send === 'function' ? options.send : deliverSpoolEntryToSidecar;
+    const summary = await extractionSpool.deliverPending({
+      ...options,
+      send,
+      now: Number.isFinite(options.now) ? options.now : now(),
+    });
+    spoolDeliveryState.lastRunAt = Number.isFinite(options.now) ? options.now : now();
+    spoolDeliveryState.lastSummary = {
+      ok: summary.ok,
+      attempted: summary.attempted,
+      delivered: summary.delivered,
+      quarantined: summary.quarantined,
+      deferred: summary.deferred,
+      skipped: summary.skipped,
+      errors: summary.errors,
+    };
+    return summary;
   }
 
   function releaseGateEnabled() {
@@ -5292,6 +5459,18 @@ export function createController(dependencies = {}) {
     if (active) {
       await ensureContextHook();
       if ((ingestAllowed || checkpointAllowed) && capabilities.events) startEventLoop();
+      if (releaseGateEnabled()) {
+        const hasStoredCandidates = extractionSpool.listEntries().some((entry) => (
+          Boolean(entry?.candidatesEncoding && entry?.candidatesHash)
+          || entry?.state === 'candidates_stored'
+        ));
+        if (hasStoredCandidates) {
+          void track(deliverSpool({
+            entryFilter: (entry) => Boolean(entry?.candidatesEncoding && entry?.candidatesHash)
+              || entry?.state === 'candidates_stored',
+          }));
+        }
+      }
     }
     if (!config.runtimeUrlExplicit) scheduleDiscoveryPoll();
   }
@@ -5557,6 +5736,8 @@ export function createController(dependencies = {}) {
     finalizeSession,
     flush: whenIdle,
     whenIdle,
+    deliverSpool,
+    flushSpool: deliverSpool,
     dispose,
     getStatus,
   };

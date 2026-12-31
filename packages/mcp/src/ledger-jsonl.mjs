@@ -229,14 +229,17 @@ export function statSignature(filePath) {
 export function quarantineCorruptFile(filePath) {
   if (!fs.existsSync(filePath)) return null;
   const target = `${filePath}.corrupt-quarantine`;
+  fs.renameSync(filePath, target);
   try {
-    fs.renameSync(filePath, target);
-    try { fs.chmodSync(target, 0o600); } catch { /* ignore */ }
+    fs.chmodSync(target, 0o600);
     fsyncDir(path.dirname(filePath));
-    return target;
-  } catch {
-    return null;
+  } catch (error) {
+    try {
+      if (!fs.existsSync(filePath) && fs.existsSync(target)) fs.renameSync(target, filePath);
+    } catch { /* best effort restore; still fail closed */ }
+    throw error;
   }
+  return target;
 }
 
 const _LOCAL_DELETION_META_KEYS = new Set([
@@ -496,8 +499,34 @@ export function appendDeletionLedgerRow(filePath, payload, options = {}) {
 
 export function rewriteDeletionLedgerFile(filePath, rows, schema = 2) {
   const { text, rows: encoded } = serializeLedgerRows(rows, schema);
-  writeFileAtomicDurable(filePath, text, { mode: 0o600 });
-  const verified = readLedgerFile(filePath);
+  const dir = path.dirname(filePath);
+  ensureDir0700(dir);
+  _localTmpCounter += 1;
+  const tmpPath = `${filePath}.tmp-${process.pid}-${_localTmpCounter}`;
+  let fd;
+  try {
+    fd = fs.openSync(tmpPath, 'wx', 0o600);
+    const buf = Buffer.from(text, 'utf8');
+    fs.writeSync(fd, buf, 0, buf.length, 0);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    try { fs.chmodSync(tmpPath, 0o600); } catch { /* ignore */ }
+    const tmpVerified = readLedgerFile(tmpPath, { strictTail: true });
+    if (!tmpVerified.available || tmpVerified.rows.length !== encoded.length || tmpVerified.metaSchema !== schema) {
+      throw Object.assign(new Error('ledger rewrite temp readback verification failed'), { code: 'deletion_ledger_unavailable' });
+    }
+    fs.renameSync(tmpPath, filePath);
+    fsyncDir(dir);
+    try { fs.chmodSync(filePath, 0o600); } catch { /* ignore */ }
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+  const verified = readLedgerFile(filePath, { strictTail: true });
   if (!verified.available || verified.rows.length !== encoded.length) {
     throw Object.assign(new Error('ledger rewrite readback verification failed'), { code: 'deletion_ledger_unavailable' });
   }

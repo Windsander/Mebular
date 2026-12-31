@@ -3,6 +3,7 @@
 // applyOffer transient isolation + applySnapshot guard, and cross-file static wiring gate.
 import { describe, it, expect, jest } from '@jest/globals';
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
 import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1450,6 +1451,264 @@ describe('S1 repair: sync deletion guard strict write-ahead / causal clocks / sn
       expect(state.incompleteNamespaces.default?.reasonCodes).toEqual(
         expect.arrayContaining(['scope_evidence_lost']),
       );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('G2 repair: snapshot untraceable tombstone IN and sync causal freshness', () => {
+  async function makeEventSigner(deviceId) {
+    const keyPair = await webcrypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    const publicKey = new Uint8Array(await webcrypto.subtle.exportKey('raw', keyPair.publicKey));
+    const log = new EventLog(new MemoryStorage(), deviceId, {
+      signer: { deviceId, privateKey: keyPair.privateKey },
+    });
+    const materializer = log.getMaterializer();
+    return {
+      deviceId,
+      publicKey,
+      peer: { deviceId, publicKey },
+      async created(nodeId, ci, clock, counter) {
+        return materializer.materializeLocal(
+          {
+            type: 'node_created',
+            data: {
+              node: makeNode(nodeId, {
+                namespace: 'user',
+                vectorClock: clock,
+                metadata: { clientItemId: ci, provenance: { source: 'runtime' } },
+              }),
+            },
+            namespace: 'user',
+          },
+          { author: deviceId, counter, vectorClock: clock, timestamp: 11000 + counter },
+        );
+      },
+      async deleted(nodeId, ci, clock, counter, deletionTime, scopeId) {
+        return materializer.materializeLocal(
+          {
+            type: 'node_deleted',
+            data: {
+              nodeId,
+              deletionTime,
+              deletionScopeV1: {
+                v: 1, scope: 'domain', scopeId, domain: 'user', deletedAt: deletionTime,
+              },
+              deletionOriginV1: {
+                v: 1, targetType: 'record', domain: 'user', clientItemId: ci, operationId: `op-${scopeId}`,
+              },
+            },
+            namespace: 'user',
+          },
+          { author: deviceId, counter, vectorClock: clock, timestamp: 11000 + counter },
+        );
+      },
+    };
+  }
+
+  it('旧快照墓碑无 additive 镜像：登记 snapshot_untraceable_tombstone IN、持久、幂等、严格 markedClock fail-closed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-snap-old-'));
+    try {
+      const guard = getSharedDeletionGuardForDataDir(dir);
+      await guard.prepare();
+      const storage = new MemoryStorage();
+      const node = makeNode('snap-old-1', {
+        namespace: 'user',
+        deletedAt: 5000,
+        vectorClock: { 'dev-A': 4 },
+        metadata: { clientItemId: 'ci-old-1', idempotency: { clientItemId: 'ci-old-1' } },
+      });
+      const first = await guard.recordSnapshotTombstones([node], storage, 'dev-old');
+      expect(first).toEqual({ marked: 1, stripped: 0 });
+      const state1 = guard.ledger.loadGuardState();
+      expect(state1.incompleteNamespaces.user).toEqual({
+        domain: 'user',
+        since: 5000,
+        markedClock: { 'dev-A': 4 },
+        unresolvedTombstoneIds: ['snap-old-1'],
+        unresolvedScopeIds: [],
+        reasonCodes: ['snapshot_untraceable_tombstone'],
+      });
+      expect(state1.scopeGuardWatermark).toEqual({});
+      expect(guard.queryDeletion({ limit: 10 })).toMatchObject({
+        httpStatus: 200,
+        status: 'unavailable',
+        mode: 'list',
+        ledgerState: 'incomplete_scope_guard',
+        matches: [],
+      });
+      expect(guard.queryDeletion({ items: [{ domain: 'user', clientItemId: 'x' }] })).toMatchObject({
+        httpStatus: 200,
+        status: 'ok',
+        mode: 'guard_check',
+        ledgerState: 'incomplete_scope_guard',
+      });
+
+      const second = await guard.recordSnapshotTombstones([node], storage, 'dev-old');
+      expect(second).toEqual({ marked: 1, stripped: 0 });
+      expect(guard.ledger.loadGuardState()).toEqual(state1);
+
+      for (const badClock of [{}, { legacy: 0 }, { '': 1 }, { A: -1 }, { A: 1.5 }]) {
+        const bad = makeNode('snap-old-bad', {
+          namespace: 'user',
+          deletedAt: 5000,
+          vectorClock: badClock,
+          metadata: {},
+        });
+        await expect(guard.recordSnapshotTombstones([bad], storage, 'dev-old'))
+          .rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+      }
+      expect(guard.ledger.loadGuardState()).toEqual(state1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('真实 applySnapshot 旧快照墓碑：IN durable 先于物化、无 scope 行/不推水位、快照中止不回滚 IN', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-snap-apply-'));
+    try {
+      const storage = new MemoryStorage();
+      const eventLog = new EventLog(storage, 'device-local');
+      const manager = new SyncManager({
+        eventLog,
+        storage,
+        deviceId: 'device-local',
+        subscriptionPolicy: new EmptySubscriptionPolicy(),
+      });
+      const guard = getSharedDeletionGuardForDataDir(dir);
+      guard.attachStorage(storage);
+      await guard.prepare();
+      applyMod.bindDeletionGuard(storage, guard);
+
+      const tomb = makeNode('snap-old-2', {
+        namespace: 'user',
+        deletedAt: 6000,
+        vectorClock: { 'dev-P2A': 4 },
+        metadata: { clientItemId: 'ci-old-2' },
+      });
+      const applied = await manager.applySnapshot({
+        nodes: [tomb],
+        edges: [],
+        namespaceClocks: { user: { 'dev-P2A': 4 } },
+      }, 'dev-p2-old');
+      expect(applied).toBe(1);
+      expect((await storage.getNode('snap-old-2'))?.deletedAt).toBe(6000);
+      expect((await storage.getNode('snap-old-2'))?.metadata?.deletionScopeV1).toBeUndefined();
+      expect((await storage.getNode('snap-old-2'))?.metadata?.deletionOriginV1).toBeUndefined();
+      expect(guard.ledger.rows.filter((r) => r.event === 'committed' && (r.scope === 'domain' || r.scope === 'thread'))).toHaveLength(0);
+      const state = guard.ledger.loadGuardState();
+      expect(state.incompleteNamespaces.user).toEqual({
+        domain: 'user',
+        since: 6000,
+        markedClock: { 'dev-P2A': 4 },
+        unresolvedTombstoneIds: ['snap-old-2'],
+        unresolvedScopeIds: [],
+        reasonCodes: ['snapshot_untraceable_tombstone'],
+      });
+      expect(state.scopeGuardWatermark).toEqual({});
+      expect(guard.queryDeletion({ limit: 10 })).toMatchObject({
+        httpStatus: 200, status: 'unavailable', ledgerState: 'incomplete_scope_guard',
+      });
+
+      const wrapper = {
+        refreshIfFileChanged: () => guard.refreshIfFileChanged(),
+        recordSnapshotTombstones: (nodes, targetStorage, peer) => guard.recordSnapshotTombstones(nodes, targetStorage, peer),
+        evaluateDeletion: (origin, guardCtx) => {
+          if (origin?.recordId === 'snap-live-abort') {
+            return { action: 'unavailable', code: 'deletion_ledger_unavailable', state: 'unavailable' };
+          }
+          return guard.evaluateDeletion(origin, guardCtx);
+        },
+        attachStorage: (targetStorage) => guard.attachStorage(targetStorage),
+      };
+      applyMod.bindDeletionGuard(storage, wrapper);
+      const tomb3 = makeNode('snap-old-3', {
+        namespace: 'user',
+        deletedAt: 7000,
+        vectorClock: { 'dev-P2A': 5 },
+        metadata: { clientItemId: 'ci-old-3' },
+      });
+      const live = makeNode('snap-live-abort', {
+        namespace: 'user',
+        vectorClock: { 'dev-P2A': 5 },
+        metadata: { clientItemId: 'ci-live-abort' },
+      });
+      await expect(manager.applySnapshot({
+        nodes: [tomb3, live],
+        edges: [],
+        namespaceClocks: {},
+      }, 'dev-p2-old')).rejects.toMatchObject({ code: 'deletion_ledger_unavailable' });
+      expect(await storage.getNode('snap-old-3')).toBeNull();
+      expect(await storage.getNode('snap-live-abort')).toBeNull();
+      const afterAbort = guard.ledger.loadGuardState();
+      expect(afterAbort.incompleteNamespaces.user.unresolvedTombstoneIds).toEqual(['snap-old-2', 'snap-old-3']);
+      expect(afterAbort.incompleteNamespaces.user.reasonCodes).toContain('snapshot_untraceable_tombstone');
+      expect(afterAbort.incompleteNamespaces.user.markedClock).toEqual({ 'dev-P2A': 5 });
+      expect(afterAbort.scopeGuardWatermark).toEqual({});
+      applyMod.bindDeletionGuard(storage, guard);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('真实 IN 同步：旧 e1 exactEvents+SyncConflict+ack 不物化，e2 支配钟 fresh 物化，签名删除/scope 证据清零 IN 并推水位', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-snap-sync-'));
+    try {
+      const storage = new MemoryStorage();
+      const eventLog = new EventLog(storage, 'device-local');
+      const manager = new SyncManager({
+        eventLog,
+        storage,
+        deviceId: 'device-local',
+        subscriptionPolicy: new EmptySubscriptionPolicy(),
+      });
+      const guard = getSharedDeletionGuardForDataDir(dir);
+      guard.attachStorage(storage);
+      await guard.prepare();
+      applyMod.bindDeletionGuard(storage, guard);
+
+      const oldTomb = makeNode('snap-sync-old', {
+        namespace: 'user',
+        deletedAt: 8000,
+        vectorClock: { 'dev-P2A': 4 },
+        metadata: { clientItemId: 'ci-snap-old' },
+      });
+      expect(await manager.applySnapshot({
+        nodes: [oldTomb],
+        edges: [],
+        namespaceClocks: { user: { 'dev-P2A': 4 } },
+      }, 'dev-p2-old')).toBe(1);
+
+      const signerB = await makeEventSigner('dev-P2B');
+      const e1 = await signerB.created('snap-e1', 'ci-snap-e1', { 'dev-P2B': 1 }, 1);
+      const r1 = await manager.applyOffer([e1], signerB.peer);
+      expect(r1.ackedIds).toEqual([e1.id]);
+      expect(r1.received).toBe(0);
+      expect(r1.conflicts).toHaveLength(1);
+      expect(r1.conflicts[0]).toMatchObject({ eventType: 'node_created', nodeId: 'snap-e1' });
+      expect(await storage.getNode('snap-e1')).toBeNull();
+      expect(await storage.getEvent(e1.id)).not.toBeNull();
+
+      const e2 = await signerB.created('snap-e2', 'ci-snap-e2', { 'dev-P2B': 2, 'dev-P2A': 5 }, 2);
+      const r2 = await manager.applyOffer([e2], signerB.peer);
+      expect(r2.ackedIds).toEqual([e2.id]);
+      expect(r2.received).toBe(1);
+      expect(r2.conflicts).toEqual([]);
+      expect((await storage.getNode('snap-e2'))?.deletedAt).toBeUndefined();
+      expect(guard.ledger.loadGuardState().incompleteNamespaces.user).toBeTruthy();
+
+      const signerA = await makeEventSigner('dev-P2A');
+      const delEvent = await signerA.deleted('snap-sync-old', 'ci-snap-old', { 'dev-P2A': 5 }, 5, 8000, 'snap-scope-old');
+      const r3 = await manager.applyOffer([delEvent], signerA.peer);
+      expect(r3.ackedIds).toEqual([delEvent.id]);
+      const settled = guard.ledger.loadGuardState();
+      expect(settled.incompleteNamespaces).toEqual({});
+      expect(settled.scopeGuardWatermark).toEqual({ user: { 'dev-P2A': 5 } });
+      expect(settled.deferredScopeClocks).toBeUndefined();
+      expect(guard.queryDeletion({ limit: 10 })).toMatchObject({
+        httpStatus: 200, status: 'ok', mode: 'list', ledgerState: 'healthy',
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

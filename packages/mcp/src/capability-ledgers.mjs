@@ -13,6 +13,7 @@ import {
   normalizeOrigin,
   indexViews,
   isPlainObject,
+  isPlainClock,
   isSafeTime,
   safeStr,
   canonicalJsonStrict,
@@ -1130,6 +1131,72 @@ function _localCreateGuard(dataDir, options = {}) {
     return ledgerWrapper;
   }
 
+  function computeRebuildFromSources(instance, nodes, events) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const evs = Array.isArray(events) ? events : [];
+    const prior = instance.loadGuardState();
+    const liveNodeIds = new Set(
+      list.filter((n) => isPlainObject(n) && typeof n.id === 'string' && !isSafeTime(n.deletedAt)).map((n) => n.id),
+    );
+    const tombstoneEvents = evs.filter((e) => e?.type === 'node_deleted'
+      && !liveNodeIds.has(e?.data?.nodeId));
+    return rebuildFromGraphModel(list.filter((n) => isSafeTime(n?.deletedAt)), tombstoneEvents, {
+      verifyEventFn: syncVerifier,
+      priorGuardState: prior,
+    });
+  }
+
+  async function recoverCorruptLedger(instance) {
+    let nodes = [];
+    let events = [];
+    if (storageRef) {
+      const [rawNodes, rawEvents] = await Promise.all([
+        typeof storageRef.listNodes === 'function' ? storageRef.listNodes() : [],
+        typeof storageRef.listEvents === 'function' ? storageRef.listEvents() : [],
+      ]);
+      nodes = Array.isArray(rawNodes) ? rawNodes : [];
+      events = Array.isArray(rawEvents) ? rawEvents : [];
+    } else {
+      const homeDir = path.dirname(resolvedDataDir);
+      const parsed = _localParseLocalStoreSync(homeDir);
+      if (parsed.unavailable) throw new Error(parsed.reason || 'dual source unavailable');
+      if (parsed.keys && parsed.keys.size > 0) {
+        syncVerifier = _localBuildSyncVerifier(parsed.keys, parsed.userMasterPublicKey);
+      }
+      nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
+      events = Array.isArray(parsed.events) ? parsed.events : [];
+    }
+    const quarantinePath = instance.quarantineCorrupt();
+    if (!quarantinePath) throw new Error('corrupt ledger quarantine failed');
+    let rebuild;
+    try {
+      rebuild = computeRebuildFromSources(instance, nodes, events);
+    } catch {
+      rebuild = { available: false };
+    }
+    if (!rebuild || rebuild.available !== true) {
+      rebuildUnavailable = true;
+      instance.missing = false;
+      instance.available = false;
+      instance.reason = 'rebuild_unavailable';
+      instance.rows = [];
+      return false;
+    }
+    const ok = applyRebuildResult(instance, rebuild);
+    if (ok) {
+      verifiedEmpty = false;
+      rebuildUnavailable = false;
+      buildExternalViewsFromSources(nodes, events);
+    } else {
+      rebuildUnavailable = true;
+      instance.missing = false;
+      instance.available = false;
+      instance.reason = 'rebuild_unavailable';
+      instance.rows = [];
+    }
+    return ok;
+  }
+
   guard.prepare = async function prepare() {
     if (preparePromise) return preparePromise;
     preparePromise = (async () => {
@@ -1166,6 +1233,23 @@ function _localCreateGuard(dataDir, options = {}) {
         wrapper.refreshIfFileChanged();
       }
       const wasMissing = instance.missing;
+      const corruptExisting = !wasMissing && !instance.missing && !instance.available;
+      if (corruptExisting) {
+        if (!rebuildUnavailable) {
+          try {
+            await recoverCorruptLedger(instance);
+          } catch {
+            rebuildUnavailable = true;
+            instance.missing = false;
+            instance.available = false;
+            instance.reason = 'rebuild_unavailable';
+            instance.rows = [];
+          }
+        }
+        ledgerInstance = instance;
+        ledgerWrapper = null;
+        return guard;
+      }
       if (!rebuildUnavailable && !wasMissing && !instance.missing) {
         if (storageRef && !externalInitialized) {
           try {
@@ -2431,7 +2515,28 @@ function _localCreateGuard(dataDir, options = {}) {
     for (const node of list) {
       if (!isPlainObject(node) || !isSafeTime(node.deletedAt)) continue;
       const meta = isPlainObject(node.metadata) ? node.metadata : {};
-      if (meta.deletionScopeV1 === undefined && meta.deletionOriginV1 === undefined) continue;
+      const hasScopeMirror = isPlainObject(meta.deletionScopeV1);
+      const hasOriginMirror = isPlainObject(meta.deletionOriginV1);
+      if (!hasScopeMirror && !hasOriginMirror) {
+        const domain = normalizeDomainValue(node.namespace);
+        const nodeId = safeStr(node.id, 256);
+        if (domain === undefined || nodeId === undefined || !isPlainClock(node.vectorClock)) {
+          throw _localUnavailable();
+        }
+        if (meta.deletionScopeV1 !== undefined) stripped.push({ node, key: 'deletionScopeV1' });
+        if (meta.deletionOriginV1 !== undefined) stripped.push({ node, key: 'deletionOriginV1' });
+        marks.push({
+          domain,
+          reasonCode: 'snapshot_untraceable_tombstone',
+          now: node.deletedAt,
+          markedClock: node.vectorClock,
+          unresolvedTombstoneIds: [nodeId],
+          unresolvedScopeIds: [],
+        });
+        continue;
+      }
+      if (meta.deletionScopeV1 !== undefined && !hasScopeMirror) stripped.push({ node, key: 'deletionScopeV1' });
+      if (meta.deletionOriginV1 !== undefined && !hasOriginMirror) stripped.push({ node, key: 'deletionOriginV1' });
       const ids = new Set();
       for (const key of ['deletionScopeV1', 'deletionOriginV1']) {
         const mirror = meta[key];

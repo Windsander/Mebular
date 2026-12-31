@@ -201,7 +201,7 @@
   "addedNonTsFiles": [
     {
       "path": "packages/mcp/src/capability-ledgers.mjs",
-      "sha256": "67edce1b3adf3bcf28c2a603b9bc3db41c37fae0d3587dd39e8f411e3a1ca18d",
+      "sha256": "71ecd92628a610162f97ee36574d33599e0c90d3861d595839f6e3dfb7ae50ec",
       "slice": "S1",
       "sliceOrder": 2
     },
@@ -225,7 +225,7 @@
     },
     {
       "path": "packages/mcp/src/ledger-jsonl.mjs",
-      "sha256": "e905bd5204f60c74ae51e1096c0e60c76206d93914d6a7c3aeae325a0a72b1a9",
+      "sha256": "b68ca91d6458507dff043aa12fc5e461bbf148614a1a53228af1772107325354",
       "slice": "S0",
       "sliceOrder": 1
     },
@@ -297,13 +297,13 @@
     },
     {
       "path": "tests/mcp/b1-sync-deletion-guard.test.mjs",
-      "sha256": "a6934a5cef5f004c98ba38258058a3dece0cfaf8d4794653dfede4897d98ca17",
+      "sha256": "1cd870e6d897eed8af917f1c162a9c1c568f5b27cf202702737a9bc45a1e6f24",
       "slice": "S1",
       "sliceOrder": 2
     },
     {
       "path": "tests/mcp/capability-deletion-reliability.test.mjs",
-      "sha256": "f5d51a4af3729e62dff367001ca9e52b02aa4ad475a5ddac86a961cac713291c",
+      "sha256": "c4187194478cba5bbdb6b36707e48be010197f258c9189b79862533a63c514b9",
       "slice": "S1",
       "sliceOrder": 2
     },

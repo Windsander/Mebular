@@ -38,6 +38,7 @@ import {
   buildDeletionOriginV1,
   tombstoneIdForTarget,
 } from '../../packages/mcp/src/deletion-origin-v2.mjs';
+import { encodeLedgerLine } from '../../packages/mcp/src/ledger-jsonl.mjs';
 
 jest.setTimeout(90000);
 
@@ -1677,5 +1678,155 @@ describe('S1 reopen: supersedes 防绕过与 sync aborted 碰撞真实链路', (
     }, { 'idempotency-key': unique('resurrect-after-retry-key'), 'x-mebular-idempotency-scope': '2' });
     expect(httpAfterRetry.status).toBe(409);
     expect(httpAfterRetry.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+  });
+});
+
+describe('G2 repair: old snapshot untraceable tombstone IN (HTTP) and corrupt ledger quarantine recovery', () => {
+  function corruptChecksumLedger(dataDir) {
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const meta = encodeLedgerLine({
+      event: 'meta', recordType: 'deletion', ledgerVersion: 1, schema: 2,
+    }, 0, '0'.repeat(64));
+    const bad = meta.line.replace(meta.checksum, '0'.repeat(64));
+    const ledgerPath = join(dataDir, 'deletion-ledger.jsonl');
+    fs.writeFileSync(ledgerPath, bad, { mode: 0o600 });
+    return ledgerPath;
+  }
+
+  it('M4 旧快照不可追溯墓碑 IN：HTTP 列表 200 unavailable/incomplete_scope_guard、guard_check 200、本机 fresh 写 200、旧 replay 409', async () => {
+    const ctx = await startCapability();
+    const T0 = Date.now() - 1000;
+    const oldTomb = {
+      id: 'snap-http-old',
+      type: 'fact',
+      namespace: 'user',
+      deletedAt: T0,
+      vectorClock: { 'dev-old': 2 },
+      metadata: {
+        clientItemId: 'ci-snap-http-old',
+        idempotency: { clientItemId: 'ci-snap-http-old' },
+      },
+      content: { subject: 'user', predicate: 'p', object: 'old' },
+    };
+    const marked = await ctx.guard.recordSnapshotTombstones([oldTomb], ctx.app.storage, 'dev-old');
+    expect(marked).toMatchObject({ marked: 1 });
+    const state = ctx.guard.ledger.loadGuardState();
+    expect(state.incompleteNamespaces.user).toMatchObject({
+      domain: 'user',
+      since: T0,
+      markedClock: { 'dev-old': 2 },
+      unresolvedTombstoneIds: ['snap-http-old'],
+      unresolvedScopeIds: [],
+      reasonCodes: ['snapshot_untraceable_tombstone'],
+    });
+    expect(state.scopeGuardWatermark).toEqual({});
+    const list = await ctx.post('/deletions/query', { limit: 10 });
+    expect(list.status).toBe(200);
+    expect(list.body).toMatchObject({ status: 'unavailable', ledgerState: 'incomplete_scope_guard' });
+    const check = await ctx.post('/deletions/query', { items: [{ domain: 'user', clientItemId: 'x' }] });
+    expect(check.status).toBe(200);
+    expect(check.body).toMatchObject({ status: 'ok', mode: 'guard_check', ledgerState: 'incomplete_scope_guard' });
+    const fresh = await ctx.post('/write', {
+      actor: actorUser,
+      requestId: unique('req-snap-fresh'),
+      items: [factItem(unique('snap-fresh'), { domain: 'user' })],
+    }, { 'x-mebular-idempotency-scope': '2' });
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.data.created).toBe(1);
+    const oldReplay = await ctx.post('/write', {
+      actor: actorUser,
+      requestId: unique('req-snap-old-replay'),
+      items: [factItem(unique('snap-old-replay'), { domain: 'user', clientItemId: 'ci-snap-http-old' })],
+    }, {
+      'x-mebular-outbox-replay': '1',
+      'x-mebular-origin-created-at': String(T0),
+      'x-mebular-origin-explicit': '0',
+      'x-mebular-idempotency-scope': '2',
+    });
+    expect(oldReplay.status).toBe(409);
+    expect(oldReplay.body.error.code).toBe('deleted_tombstone_prevents_resurrection');
+    expect(ctx.guard.ledger.loadGuardState().scopeGuardWatermark).toEqual({});
+  });
+
+  it('M7b 坏 checksum ledger 启动 prepare：0600 quarantine + 双源重建 healthy/409；双源不可验/重建失败保持 U 且不改图/事件', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'w2-m7b-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    process.env.MEBULAR_CLOUD_ROOT = join(dir, 'cloud');
+    const master = await new IdentityManager().generateUserMasterKey();
+    const app = new Mebular({
+      storagePath: join(dir, 'store.jsonl'),
+      deviceId: 'device-m7b',
+      encryption: { userMasterKey: master.publicKey, userMasterPrivateKey: master.privateKey },
+      sync: { autoSync: false },
+    });
+    await app.initialize();
+    let created;
+    await app.storage.getCoordinator().withWriteLock(async (session) => {
+      created = await app.graph.createNode('fact', { subject: 'pre', predicate: 'p', object: 'm7b-target' }, [], {
+        namespace: 'user',
+        metadata: { provenance: { source: 'runtime' }, clientItemId: 'ci-m7b' },
+      }, session.permit);
+      await app.graph.deleteNode(created.id, session.permit);
+    }, { mode: 'default' });
+    await app.shutdown();
+    const storePath = join(dir, 'store.jsonl');
+    const beforeStore = fs.readFileSync(storePath);
+    const dataDir = join(dir, 'memory-runtime');
+    const ledgerPath = corruptChecksumLedger(dataDir);
+    const guard = getSharedDeletionGuardForDataDir(dir);
+    await guard.prepare();
+    const quarPath = `${ledgerPath}.corrupt-quarantine`;
+    expect(fs.existsSync(quarPath)).toBe(true);
+    if (process.platform !== 'win32') expect(fs.statSync(quarPath).mode & 0o777).toBe(0o600);
+    expect(fs.existsSync(ledgerPath)).toBe(true);
+    expect(guard.ledger.available).toBe(true);
+    expect(guard.ledger.currentLedgerState()).toBe('healthy');
+    expect(guard.ledger.rows.some((r) => r.event === 'committed' && r.recordId === created.id)).toBe(true);
+    expect(guard.queryDeletion({ limit: 10 })).toMatchObject({
+      httpStatus: 200, status: 'ok', mode: 'list', ledgerState: 'healthy',
+    });
+    expect(guard.evaluateDeletion({ domain: 'user', clientItemId: 'ci-m7b', recordId: created.id }, {})).toMatchObject({
+      action: 'block',
+      code: 'deleted_tombstone_prevents_resurrection',
+    });
+    expect(fs.readFileSync(storePath).equals(beforeStore)).toBe(true);
+
+    const dir2 = await mkdtemp(join(tmpdir(), 'w2-m7b-neg-'));
+    cleanups.push(() => rm(dir2, { recursive: true, force: true }));
+    const dataDir2 = join(dir2, 'memory-runtime');
+    const ledgerPath2 = corruptChecksumLedger(dataDir2);
+    const guard2 = getSharedDeletionGuardForDataDir(dir2);
+    guard2.attachStorage({
+      listNodes: async () => { throw new Error('nodes down'); },
+      listEvents: async () => [],
+      getCoordinator: () => null,
+    });
+    await guard2.prepare();
+    expect(guard2.ledger.available).toBe(false);
+    expect(guard2.ledger.currentLedgerState()).toBe('unavailable');
+    expect(guard2.evaluateDeletion({ domain: 'user', clientItemId: 'ci-m7b' }, {})).toMatchObject({
+      action: 'unavailable', code: 'deletion_ledger_unavailable',
+    });
+    expect(fs.existsSync(`${ledgerPath2}.corrupt-quarantine`)).toBe(false);
+    expect(fs.existsSync(ledgerPath2)).toBe(true);
+
+    const dir3 = await mkdtemp(join(tmpdir(), 'w2-m7b-fail-'));
+    cleanups.push(() => rm(dir3, { recursive: true, force: true }));
+    const dataDir3 = join(dir3, 'memory-runtime');
+    const ledgerPath3 = corruptChecksumLedger(dataDir3);
+    let storageWrites = 0;
+    const guard3 = getSharedDeletionGuardForDataDir(dir3);
+    guard3.attachStorage({
+      listNodes: async () => [{ id: 'bad-node', type: 'fact', namespace: 'bad namespace!', deletedAt: 500 }],
+      listEvents: async () => [],
+      getCoordinator: () => ({ onCommittedLocalEvents: () => () => {} }),
+      putNode: async () => { storageWrites += 1; },
+      putEvent: async () => { storageWrites += 1; },
+    });
+    await guard3.prepare();
+    expect(guard3.ledger.available).toBe(false);
+    expect(guard3.ledger.currentLedgerState()).toBe('unavailable');
+    expect(fs.existsSync(`${ledgerPath3}.corrupt-quarantine`)).toBe(true);
+    expect(storageWrites).toBe(0);
   });
 });

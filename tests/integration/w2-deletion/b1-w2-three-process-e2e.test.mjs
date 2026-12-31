@@ -5,14 +5,16 @@
 // plugin restart recovery of deferred spool entries.
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 jest.setTimeout(120000);
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
+const REPO_ROOT = resolve(HERE, '..', '..', '..');
 const CAP_CHILD = join(HERE, 'helpers', 'w2-cap-child.mjs');
 const SIDECAR_CHILD = join(HERE, 'helpers', 'w2-sidecar-child.mjs');
 const PLUGIN_CHILD = join(HERE, 'helpers', 'w2-plugin-child.mjs');
@@ -104,11 +106,64 @@ async function startSidecar(home, capReady, hostToken = 'w2-e2e-host-token') {
   return { ...proc, ready };
 }
 
-async function startPlugin(pluginHome, sidecarReady) {
+async function startPlugin(pluginHome, sidecarReady, options = {}) {
   const proc = spawnChild(PLUGIN_CHILD, [
     '--home', pluginHome,
     '--runtime-url', sidecarReady.url,
     '--token', sidecarReady.hostToken,
+    '--gate', options.gate === false ? 'false' : 'true',
+  ]);
+  const ready = await proc.waitFor((entry) => entry.event === 'ready');
+  return { ...proc, ready };
+}
+
+async function startGatedSidecar(home, capReady, hostToken = 'w2-e2e-host-token') {
+  const dataDir = join(home, 'memory-runtime');
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const secretPath = join(dataDir, 'provenance-attestation-secret');
+  writeFileSync(secretPath, randomBytes(32).toString('hex'), { mode: 0o600 });
+  chmodSync(secretPath, 0o600);
+  const sourceDir = tempHome('w2-gated-sidecar-src-');
+  const scriptPath = join(sourceDir, 'gated-sidecar.mjs');
+  const sidecarEntry = JSON.stringify(join(REPO_ROOT, 'packages', 'memory-runtime', 'dist', 'sidecar', 'main.js'));
+  writeFileSync(scriptPath, `import { mkdirSync } from 'node:fs';
+const [home, capUrl, token, hostToken] = process.argv.slice(2);
+mkdirSync(home, { recursive: true, mode: 0o700 });
+const { startSidecar } = await import(${sidecarEntry});
+const handle = await startSidecar({
+  home,
+  port: 0,
+  hostToken,
+  heartbeatMs: 100,
+  env: {
+    ...process.env,
+    MEBULAR_HOME: home,
+    MEBULAR_CAPABILITY_URL: capUrl,
+    MEBULAR_CAPABILITY_TOKEN: token,
+  },
+  dependencies: { b1ReleaseGate: true },
+});
+process.stdout.write(JSON.stringify({
+  event: 'ready',
+  pid: process.pid,
+  home,
+  url: handle.url,
+  port: handle.server.listenedPort,
+  hostToken,
+}) + '\\n');
+const stop = async () => { await handle.stop().catch(() => undefined); process.exit(0); };
+process.on('SIGTERM', () => { void stop(); });
+process.on('SIGINT', () => { void stop(); });
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { if (String(chunk).includes('stop')) void stop(); });
+process.stdin.resume();
+setInterval(() => undefined, 1_000_000);
+`, 'utf8');
+  const proc = spawnChild(scriptPath, [
+    home,
+    capReady.capabilityUrl,
+    capReady.token,
+    hostToken,
   ]);
   const ready = await proc.waitFor((entry) => entry.event === 'ready');
   return { ...proc, ready };
@@ -185,15 +240,35 @@ async function queryCapability(capReady, query) {
   return result.body?.data?.records ?? [];
 }
 
-async function enqueuePluginEntry(plugin, { threadId, text, messageId, originCreatedAt }) {
+async function enqueuePluginEntry(plugin, {
+  threadId,
+  text,
+  messageId,
+  originCreatedAt,
+  ttlMs,
+  state,
+}) {
   const result = await sendPluginCommand(plugin, {
     cmd: 'enqueue',
     threadId,
     text,
     messageId,
     ...(Number.isFinite(originCreatedAt) ? { originCreatedAt } : {}),
+    ...(Number.isFinite(ttlMs) ? { ttlMs } : {}),
+    ...(typeof state === 'string' ? { state } : {}),
   }, 'enqueue');
   expect(result.ok).toBe(true);
+  return result;
+}
+
+async function capturePluginSession(plugin, { threadId, text, messageId }) {
+  const result = await sendPluginCommand(plugin, {
+    cmd: 'capture',
+    threadId,
+    text,
+    messageId,
+  }, 'capture');
+  expect(result.error).toBeUndefined();
   return result;
 }
 
@@ -435,5 +510,141 @@ describe('W2 S3 three-process plugin spool e2e', () => {
     const after = await deliverPlugin(plugin);
     expect(after.summary).toMatchObject({ attempted: 0, delivered: 0, quarantined: 0, deferred: 0 });
     expect(after.quarantine).toHaveLength(1);
+  });
+
+  it('dead-letters expired spool entries without sending or graph writes', async () => {
+    const home = tempHome();
+    const pluginHome = tempHome('w2-three-process-plugin-');
+    const cap = await startCapability(home);
+    const sidecar = await startSidecar(home, cap.ready);
+    const plugin = await startPlugin(pluginHome, sidecar.ready);
+
+    const expired = await enqueuePluginEntry(plugin, {
+      threadId: 'th_expired_ttl',
+      text: '我喜欢过期海蓝色',
+      messageId: 'm_expired_ttl',
+      ttlMs: -60000,
+    });
+    const result = await deliverPlugin(plugin);
+    expect(result.summary).toMatchObject({
+      attempted: 0,
+      delivered: 0,
+      quarantined: 0,
+      deferred: 0,
+      deadLettered: 1,
+    });
+    expect(result.entries).toHaveLength(0);
+    expect(result.audit.filter((audit) => audit.batchId === expired.batchId && audit.reason === 'expired')).toHaveLength(1);
+    expect(result.status.spool).toMatchObject({ entries: 0, deliveredCount: 0 });
+    expect(result.status.spool.stats.spoolExpired).toBe(1);
+
+    const again = await deliverPlugin(plugin);
+    expect(again.summary).toMatchObject({ attempted: 0, delivered: 0, deadLettered: 0 });
+    expect(again.audit.filter((audit) => audit.batchId === expired.batchId)).toHaveLength(1);
+    const records = await queryCapability(cap.ready, '过期海蓝色');
+    expect(records.filter((record) => JSON.stringify(record.content ?? {}).includes('过期海蓝色'))).toHaveLength(0);
+  });
+
+  it('handles permanent spool 403 without poisoning global writes and recovers normal session capture', async () => {
+    const home = tempHome();
+    const pluginHome = tempHome('w2-three-process-plugin-');
+    const cap = await startCapability(home);
+    const sidecar = await startSidecar(home, cap.ready);
+    const plugin = await startPlugin(pluginHome, sidecar.ready, { gate: false });
+
+    const stored = await sendPluginCommand(plugin, {
+      cmd: 'store',
+      threadId: 'th_spool_403',
+      text: 'domain forbidden preference',
+      messageId: 'm_spool_403',
+      candidates: [{
+        kind: 'preference',
+        domain: 'system',
+        content: { entity: 'user', preferenceType: 'theme', value: 'forbidden-pref' },
+      }],
+    }, 'store');
+    expect(stored.ok).toBe(true);
+    expect(stored.entries).toHaveLength(1);
+
+    const delivered = await deliverPlugin(plugin);
+    expect(delivered.summary).toMatchObject({
+      attempted: 1,
+      delivered: 0,
+      quarantined: 0,
+      deferred: 0,
+      deadLettered: 1,
+    });
+    expect(delivered.entries).toHaveLength(0);
+    expect(delivered.quarantine).toHaveLength(0);
+    expect(delivered.audit.filter((audit) => audit.batchId === stored.batchId && audit.reason === 'domain_write_forbidden')).toHaveLength(1);
+    expect(delivered.status.writes.disabled).toBe(false);
+    expect(delivered.status.features.writes).toBe(true);
+    expect(delivered.status.spool).toMatchObject({
+      entries: 0,
+      quarantineCount: 0,
+      delivery: { attempted: 1, delivered: 0, quarantined: 0, deferred: 0 },
+    });
+
+    const capture = await capturePluginSession(plugin, {
+      threadId: 'th_capture_after_403',
+      text: '我喜欢琥珀色主题',
+      messageId: 'm_capture_after_403',
+    });
+    expect(capture.finOk).toBe(true);
+    expect(capture.status.writes.disabled).toBe(false);
+    expect(capture.status.features.writes).toBe(true);
+    expect(capture.status.features.ingest).toBe(true);
+    expect(capture.status.ingest.rejected).toBe(0);
+    const records = await waitFor(async () => {
+      const found = await queryCapability(cap.ready, '琥珀色主题');
+      return found.length > 0 ? found : null;
+    });
+    expect(records.some((record) => JSON.stringify(record.content ?? {}).includes('琥珀色主题'))).toBe(true);
+
+    const after = await deliverPlugin(plugin);
+    expect(after.summary).toMatchObject({ attempted: 0, delivered: 0, deferred: 0 });
+    expect(after.audit.filter((audit) => audit.batchId === stored.batchId)).toHaveLength(1);
+  });
+
+  it('delivers explicit empty host candidates [] as host empty_valid and auto-resumes after restart without heuristic writes', async () => {
+    const home = tempHome();
+    const pluginHome = tempHome('w2-three-process-plugin-');
+    const cap = await startCapability(home);
+    const sidecar = await startGatedSidecar(home, cap.ready);
+    const plugin = await startPlugin(pluginHome, sidecar.ready);
+
+    const stored = await sendPluginCommand(plugin, {
+      cmd: 'store',
+      threadId: 'th_empty_valid',
+      text: '我喜欢珊瑚玛瑙色',
+      messageId: 'm_empty_valid',
+      candidates: [],
+    }, 'store');
+    expect(stored.ok).toBe(true);
+    expect(stored.entries).toHaveLength(1);
+    expect(stored.entries[0]).toMatchObject({
+      state: 'candidates_stored',
+      candidatesJson: '[]',
+    });
+
+    await killHard(plugin.child);
+    const plugin2 = await startPlugin(pluginHome, sidecar.ready);
+    const status = await waitFor(async () => {
+      const result = await sendPluginCommand(plugin2, { cmd: 'status' }, 'status');
+      return result.status.spool.deliveredCount === 1
+        && result.entries.length === 0
+        && result.status.spool.entries === 0
+        ? result
+        : null;
+    }, 20000, 200);
+    expect(status.status.spool).toMatchObject({
+      entries: 0,
+      quarantineCount: 0,
+      deliveredCount: 1,
+      delivery: { delivered: 1, quarantined: 0 },
+    });
+    expect(status.status.spool.stats.spoolDelivered).toBe(1);
+    const records = await queryCapability(cap.ready, '珊瑚玛瑙色');
+    expect(records.filter((record) => JSON.stringify(record.content ?? {}).includes('珊瑚玛瑙色'))).toHaveLength(0);
   });
 });

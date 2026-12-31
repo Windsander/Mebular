@@ -144,7 +144,7 @@
     {
       "path": "packages/opencode-plugin/extraction-spool.js",
       "baseSha256AtFrozenRuntime": "ef31bdf5951e81714e159a767c0ebb3ff907e0ddcd1d6c8bbe7ff6a9e0a4ad8b",
-      "approvedSha256": "28f106541f410964c7ae6deae5bf3a321fc00bc0d215a7e4a8f477d06f359ede",
+      "approvedSha256": "3940585b4c24cef5f9e121be0cebefa2ef7027cf2a056f591f73c22274c151fc",
       "slice": "S3",
       "sliceOrder": 4,
       "scopeKind": "other-check11"
@@ -152,7 +152,7 @@
     {
       "path": "packages/opencode-plugin/index.js",
       "baseSha256AtFrozenRuntime": "e88f65f6df66f87663666a517b421d37e5ed0e40ff5909f349f6c5065c9bebd9",
-      "approvedSha256": "f6e8873012c3c05d0f5bfb4316ea0902537a66825b060e3bb1196e5e63ed8f97",
+      "approvedSha256": "4a8237f334bce7e21af135e1fbe3ef54552684a534b3da2535960f2b9a0dd0e2",
       "slice": "S3",
       "sliceOrder": 4,
       "scopeKind": "other-check11"
@@ -273,7 +273,7 @@
     },
     {
       "path": "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs",
-      "sha256": "7b5921afca3a7e9638efbfde7bf7f424c82f461bdee9ce91648642a1fb4320fb",
+      "sha256": "ddc783db62632feca83e77650e345c1105233234cdd19779c1f87d365f3cc195",
       "slice": "S3",
       "sliceOrder": 4
     },
@@ -285,7 +285,7 @@
     },
     {
       "path": "tests/integration/w2-deletion/helpers/w2-plugin-child.mjs",
-      "sha256": "65998e67e259e667766b9dee1c41fbf2412f90c0096536e09a0903e204e5b9c7",
+      "sha256": "88fed2a48eae8d7109958be2a45496190872ac809439ccecba6edaa4501cc03b",
       "slice": "S3",
       "sliceOrder": 4
     },
@@ -321,7 +321,7 @@
     },
     {
       "path": "tests/opencode-plugin/b1-extraction-runtime.test.mjs",
-      "sha256": "d7667c94936bdfe92d58f936674ff73386c3b133cc4b9084b019fcbcea995b5c",
+      "sha256": "682171bb06cda94d1228e6864a9c650d72a82ee2849b951d5476d391bf9aa312",
       "slice": "S3",
       "sliceOrder": 4
     }

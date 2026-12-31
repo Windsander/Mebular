@@ -99,6 +99,16 @@ function writeEntry(spool, entry, now = T0) {
   return result.entry;
 }
 
+async function waitFor(predicate, timeoutMs = 2000, intervalMs = 10) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await predicate();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error('waitFor timeout');
+}
+
 describe('spool delivery response classification invariants', () => {
   it('marks delivered only on HTTP 200 with body.status === ok', () => {
     const delivered = classifySpoolDeliveryResponse({ status: 200, body: { status: 'ok' } });
@@ -494,6 +504,232 @@ describe('spool delivery state machine', () => {
     expect(summary.skipped).toBeGreaterThanOrEqual(1);
     expect(spool.getEntry(metadata.batchId)).not.toBeNull();
   });
+
+  it('enforces TTL in delivery: expired entries are dead-lettered once and never sent', async () => {
+    const spool = new ExtractionSpool({ home: tempHome(), now: () => T0 });
+    const expired = writeEntry(spool, makeEntry('ses_expired_200', 'expired entry', { ttlMs: 1000 }));
+    let calls = 0;
+    const summary = await spool.deliverPending({
+      now: T0 + 2000,
+      send: async () => {
+        calls += 1;
+        return { status: 200, body: { status: 'ok' } };
+      },
+    });
+    expect(calls).toBe(0);
+    expect(summary).toMatchObject({ attempted: 0, delivered: 0, deferred: 0, deadLettered: 1 });
+    expect(spool.getEntry(expired.batchId)).toBeNull();
+    expect(spool.stats.spoolDelivered).toBe(0);
+    expect(spool.stats.spoolExpired).toBe(1);
+    expect(spool.stats.spoolDeadLetter).toBe(1);
+    expect(spool.getDeadLetterAudit().filter((audit) => audit.batchId === expired.batchId && audit.reason === 'expired')).toHaveLength(1);
+    for (const at of [T0 + 5000, T0 + 9000]) {
+      const again = await spool.deliverPending({
+        now: at,
+        send: async () => {
+          calls += 1;
+          return { status: 503, body: null };
+        },
+      });
+      expect(again).toMatchObject({ attempted: 0, deferred: 0 });
+    }
+    expect(calls).toBe(0);
+    expect(spool.getDeadLetterAudit().filter((audit) => audit.batchId === expired.batchId && audit.reason === 'expired')).toHaveLength(1);
+    expect(spool.stats.spoolExpired).toBe(1);
+
+    const expiredDirect = writeEntry(spool, makeEntry('ses_expired_direct', 'expired direct', { ttlMs: 1000 }));
+    let directCalls = 0;
+    const direct = await spool.deliverEntry(expiredDirect.batchId, {
+      now: T0 + 3000,
+      send: async () => {
+        directCalls += 1;
+        return { status: 200, body: { status: 'ok' } };
+      },
+    });
+    expect(directCalls).toBe(0);
+    expect(direct).toMatchObject({ outcome: 'expired', deadLettered: true, sent: false });
+    expect(spool.getEntry(expiredDirect.batchId)).toBeNull();
+    expect(spool.getDeadLetterAudit().filter((audit) => audit.batchId === expiredDirect.batchId && audit.reason === 'expired')).toHaveLength(1);
+  });
+
+  it('deliverEntry enforces eligibility gates for fallback_metadata and unknown entries', async () => {
+    const spool = new ExtractionSpool({ home: tempHome(), now: () => T0 });
+    const metadata = createFallbackMetadataInput({
+      batchId: `b_${'e'.repeat(40)}`,
+      requestIdH: 'opc_meta_h',
+      requestIdFb: 'opc_meta_fb',
+      omissionReason: 'chunks_oversize',
+      fallbackReason: 'chunks_oversize',
+      now: T0,
+    });
+    expect(spool.writeFallbackMetadata(metadata, { now: T0 }).ok).toBe(true);
+    const unknown = writeEntry(spool, makeEntry('ses_unknown_direct', 'unknown entry', { state: 'unknown' }));
+    let calls = 0;
+    for (const batchId of [metadata.batchId, unknown.batchId]) {
+      const result = await spool.deliverEntry(batchId, {
+        now: T0 + 1,
+        send: async () => {
+          calls += 1;
+          return { status: 200, body: { status: 'ok' } };
+        },
+      });
+      expect(result).toMatchObject({ outcome: 'skipped', reason: 'ineligible', sent: false });
+    }
+    expect(calls).toBe(0);
+    expect(spool.getEntry(metadata.batchId)).not.toBeNull();
+    expect(spool.getEntry(unknown.batchId)).not.toBeNull();
+    const summary = await spool.deliverPending({
+      now: T0 + 1,
+      send: async () => {
+        calls += 1;
+        return { status: 200, body: { status: 'ok' } };
+      },
+    });
+    expect(calls).toBe(0);
+    expect(summary).toMatchObject({ attempted: 0, delivered: 0, deferred: 0 });
+  });
+
+  it('retains pending entry when quarantine chmod or directory fsync fails after rename', async () => {
+    const spool = new ExtractionSpool({ home: tempHome(), now: () => T0 });
+    const entry = writeEntry(spool, makeEntry('ses_qpost', 'post rename failure'));
+    const originalChmod = spool.chmodFile.bind(spool);
+    spool.chmodFile = (file, mode) => {
+      if (String(file).includes('/quarantine/')) {
+        const error = new Error('injected quarantine chmod EIO');
+        error.code = 'EIO';
+        throw error;
+      }
+      return originalChmod(file, mode);
+    };
+    let calls = 0;
+    const first = await spool.deliverEntry(entry.batchId, {
+      now: T0 + 10,
+      send: async () => {
+        calls += 1;
+        return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
+      },
+    });
+    expect(first).toMatchObject({
+      ok: false,
+      outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
+      reason: 'quarantine_write_failed',
+      retained: true,
+    });
+    expect(spool.getEntry(entry.batchId)).not.toBeNull();
+    expect(spool.stats.spoolDeliveryQuarantined).toBe(0);
+    expect(spool.stats.spoolQuarantined).toBe(0);
+    const persistedFirst = spool.getEntry(entry.batchId);
+    expect(persistedFirst.deliveryAttempts).toBe(1);
+    expect(persistedFirst.nextAttemptAt).toBe(T0 + 10 + B1_DELIVERY_BACKOFF_BASE_MS);
+
+    const skipped = await spool.deliverEntry(entry.batchId, {
+      now: T0 + 20,
+      send: async () => {
+        calls += 1;
+        return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
+      },
+    });
+    expect(skipped).toMatchObject({ outcome: 'skipped', reason: 'backoff_not_due' });
+    expect(calls).toBe(1);
+
+    spool.chmodFile = originalChmod;
+    const originalFsyncDir = spool.fsyncDir.bind(spool);
+    spool.fsyncDir = (dirPath = spool.dir) => {
+      if (String(dirPath).includes('/quarantine')) {
+        const error = new Error('injected quarantine dir fsync EIO');
+        error.code = 'EIO';
+        throw error;
+      }
+      return originalFsyncDir(dirPath);
+    };
+    const second = await spool.deliverEntry(entry.batchId, {
+      now: T0 + 300,
+      force: true,
+      send: async () => {
+        calls += 1;
+        return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
+      },
+    });
+    expect(second).toMatchObject({
+      ok: false,
+      outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
+      reason: 'quarantine_write_failed',
+      retained: true,
+    });
+    expect(spool.getEntry(entry.batchId)).not.toBeNull();
+    expect(spool.stats.spoolDeliveryQuarantined).toBe(0);
+    expect(spool.stats.spoolQuarantined).toBe(0);
+    expect(spool.getEntry(entry.batchId).deliveryAttempts).toBe(2);
+    expect(spool.getEntry(entry.batchId).nextAttemptAt).toBe(T0 + 300 + B1_DELIVERY_BACKOFF_BASE_MS * 2);
+
+    spool.fsyncDir = originalFsyncDir;
+    const third = await spool.deliverEntry(entry.batchId, {
+      now: T0 + 2000,
+      force: true,
+      send: async () => {
+        calls += 1;
+        return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
+      },
+    });
+    expect(third).toMatchObject({
+      ok: true,
+      outcome: B1_DELIVERY_OUTCOMES.QUARANTINED,
+      quarantined: true,
+    });
+    expect(spool.getEntry(entry.batchId)).toBeNull();
+    expect(spool.stats.spoolDeliveryQuarantined).toBe(1);
+    expect(spool.stats.spoolQuarantined).toBe(1);
+  });
+
+  it('anchors backoff nextAttemptAt after slow send completion', async () => {
+    let clock = T0;
+    const spool = new ExtractionSpool({ home: tempHome(), now: () => clock });
+    const entry = writeEntry(spool, makeEntry('ses_slow_backoff', 'slow send', { now: T0 }));
+    const result = await spool.deliverEntry(entry.batchId, {
+      backoffBaseMs: 250,
+      backoffMaxMs: 1000,
+      send: async () => {
+        clock = T0 + 300;
+        return { status: 503, body: null };
+      },
+    });
+    expect(result).toMatchObject({ outcome: B1_DELIVERY_OUTCOMES.DEFERRED, retained: true });
+    expect(result.nextAttemptAt).toBe(T0 + 300 + 250);
+    expect(spool.getEntry(entry.batchId).nextAttemptAt).toBe(T0 + 550);
+    let calls = 0;
+    const skipped = await spool.deliverEntry(entry.batchId, {
+      send: async () => {
+        calls += 1;
+        return { status: 200, body: { status: 'ok' } };
+      },
+    });
+    expect(skipped).toMatchObject({ outcome: 'skipped', reason: 'backoff_not_due' });
+    expect(calls).toBe(0);
+  });
+
+  it('serializes concurrent deliverPending calls without duplicate sends', async () => {
+    const spool = new ExtractionSpool({ home: tempHome(), now: () => T0 });
+    for (let index = 0; index < 5; index += 1) {
+      writeEntry(spool, makeEntry(`ses_conc_${index}`, `concurrent ${index}`, {
+        batchId: `b_${String(index).repeat(40)}`,
+      }));
+    }
+    let calls = 0;
+    const send = async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { status: 200, body: { status: 'ok' } };
+    };
+    const [first, second] = await Promise.all([
+      spool.deliverPending({ now: T0 + 1, send }),
+      spool.deliverPending({ now: T0 + 1, send }),
+    ]);
+    expect(calls).toBe(5);
+    expect(first.attempted + second.attempted).toBe(5);
+    expect(first.delivered + second.delivered).toBe(5);
+    expect(spool.stats.spoolDelivered).toBe(5);
+    expect(spool.listEntries()).toHaveLength(0);
+  });
 });
 
 describe('index.js spool delivery wiring and status exposure', () => {
@@ -757,6 +993,332 @@ describe('index.js spool delivery wiring and status exposure', () => {
         quarantineCount: 1,
         delivery: { attempted: 2, delivered: 0, quarantined: 1, deferred: 1 },
       });
+    } finally {
+      await controller.dispose().catch(() => undefined);
+    }
+  });
+
+  it('defers malformed HTTP 200 ok:false status:ok without deleting the entry', async () => {
+    const homeDir = tempHome();
+    const fetchImpl = fakeFetch(async (path) => {
+      if (path !== '/ingest') return { status: 404, body: { ok: false, error: { code: 'not_found' } } };
+      return { status: 200, body: { ok: false, status: 'ok', error: { code: 'weird_failure' } } };
+    });
+    const controller = createController({
+      ctx: makeCtx(),
+      fetchImpl,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: 'http://127.0.0.1:7331' },
+      b1ReleaseGate: true,
+      runtimeUnicodeVersion: '15.1.0',
+    });
+    try {
+      await controller.start();
+      const liveNow = Date.now();
+      const entry = makeEntry('ses_malformed_200', 'malformed response', { now: liveNow });
+      controller.spool.writeEntry(entry, { now: liveNow });
+      const summary = await controller.deliverSpool({ now: liveNow + 1 });
+      expect(summary).toMatchObject({ attempted: 1, delivered: 0, quarantined: 0, deferred: 1 });
+      expect(controller.spool.getEntry(entry.batchId)).toMatchObject({ deliveryStatus: 'deferred' });
+      expect(controller.spool.stats.spoolDelivered).toBe(0);
+      expect(controller.spool.listQuarantinedEntries()).toHaveLength(0);
+    } finally {
+      await controller.dispose().catch(() => undefined);
+    }
+  });
+
+  it('does not treat substring warnings as terminal deletion guard codes', async () => {
+    const homeDir = tempHome();
+    const fetchImpl = fakeFetch(async (path) => {
+      if (path !== '/ingest') return { status: 404, body: { ok: false, error: { code: 'not_found' } } };
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          data: {
+            queued: false,
+            extraction: {
+              id: 'ext_sub',
+              status: 'completed',
+              extractor: 'heuristic',
+              warnings: ['prefix_scope_guard_incomplete_suffix'],
+            },
+            records: [],
+          },
+          warnings: ['prefix_scope_guard_incomplete_suffix'],
+        },
+      };
+    });
+    const controller = createController({
+      ctx: makeCtx(),
+      fetchImpl,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: 'http://127.0.0.1:7331' },
+      b1ReleaseGate: true,
+      runtimeUnicodeVersion: '15.1.0',
+    });
+    try {
+      await controller.start();
+      const liveNow = Date.now();
+      const entry = makeEntry('ses_substring_warning', 'substring warning', { now: liveNow });
+      controller.spool.writeEntry(entry, { now: liveNow });
+      const summary = await controller.deliverSpool({ now: liveNow + 1 });
+      expect(summary).toMatchObject({ attempted: 1, delivered: 1, quarantined: 0, deferred: 0 });
+      expect(controller.spool.listQuarantinedEntries()).toHaveLength(0);
+      expect(controller.spool.getEntry(entry.batchId)).toBeNull();
+    } finally {
+      await controller.dispose().catch(() => undefined);
+    }
+  });
+
+  it('dead-letters permanent spool 403 with audit, keeps global writes healthy, and normal capture recovers', async () => {
+    const homeDir = tempHome();
+    const fetchImpl = fakeFetch(async (path, body) => {
+      if (path !== '/ingest') return { status: 404, body: { ok: false, error: { code: 'not_found' } } };
+      if (body?.threadId === 'ses_poison_403') {
+        return { status: 403, body: { ok: false, error: { code: 'domain_write_forbidden' } } };
+      }
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          data: {
+            queued: false,
+            extraction: { id: 'ext_good', status: 'completed', extractor: 'heuristic', warnings: [] },
+            records: [{ id: 'rec_good' }],
+            accepted: { records: 1 },
+          },
+          warnings: [],
+        },
+      };
+    });
+    const controller = createController({
+      ctx: makeCtx(),
+      fetchImpl,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: 'http://127.0.0.1:7331' },
+    });
+    try {
+      await controller.start();
+      const liveNow = Date.now();
+      const entry = makeEntry('ses_poison_403', 'poison domain', { now: liveNow, state: 'generated' });
+      controller.spool.writeEntry(entry, { now: liveNow });
+      const stored = controller.spool.storeCandidates(entry, [
+        { kind: 'preference', domain: 'system', content: { entity: 'user', preferenceType: 'theme', value: 'forbidden' } },
+      ], { now: liveNow });
+      expect(stored.ok).toBe(true);
+
+      const summary = await controller.deliverSpool({ now: liveNow + 1 });
+      expect(summary).toMatchObject({ attempted: 1, delivered: 0, quarantined: 0, deferred: 0, deadLettered: 1 });
+      expect(controller.spool.getEntry(entry.batchId)).toBeNull();
+      expect(controller.spool.listQuarantinedEntries()).toHaveLength(0);
+      expect(controller.spool.getDeadLetterAudit()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ batchId: entry.batchId, reason: 'domain_write_forbidden' }),
+      ]));
+      const afterSpool = controller.getStatus();
+      expect(afterSpool.writes.disabled).toBe(false);
+      expect(afterSpool.features.writes).toBe(true);
+      expect(afterSpool.spool.entries).toBe(0);
+      expect(afterSpool.spool.delivery).toMatchObject({ attempted: 1, delivered: 0, deferred: 0, quarantined: 0 });
+
+      await controller.handleContext({
+        sessionID: 'ses_healthy_capture',
+        agent: 'build',
+        messages: [{ id: 'u_capture', role: 'user', content: [{ type: 'text', text: 'I prefer amber theme' }] }],
+        tools: {},
+      });
+      const finish = await controller.finalizeSession('ses_healthy_capture');
+      expect(finish?.ok).toBe(true);
+      const afterCapture = controller.getStatus();
+      expect(afterCapture.writes.disabled).toBe(false);
+      expect(afterCapture.features.writes).toBe(true);
+      expect(afterCapture.features.ingest).toBe(true);
+      expect(afterCapture.ingest.rejected).toBe(0);
+      expect(afterCapture.ingest.committed).toBe(1);
+      const ingestCalls = fetchImpl.calls.filter((call) => call.path === '/ingest');
+      expect(ingestCalls).toHaveLength(2);
+      expect(ingestCalls[1].body.threadId).toBe('ses_healthy_capture');
+
+      const second = await controller.deliverSpool({ now: liveNow + 1000 });
+      expect(second).toMatchObject({ attempted: 0, delivered: 0, deferred: 0 });
+      expect(fetchImpl.calls.filter((call) => call.path === '/ingest')).toHaveLength(2);
+      expect(controller.spool.getDeadLetterAudit().filter((audit) => audit.batchId === entry.batchId)).toHaveLength(1);
+    } finally {
+      await controller.dispose().catch(() => undefined);
+    }
+  });
+
+  it('delivers explicit empty host candidates [] as host extractor and preserves semantics on auto-resume', async () => {
+    const homeDir = tempHome();
+    const fetchImpl = fakeFetch(async (path) => {
+      if (path !== '/ingest') return { status: 404, body: { ok: false, error: { code: 'not_found' } } };
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          data: {
+            queued: false,
+            extraction: { id: 'ext_empty', status: 'completed', extractor: 'host', warnings: ['empty_valid'] },
+            records: [],
+          },
+          warnings: ['empty_valid'],
+        },
+      };
+    });
+    const seedSpool = new ExtractionSpool({ home: homeDir });
+    const liveNow = Date.now();
+    const entry = makeEntry('ses_empty_host', 'explicit empty host candidates', {
+      now: liveNow,
+      state: 'generated',
+    });
+    expect(seedSpool.writeEntry(entry, { now: liveNow }).ok).toBe(true);
+    const stored = seedSpool.storeCandidates(entry, [], { now: liveNow });
+    expect(stored.ok).toBe(true);
+    expect(seedSpool.getEntry(entry.batchId)).toMatchObject({
+      state: 'candidates_stored',
+      candidatesJson: '[]',
+    });
+    const controller = createController({
+      ctx: makeCtx(),
+      fetchImpl,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: 'http://127.0.0.1:7331' },
+      b1ReleaseGate: true,
+      runtimeUnicodeVersion: '15.1.0',
+    });
+    try {
+      await controller.start();
+      await waitFor(() => fetchImpl.calls.filter((call) => call.path === '/ingest').length >= 1);
+      const calls = fetchImpl.calls.filter((call) => call.path === '/ingest');
+      expect(calls).toHaveLength(1);
+      expect(calls[0].body).toMatchObject({
+        extractor: 'host',
+        candidates: [],
+        extraction: expect.objectContaining({ extractor: 'host', batchId: entry.batchId }),
+      });
+      await waitFor(() => controller.spool.listEntries().length === 0
+        && controller.getStatus().spool.deliveredCount === 1);
+      expect(controller.spool.stats.spoolDelivered).toBe(1);
+      expect(controller.spool.listQuarantinedEntries()).toHaveLength(0);
+    } finally {
+      await controller.dispose().catch(() => undefined);
+    }
+  });
+
+  it('blocks deliverSpool with zero HTTP when capability ingest is disabled', async () => {
+    const homeDir = tempHome();
+    const ingestCalls = [];
+    const fetchImpl = async (url, init = {}) => {
+      const path = new URL(url).pathname.replace(/^\/memory-runtime\/v1/, '');
+      const method = init.method ?? 'GET';
+      const respond = (status, body) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: {},
+        async json() { return body; },
+      });
+      if (path === '/health') {
+        return respond(200, { ok: true, apiVersion: 1, state: 'ready', ready: true, degraded: false, runtimeVersion: '0.3.9' });
+      }
+      if (path === '/status') {
+        return respond(200, {
+          ok: true,
+          apiVersion: 1,
+          data: {
+            runtimeVersion: '0.3.9',
+            mode: 'immersive',
+            state: 'ready',
+            degraded: false,
+            capabilities: { ingest: false, recall: true, context: true, checkpoint: true },
+          },
+        });
+      }
+      if (path === '/version') {
+        return respond(200, {
+          ok: true,
+          apiVersion: 1,
+          data: {
+            runtimeVersion: '0.3.9',
+            capabilities: { ingest: false, recall: true, context: true, checkpoint: true },
+          },
+        });
+      }
+      if (path === '/ingest' && method === 'POST') ingestCalls.push(init.body);
+      return respond(404, { ok: false, error: { code: 'not_found' } });
+    };
+    const controller = createController({
+      ctx: makeCtx(),
+      fetchImpl,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: 'http://127.0.0.1:7331' },
+    });
+    try {
+      await controller.start();
+      const liveNow = Date.now();
+      const entry = makeEntry('ses_no_ingest', 'capability ingest disabled', { now: liveNow });
+      controller.spool.writeEntry(entry, { now: liveNow });
+      const summary = await controller.deliverSpool({ now: liveNow + 1 });
+      expect(summary).toMatchObject({ ok: false, code: 'ingest_disabled', attempted: 0, delivered: 0 });
+      expect(ingestCalls).toHaveLength(0);
+      expect(controller.spool.getEntry(entry.batchId)).not.toBeNull();
+      expect(controller.getStatus().features.ingest).toBe(false);
+    } finally {
+      await controller.dispose().catch(() => undefined);
+    }
+  });
+
+  it('reports real spool entries and delivery counts under gate=false status', async () => {
+    const homeDir = tempHome();
+    const fetchImpl = fakeFetch(async (path) => {
+      if (path !== '/ingest') return { status: 404, body: { ok: false, error: { code: 'not_found' } } };
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          data: {
+            queued: false,
+            extraction: { id: 'ext_status', status: 'completed', extractor: 'heuristic', warnings: [] },
+            records: [{ id: 'rec_status' }],
+          },
+          warnings: [],
+        },
+      };
+    });
+    const controller = createController({
+      ctx: makeCtx(),
+      fetchImpl,
+      env: {},
+      homeDir,
+      config: { runtimeUrl: 'http://127.0.0.1:7331' },
+    });
+    try {
+      await controller.start();
+      const liveNow = Date.now();
+      const deliveredEntry = makeEntry('ses_status_delivered', 'status delivered', {
+        now: liveNow,
+        batchId: `b_${'s'.repeat(40)}`,
+      });
+      controller.spool.writeEntry(deliveredEntry, { now: liveNow });
+      const summary = await controller.deliverSpool({ now: liveNow + 1 });
+      expect(summary).toMatchObject({ attempted: 1, delivered: 1, deferred: 0 });
+      const pendingEntry = makeEntry('ses_status_pending', 'status pending', {
+        now: liveNow,
+        batchId: `b_${'p'.repeat(40)}`,
+      });
+      controller.spool.writeEntry(pendingEntry, { now: liveNow });
+      const status = controller.getStatus();
+      expect(status.spool).toMatchObject({
+        entries: 1,
+        quarantineCount: 0,
+        deliveredCount: 1,
+        delivery: { attempted: 1, delivered: 1, deferred: 0, quarantined: 0, errors: 0 },
+      });
+      expect(status.spool.stats.spoolDelivered).toBe(1);
     } finally {
       await controller.dispose().catch(() => undefined);
     }

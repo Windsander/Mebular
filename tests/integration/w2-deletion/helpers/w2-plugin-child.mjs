@@ -16,6 +16,7 @@ function arg(name, fallback = null) {
 const home = arg('home');
 const runtimeUrl = arg('runtime-url');
 const token = arg('token', 'w2-e2e-host-token');
+const gate = arg('gate', 'true') !== 'false';
 if (!home || !runtimeUrl) {
   process.stderr.write('w2-plugin-child: missing --home/--runtime-url\n');
   process.exit(2);
@@ -60,8 +61,8 @@ const controller = createController({
   fetchImpl: globalThis.fetch,
   env: {},
   homeDir: home,
-  config: { runtimeUrl, token },
-  b1ReleaseGate: true,
+  config: { runtimeUrl, token, ingestTimeoutMs: 10000 },
+  b1ReleaseGate: gate,
   runtimeUnicodeVersion: '15.1.0',
 });
 await controller.start();
@@ -74,10 +75,19 @@ function contentHashOf(text) {
   return createHash('sha256').update(String(text), 'utf8').digest('hex');
 }
 
-function buildEntry({ threadId, text, messageId, originCreatedAt, agentId = 'opencode' }) {
+function buildEntry({
+  threadId,
+  text,
+  messageId,
+  originCreatedAt,
+  agentId = 'opencode',
+  ttlMs,
+  state = 'buffered',
+}) {
   const session = String(threadId);
   const nowMs = Date.now();
   const chunkAt = Number.isFinite(originCreatedAt) ? originCreatedAt : nowMs - 1000;
+  const ttl = Number.isFinite(ttlMs) ? ttlMs : B1_SPOOL_TTL_MS;
   const raw = [{
     messageId: String(messageId),
     role: 'user',
@@ -93,7 +103,7 @@ function buildEntry({ threadId, text, messageId, originCreatedAt, agentId = 'ope
     ...chunk,
     contentHash: chunk.contentHash || contentHashOf(chunk.text),
   }));
-  const expiresAt = nowMs + B1_SPOOL_TTL_MS;
+  const expiresAt = nowMs + ttl;
   return {
     schema: 1,
     batchId: identity.batchId,
@@ -112,7 +122,7 @@ function buildEntry({ threadId, text, messageId, originCreatedAt, agentId = 'ope
     cycleDeadlineAt: Math.min(expiresAt, nowMs + 35_000),
     cycleAttempts: 0,
     totalCycles: 0,
-    state: 'buffered',
+    state,
     attempts: 0,
     nextAttemptAt: null,
     fallbackReason: null,
@@ -166,6 +176,8 @@ async function handleCommand(line) {
         messageId: command.messageId ?? 'm_plugin_child',
         originCreatedAt: Number.isFinite(command.originCreatedAt) ? command.originCreatedAt : undefined,
         agentId: typeof command.agentId === 'string' ? command.agentId : 'opencode',
+        ttlMs: Number.isFinite(command.ttlMs) ? command.ttlMs : undefined,
+        state: typeof command.state === 'string' ? command.state : 'buffered',
       });
       const write = controller.spool.writeEntry(entry, { now: Date.now() });
       emit({
@@ -177,6 +189,64 @@ async function handleCommand(line) {
       });
     } catch (error) {
       emit({ event: 'enqueue', ok: false, error: String(error?.message ?? error) });
+    }
+    return;
+  }
+  if (op === 'store' || op === 'storeCandidates') {
+    try {
+      const entry = buildEntry({
+        threadId: command.threadId,
+        text: command.text,
+        messageId: command.messageId ?? 'm_plugin_store',
+        originCreatedAt: Number.isFinite(command.originCreatedAt) ? command.originCreatedAt : undefined,
+        agentId: typeof command.agentId === 'string' ? command.agentId : 'opencode',
+        state: 'generated',
+      });
+      const nowMs = Date.now();
+      const write = controller.spool.writeEntry(entry, { now: nowMs });
+      if (!write.ok) {
+        emit({ event: 'store', ok: false, batchId: entry.batchId, reason: write.reason ?? 'write_failed' });
+        return;
+      }
+      const candidates = Array.isArray(command.candidates)
+        ? command.candidates
+        : [{ kind: 'preference', domain: 'system', content: { subject: 'user', predicate: 'like', object: 'x' } }];
+      const persisted = controller.spool.getEntry(entry.batchId);
+      const stored = controller.spool.storeCandidates(persisted, candidates, { now: nowMs });
+      emit({
+        event: 'store',
+        ok: stored.ok === true,
+        batchId: entry.batchId,
+        stored,
+        entries: controller.spool.listEntries(),
+      });
+    } catch (error) {
+      emit({ event: 'store', ok: false, error: String(error?.message ?? error) });
+    }
+    return;
+  }
+  if (op === 'capture') {
+    try {
+      const threadId = String(command.threadId ?? 'th_capture');
+      const text = String(command.text ?? 'I prefer dark theme');
+      const messageId = String(command.messageId ?? 'm_capture');
+      await controller.handleContext({
+        sessionID: threadId,
+        agent: 'build',
+        messages: [{ id: messageId, role: 'user', content: [{ type: 'text', text }] }],
+        tools: {},
+      });
+      const finish = await controller.finalizeSession(threadId);
+      emit({
+        event: 'capture',
+        finOk: finish?.ok === true,
+        result: finish && typeof finish === 'object'
+          ? { ok: finish.ok === true, status: finish.status ?? null, code: finish.code ?? null }
+          : { ok: false, status: null, code: 'no_result' },
+        status: controller.getStatus(),
+      });
+    } catch (error) {
+      emit({ event: 'capture', finOk: false, error: String(error?.message ?? error) });
     }
     return;
   }
@@ -194,6 +264,7 @@ async function handleCommand(line) {
         status: controller.getStatus(),
         entries: controller.spool.listEntries(),
         quarantine: controller.spool.listQuarantinedEntries(),
+        audit: controller.spool.getDeadLetterAudit(),
       });
     } catch (error) {
       emit({ event: 'deliver', error: String(error?.message ?? error) });
@@ -206,6 +277,7 @@ async function handleCommand(line) {
       status: controller.getStatus(),
       entries: controller.spool.listEntries(),
       quarantine: controller.spool.listQuarantinedEntries(),
+      audit: controller.spool.getDeadLetterAudit(),
     });
     return;
   }

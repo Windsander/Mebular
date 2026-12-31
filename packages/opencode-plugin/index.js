@@ -1918,32 +1918,6 @@ export function createController(dependencies = {}) {
   }
 
   function spoolStatusSnapshot() {
-    if (!releaseGateEnabled()) {
-      return {
-        entries: 0,
-        totalBytes: 0,
-        dataEntries: 0,
-        dataBytes: 0,
-        metadataEntries: 0,
-        metadataBytes: 0,
-        corrupt: 0,
-        deadLetterCount: 0,
-        quarantineCount: 0,
-        deliveredCount: 0,
-        delivery: {
-          attempted: extractionSpool.stats.spoolDeliveryAttempts,
-          delivered: extractionSpool.stats.spoolDelivered,
-          deferred: extractionSpool.stats.spoolDeliveryDeferred,
-          quarantined: extractionSpool.stats.spoolDeliveryQuarantined,
-          errors: extractionSpool.stats.spoolDeliveryErrors,
-        },
-        deliveryState: {
-          lastRunAt: spoolDeliveryState.lastRunAt,
-          lastSummary: spoolDeliveryState.lastSummary ? { ...spoolDeliveryState.lastSummary, results: [] } : null,
-        },
-        stats: { ...extractionSpool.stats },
-      };
-    }
     const snapshot = extractionSpool.snapshot();
     const { dir: _dir, ...safe } = snapshot;
     return {
@@ -1968,8 +1942,24 @@ export function createController(dependencies = {}) {
       ? result.warnings
       : (Array.isArray(document?.warnings) ? document.warnings : []);
     const warningCodes = warnings.filter((warning) => typeof warning === 'string');
-    const hasWarning = (needle) => warningCodes.some((warning) => warning === needle || warning.includes(needle));
-    if (status === 200 && result.ok === true) {
+    const hasWarning = (needle) => warningCodes.includes(needle);
+    if (result.ok !== true || document?.ok === false) {
+      const code = asText(result.code)
+        || asText(document?.error?.code)
+        || asText(document?.code)
+        || 'runtime_error';
+      if (status === 409) return { status: 409, body: { error: { code } } };
+      if (status === 403) return { status: 403, body: { error: { code } } };
+      if (status === 503) {
+        return { status: 503, body: { status: 'unavailable', error: { code } } };
+      }
+      if (status === 202) return { status: 202, body: { status: 'pending' } };
+      if (status === null || status === 0) {
+        return { status: 0, body: { status: 'unavailable', error: { code } } };
+      }
+      return { status, body: { status: 'unavailable', error: { code } } };
+    }
+    if (status === 200) {
       if (hasWarning('scope_guard_incomplete')) {
         return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
       }
@@ -2014,15 +2004,30 @@ export function createController(dependencies = {}) {
     };
   }
 
+  function spoolDeliveryPolicyBlock() {
+    if (closed) return 'closed';
+    if (!enabled) return disabledReason || 'runtime_unavailable';
+    if (!ingestAllowed) return 'ingest_disabled';
+    if (writesDisabled || writesPolicyBlocked) {
+      return writesPolicyBlocked ? 'runtime_forbidden' : 'writes_disabled';
+    }
+    return null;
+  }
+
   async function deliverSpoolEntryToSidecar(entry) {
     if (!isObject(entry)) {
       return { status: 0, body: { status: 'unavailable', error: { code: 'entry_invalid' } } };
+    }
+    const policyBlock = spoolDeliveryPolicyBlock();
+    if (policyBlock) {
+      return { status: 0, body: { status: 'unavailable', error: { code: policyBlock } } };
     }
     if (!config.runtimeUrl && !refreshDiscovery(false)) {
       return { status: 0, body: { status: 'unavailable', error: { code: 'runtime_url_missing' } } };
     }
     const chunks = Array.isArray(entry.chunks) ? entry.chunks : [];
     let candidates = null;
+    let hasStoredCandidates = false;
     if (typeof entry.candidatesEncoding === 'string' && entry.candidatesEncoding.length > 0 && entry.candidatesHash) {
       const decoded = extractionSpool.verifyStoredCandidates(entry);
       if (!decoded?.ok || !Array.isArray(decoded.candidates)) {
@@ -2032,8 +2037,9 @@ export function createController(dependencies = {}) {
         };
       }
       candidates = decoded.candidates;
+      hasStoredCandidates = true;
     }
-    const extractor = candidates && candidates.length > 0 ? 'host' : 'heuristic';
+    const extractor = hasStoredCandidates ? 'host' : 'heuristic';
     const agentId = asText(entry.agentId) || config.agentId;
     const threadId = asText(entry.threadId) || asText(entry.sessionKey);
     const requestId = asText(entry.requestIdH) || asText(entry.requestIdFb) || asText(entry.batchId);
@@ -2046,7 +2052,7 @@ export function createController(dependencies = {}) {
       allowRemote: false,
       extractor,
       chunks: wireChunks(chunks),
-      ...(candidates ? { candidates } : {}),
+      ...(hasStoredCandidates ? { candidates } : {}),
       ...(isObject(entry) && entry.batchId ? {
         extraction: {
           batchId: entry.batchId,
@@ -2062,19 +2068,22 @@ export function createController(dependencies = {}) {
     const result = await requestJson('/ingest', body, {
       timeoutMs: config.ingestTimeoutMs,
       idempotencyKey: requestId,
+      isolatedPolicy: true,
     });
     return normalizeSidecarSpoolResponse(result);
   }
 
   async function deliverSpool(options = {}) {
-    if (closed) {
+    const policyBlock = spoolDeliveryPolicyBlock();
+    if (policyBlock) {
       return {
         ok: false,
-        code: 'closed',
+        code: policyBlock,
         attempted: 0,
         delivered: 0,
         quarantined: 0,
         deferred: 0,
+        deadLettered: 0,
         skipped: 0,
         errors: 0,
         results: [],
@@ -2084,7 +2093,7 @@ export function createController(dependencies = {}) {
     const summary = await extractionSpool.deliverPending({
       ...options,
       send,
-      now: Number.isFinite(options.now) ? options.now : now(),
+      ...(Number.isFinite(options.now) ? { now: options.now } : {}),
     });
     spoolDeliveryState.lastRunAt = Number.isFinite(options.now) ? options.now : now();
     spoolDeliveryState.lastSummary = {
@@ -2093,6 +2102,7 @@ export function createController(dependencies = {}) {
       delivered: summary.delivered,
       quarantined: summary.quarantined,
       deferred: summary.deferred,
+      deadLettered: summary.deadLettered ?? 0,
       skipped: summary.skipped,
       errors: summary.errors,
     };
@@ -2406,18 +2416,20 @@ export function createController(dependencies = {}) {
       refreshToken(true);
       result = await attempt();
     }
-    if (!result.ok && result.status === 401) {
-      markWritesDisabled('runtime_unauthorized');
-    } else if (!result.ok && result.status === 403) {
-      if (requestIsWrite(path, method)) {
-        markWritesPolicyBlocked('runtime_forbidden');
-      } else {
-        stats.writes.readForbidden += 1;
-        noteFailure('runtime_forbidden_read');
+    if (options.isolatedPolicy !== true) {
+      if (!result.ok && result.status === 401) {
+        markWritesDisabled('runtime_unauthorized');
+      } else if (!result.ok && result.status === 403) {
+        if (requestIsWrite(path, method)) {
+          markWritesPolicyBlocked('runtime_forbidden');
+        } else {
+          stats.writes.readForbidden += 1;
+          noteFailure('runtime_forbidden_read');
+        }
+      } else if (result.ok && useAuth && writesDisabled) {
+        // A rotated host token recovered on retry; resume ingest/checkpoint.
+        clearWritesDisabled('request_succeeded');
       }
-    } else if (result.ok && useAuth && writesDisabled) {
-      // A rotated host token recovered on retry; resume ingest/checkpoint.
-      clearWritesDisabled('request_succeeded');
     }
     return result;
   }
@@ -5459,7 +5471,11 @@ export function createController(dependencies = {}) {
     if (active) {
       await ensureContextHook();
       if ((ingestAllowed || checkpointAllowed) && capabilities.events) startEventLoop();
-      if (releaseGateEnabled()) {
+      if (releaseGateEnabled()
+        && enabled
+        && ingestAllowed
+        && !writesDisabled
+        && !writesPolicyBlocked) {
         const hasStoredCandidates = extractionSpool.listEntries().some((entry) => (
           Boolean(entry?.candidatesEncoding && entry?.candidatesHash)
           || entry?.state === 'candidates_stored'

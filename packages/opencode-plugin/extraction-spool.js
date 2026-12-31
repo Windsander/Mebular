@@ -872,9 +872,19 @@ export function classifySpoolDeliveryResponse(response, explicitBody = undefined
         ? record.httpStatus
         : (Number.isInteger(record?.statusCode) ? record.statusCode : null)));
   const status = rawStatus;
-  const body = explicitBody !== undefined
+  let body = explicitBody !== undefined
     ? asObject(explicitBody)
     : (record && asObject(record.body) ? record.body : null);
+  if (body === null && record && explicitBody === undefined) {
+    const flat = {};
+    if (record.error !== undefined) flat.error = record.error;
+    if (record.code !== undefined) flat.code = record.code;
+    if (record.data !== undefined) flat.data = record.data;
+    if (record.status !== undefined && status !== null && typeof record.status === 'string') {
+      flat.status = record.status;
+    }
+    if (Object.keys(flat).length > 0) body = flat;
+  }
   if (status === 409) {
     const code = deliveryErrorCode(body);
     if (code && B1_DELIVERY_TERMINAL_CONFLICT_CODES.includes(code)) {
@@ -1027,7 +1037,7 @@ export class ExtractionSpool {
     this.directoryFs = {
       open: typeof directoryFs.open === 'function'
         ? directoryFs.open
-        : () => openSync(this.dir, 'r'),
+        : (dirPath = this.dir) => openSync(dirPath, 'r'),
       fsync: typeof directoryFs.fsync === 'function'
         ? directoryFs.fsync
         : (fd) => fsyncSync(fd),
@@ -1047,12 +1057,14 @@ export class ExtractionSpool {
       directorySyncSkipped: 0,
     };
     this.commitUnknownFiles = new Map();
+    this.deliveryChain = Promise.resolve();
     this.stats = {
       spoolWritten: 0,
       spoolAcked: 0,
       spoolExpired: 0,
       spoolDeadLetter: 0,
       spoolQuarantined: 0,
+      spoolCorruptQuarantined: 0,
       spoolMetadataReserveFull: 0,
       spoolMetadataWriteFailed: 0,
       spoolCandidatesOversizeFallbackHeuristic: 0,
@@ -1084,7 +1096,7 @@ export class ExtractionSpool {
     this.durability.lastErrorCode = typeof error?.code === 'string' ? error.code : 'durability_error';
   }
 
-  fsyncDir() {
+  fsyncDir(dirPath = this.dir) {
     // Windows does not support fsync on directory handles (libuv fsync of a
     // directory fd returns EPERM). Skip ONLY the explicit win32 platform path
     // and expose the platform durability limitation instead of crashing or
@@ -1104,7 +1116,7 @@ export class ExtractionSpool {
     let fd = null;
     let primaryError = null;
     try {
-      fd = this.directoryFs.open();
+      fd = this.directoryFs.open(dirPath);
       this.directoryFs.fsync(fd);
     } catch (error) {
       primaryError = error;
@@ -1398,16 +1410,19 @@ export class ExtractionSpool {
   }
 
   cleanupEligibleForCapacity(now = this.now()) {
+    const cleaned = { corrupt: 0, acked: 0, expired: 0 };
     const { entries, corrupt } = this.scanEntries();
     for (const item of corrupt) {
       this.unlinkEntryFile(item.file);
       this.stats.spoolQuarantined += 1;
+      this.stats.spoolCorruptQuarantined += 1;
       this.recordDeadLetterAudit({
         at: now,
         batchId: item.batchId,
         state: 'corrupt',
         reason: 'corrupt_json',
       });
+      cleaned.corrupt += 1;
     }
     for (const item of entries) {
       if (this.commitUnknownFiles.has(item.file)) continue;
@@ -1419,12 +1434,15 @@ export class ExtractionSpool {
       if (state === 'ack' || state === 'dead_letter') {
         this.unlinkEntryFile(item.file);
         this.stats.spoolAcked += 1;
+        cleaned.acked += 1;
         continue;
       }
       if (expiresAt !== null && now >= expiresAt) {
         this.deadLetterEntry(entry, { now, file: item.file, reason: 'expired', state: state ?? entry.state });
+        cleaned.expired += 1;
       }
     }
+    return cleaned;
   }
 
   writeEntry(entry, options = {}) {
@@ -1865,6 +1883,7 @@ export class ExtractionSpool {
     for (const item of corrupt) {
       this.unlinkEntryFile(item.file);
       this.stats.spoolQuarantined += 1;
+      this.stats.spoolCorruptQuarantined += 1;
       summary.quarantined += 1;
       summary.deadLettered += 1;
       this.recordDeadLetterAudit({
@@ -2155,23 +2174,7 @@ export class ExtractionSpool {
       renameSync(tmp, file);
       renamed = true;
       this.chmodFile(file, 0o600);
-      if (this.platform !== 'win32') {
-        let dfd = null;
-        try {
-          dfd = openSync(this.quarantineDir, 'r');
-          fsyncSync(dfd);
-        } catch (dirError) {
-          this.recordDurabilityFailure(dirError);
-        } finally {
-          if (dfd !== null) {
-            try {
-              closeSync(dfd);
-            } catch {
-              // ignore
-            }
-          }
-        }
-      }
+      this.fsyncDir(this.quarantineDir);
     } catch (error) {
       if (fd !== null) {
         try {
@@ -2186,7 +2189,14 @@ export class ExtractionSpool {
         // ignore
       }
       this.recordDurabilityFailure(error);
-      if (!renamed) throw error;
+      if (renamed) {
+        const commitError = error instanceof Error ? error : new Error(String(error));
+        commitError.commitUnknown = true;
+        commitError.atomicWritePhase = 'after_rename';
+        commitError.causeCode = typeof error?.code === 'string' ? error.code : 'fsync_after_rename';
+        throw commitError;
+      }
+      throw error;
     }
   }
 
@@ -2260,11 +2270,21 @@ export class ExtractionSpool {
     return this.listQuarantinedEntries().length;
   }
 
+  effectiveExpiresAt(entry) {
+    if (!asObject(entry)) return null;
+    if (Number.isFinite(entry.expiresAt)) return entry.expiresAt;
+    if (Number.isFinite(entry.createdAt)) return entry.createdAt + B1_SPOOL_TTL_MS;
+    return null;
+  }
+
   isDeliveryEligible(entry, options = {}) {
     if (!asObject(entry)) return false;
     const state = normalizeSpoolState(entry.state);
     if (!state) return false;
     if (state === 'fallback_metadata' || state === 'ack' || state === 'dead_letter' || state === 'generating') return false;
+    const now = Number.isFinite(options.now) ? options.now : this.now();
+    const expiresAt = this.effectiveExpiresAt(entry);
+    if (expiresAt === null || now >= expiresAt) return false;
     const eligibleStates = options.eligibleStates instanceof Set
       ? options.eligibleStates
       : new Set(options.eligibleStates ?? B1_DELIVERY_ELIGIBLE_STATES);
@@ -2283,16 +2303,112 @@ export class ExtractionSpool {
     return true;
   }
 
+  deadLetterExpiredInDelivery(entry, now) {
+    if (!asObject(entry) || typeof entry.batchId !== 'string') return false;
+    try {
+      const file = this.entryFile(entry.batchId);
+      if (!existsSync(file)) return false;
+      if (this.commitUnknownFiles.has(file)) return false;
+      this.deadLetterEntry(entry, { now, reason: 'expired', state: entry.state });
+      return true;
+    } catch (error) {
+      this.recordDurabilityFailure(error);
+      this.stats.spoolDeliveryErrors += 1;
+      return false;
+    }
+  }
+
+  persistDeferral(entry, { reason, status, code, finishedNow, options, response }) {
+    const attempts = (Number.isFinite(entry.deliveryAttempts) ? entry.deliveryAttempts : 0) + 1;
+    const delayMs = deliveryBackoffDelayMs(attempts, {
+      baseMs: options.backoffBaseMs,
+      maxMs: options.backoffMaxMs,
+      retryAfterMs: Number.isFinite(response?.retryAfterMs) ? response.retryAfterMs : 0,
+    });
+    const nextAttemptAt = finishedNow + delayMs;
+    const next = {
+      ...entry,
+      attempts: (Number.isFinite(entry.attempts) ? entry.attempts : 0) + 1,
+      deliveryAttempts: attempts,
+      deliveryStatus: 'deferred',
+      deliveryDeferred: true,
+      lastDeliveryError: reason,
+      lastDeliveryStatusCode: Number.isInteger(status) ? status : null,
+      lastDeliveryAttemptAt: finishedNow,
+      nextAttemptAt,
+    };
+    const write = this.writeEntry(next, { now: finishedNow });
+    if (!write.ok) this.stats.spoolDeliveryErrors += 1;
+    this.stats.spoolDeliveryDeferred += 1;
+    let retained = write.ok === true;
+    if (!retained) {
+      try {
+        retained = existsSync(this.entryFile(entry.batchId));
+      } catch {
+        retained = false;
+      }
+    }
+    return {
+      ok: write.ok === true,
+      outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
+      deferred: true,
+      retryable: true,
+      status: Number.isInteger(status) ? status : null,
+      ...(code ? { code } : {}),
+      reason,
+      attempts,
+      delayMs,
+      nextAttemptAt,
+      retained,
+      ...(write.ok ? {} : { retainError: write.reason ?? 'write_failed' }),
+    };
+  }
+
+  enqueueDelivery(task) {
+    const run = () => Promise.resolve().then(task);
+    const next = this.deliveryChain.then(run, run);
+    this.deliveryChain = next.catch(() => undefined);
+    return next;
+  }
+
   async deliverEntry(entryOrBatchId, options = {}) {
+    return this.enqueueDelivery(() => this.deliverEntryInternal(entryOrBatchId, options));
+  }
+
+  async deliverEntryInternal(entryOrBatchId, options = {}) {
     const send = typeof options.send === 'function'
       ? options.send
       : (typeof options.transport === 'function' ? options.transport : null);
     if (!send) throw new TypeError('deliverEntry requires send/transport function');
-    const now = Number.isFinite(options.now) ? options.now : this.now();
     const batchId = typeof entryOrBatchId === 'string' ? entryOrBatchId : entryOrBatchId?.batchId;
     const current = typeof batchId === 'string' ? this.getEntry(batchId) : null;
     if (!current) return { ok: false, batchId: batchId ?? null, outcome: 'missing', reason: 'not_found' };
-    if (Number.isFinite(current.nextAttemptAt) && now < current.nextAttemptAt && options.force !== true) {
+    const checkNow = Number.isFinite(options.now) ? options.now : this.now();
+    const expiresAt = this.effectiveExpiresAt(current);
+    if (expiresAt === null || checkNow >= expiresAt) {
+      const deadLettered = this.deadLetterExpiredInDelivery(current, checkNow);
+      return {
+        ok: true,
+        batchId,
+        outcome: 'expired',
+        reason: 'expired',
+        deadLettered,
+        sent: false,
+        delivered: false,
+        quarantined: false,
+        deferred: false,
+      };
+    }
+    if (!this.isDeliveryEligible(current, { ...options, now: checkNow })) {
+      return {
+        ok: true,
+        batchId,
+        outcome: 'skipped',
+        reason: 'ineligible',
+        sent: false,
+      };
+    }
+    if (Number.isFinite(current.nextAttemptAt) && checkNow < current.nextAttemptAt && options.force !== true) {
       return {
         ok: true,
         batchId,
@@ -2314,10 +2430,31 @@ export class ExtractionSpool {
         },
       };
     }
+    const finishedNow = Number.isFinite(options.now) ? options.now : this.now();
     const classification = classifySpoolDeliveryResponse(response);
+    const latest = this.getEntry(batchId) ?? current;
+    const expiresAfter = this.effectiveExpiresAt(latest);
+    if (classification.outcome !== B1_DELIVERY_OUTCOMES.DELIVERED
+      && (expiresAfter === null || finishedNow >= expiresAfter)) {
+      const deadLettered = this.deadLetterExpiredInDelivery(latest, finishedNow);
+      return {
+        ok: true,
+        batchId,
+        outcome: 'expired',
+        reason: 'expired',
+        deadLettered,
+        sent: true,
+        retained: false,
+        delivered: false,
+        quarantined: false,
+        deferred: false,
+        status: classification.status,
+      };
+    }
     if (classification.outcome === B1_DELIVERY_OUTCOMES.DELIVERED) {
+      let removed = false;
       try {
-        this.unlinkEntryFile(this.entryFile(batchId));
+        removed = this.unlinkEntryFile(this.entryFile(batchId));
       } catch (error) {
         this.stats.spoolDeliveryErrors += 1;
         return {
@@ -2325,7 +2462,20 @@ export class ExtractionSpool {
           batchId,
           outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
           reason: 'ack_unlink_failed',
-          retained: true,
+          retained: existsSync(this.entryFile(batchId)),
+          status: classification.status,
+          sent: true,
+        };
+      }
+      if (!removed) {
+        this.stats.spoolDeliveryErrors += 1;
+        return {
+          ok: false,
+          batchId,
+          outcome: 'missing',
+          reason: 'ack_already_missing',
+          delivered: false,
+          sent: true,
           status: classification.status,
         };
       }
@@ -2337,107 +2487,131 @@ export class ExtractionSpool {
         batchId,
         outcome: B1_DELIVERY_OUTCOMES.DELIVERED,
         delivered: true,
+        sent: true,
         status: classification.status,
         reason: classification.reason,
       };
     }
     if (classification.outcome === B1_DELIVERY_OUTCOMES.QUARANTINED) {
-      const quarantined = this.quarantineEntry(current, classification, { now });
-      if (!quarantined.ok) {
-        this.stats.spoolDeliveryErrors += 1;
+      const quarantined = this.quarantineEntry(latest, classification, { now: finishedNow });
+      if (quarantined.ok) {
+        let removed = false;
+        try {
+          removed = this.unlinkEntryFile(this.entryFile(batchId));
+        } catch (error) {
+          this.stats.spoolDeliveryErrors += 1;
+          return {
+            ok: false,
+            batchId,
+            outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
+            reason: 'quarantine_unlink_failed',
+            retained: existsSync(this.entryFile(batchId)),
+            quarantineFile: quarantined.file,
+            sent: true,
+          };
+        }
+        if (!removed) {
+          this.stats.spoolDeliveryErrors += 1;
+          return {
+            ok: false,
+            batchId,
+            outcome: 'missing',
+            reason: 'quarantine_pending_already_missing',
+            quarantineFile: quarantined.file,
+            sent: true,
+          };
+        }
+        this.stats.spoolDeliveryQuarantined += 1;
+        this.stats.spoolQuarantined += 1;
         return {
-          ok: false,
+          ok: true,
           batchId,
-          outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
-          reason: quarantined.reason ?? 'quarantine_write_failed',
-          retained: true,
-          status: classification.status,
+          outcome: B1_DELIVERY_OUTCOMES.QUARANTINED,
+          quarantined: true,
+          delivered: false,
+          sent: true,
           code: classification.code,
-        };
-      }
-      try {
-        this.unlinkEntryFile(this.entryFile(batchId));
-      } catch (error) {
-        this.stats.spoolDeliveryErrors += 1;
-        return {
-          ok: false,
-          batchId,
-          outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
-          reason: 'quarantine_unlink_failed',
-          retained: true,
+          reason: classification.reason,
+          status: classification.status,
           quarantineFile: quarantined.file,
         };
       }
-      this.stats.spoolDeliveryQuarantined += 1;
-      this.stats.spoolQuarantined += 1;
-      return {
-        ok: true,
-        batchId,
-        outcome: B1_DELIVERY_OUTCOMES.QUARANTINED,
-        quarantined: true,
-        delivered: false,
-        code: classification.code,
-        reason: classification.reason,
+      this.stats.spoolDeliveryErrors += 1;
+      const persisted = this.persistDeferral(latest, {
+        reason: quarantined.reason ?? 'quarantine_write_failed',
         status: classification.status,
-        quarantineFile: quarantined.file,
+        code: classification.code,
+        finishedNow,
+        options,
+        response,
+      });
+      return {
+        ...persisted,
+        ok: false,
+        sent: true,
+        failedOutcome: B1_DELIVERY_OUTCOMES.QUARANTINED,
       };
     }
-    const attempts = (Number.isFinite(current.deliveryAttempts) ? current.deliveryAttempts : 0) + 1;
-    const delayMs = deliveryBackoffDelayMs(attempts, {
-      baseMs: options.backoffBaseMs,
-      maxMs: options.backoffMaxMs,
-      retryAfterMs: Number.isFinite(response?.retryAfterMs) ? response.retryAfterMs : 0,
-    });
-    const nextAttemptAt = now + delayMs;
-    const next = {
-      ...current,
-      attempts: (Number.isFinite(current.attempts) ? current.attempts : 0) + 1,
-      deliveryAttempts: attempts,
-      deliveryStatus: 'deferred',
-      deliveryDeferred: true,
-      lastDeliveryError: classification.reason,
-      lastDeliveryStatusCode: classification.status ?? null,
-      lastDeliveryAttemptAt: now,
-      nextAttemptAt,
-    };
-    const write = this.writeEntry(next, { now });
-    if (!write.ok) {
-      this.stats.spoolDeliveryErrors += 1;
+    if (classification.status === 403) {
+      const policyReason = classification.code || 'policy_forbidden';
+      try {
+        this.deadLetterEntry(latest, {
+          now: finishedNow,
+          reason: policyReason,
+          state: latest.state,
+        });
+        return {
+          ok: true,
+          batchId,
+          outcome: 'dead_letter',
+          deadLettered: true,
+          delivered: false,
+          quarantined: false,
+          deferred: false,
+          sent: true,
+          status: 403,
+          code: classification.code,
+          reason: policyReason,
+        };
+      } catch (error) {
+        this.recordDurabilityFailure(error);
+        this.stats.spoolDeliveryErrors += 1;
+      }
     }
-    this.stats.spoolDeliveryDeferred += 1;
-    return {
-      ok: write.ok === true,
-      batchId,
-      outcome: B1_DELIVERY_OUTCOMES.DEFERRED,
-      deferred: true,
-      retryable: true,
+    const persisted = this.persistDeferral(latest, {
+      reason: classification.reason,
       status: classification.status,
       code: classification.code,
-      reason: classification.reason,
-      attempts,
-      delayMs,
-      nextAttemptAt,
-      retained: true,
-      ...(write.ok ? {} : { retainError: write.reason ?? 'write_failed' }),
-    };
+      finishedNow,
+      options,
+      response,
+    });
+    return { ...persisted, sent: true };
   }
 
   async deliverPending(options = {}) {
+    return this.enqueueDelivery(() => this.deliverPendingInternal(options));
+  }
+
+  async deliverPendingInternal(options = {}) {
     const send = typeof options.send === 'function'
       ? options.send
       : (typeof options.transport === 'function' ? options.transport : null);
     if (!send) throw new TypeError('deliverPending requires send/transport function');
-    const now = Number.isFinite(options.now) ? options.now : this.now();
+    const fixedNow = Number.isFinite(options.now) ? options.now : null;
     const summary = {
       ok: true,
       attempted: 0,
       delivered: 0,
       quarantined: 0,
       deferred: 0,
+      deadLettered: 0,
       skipped: 0,
       errors: 0,
       results: [],
     };
+    const cleaned = this.cleanupEligibleForCapacity(fixedNow ?? this.now());
+    summary.deadLettered += cleaned.expired;
     const { entries } = this.scanEntries();
     const sorted = entries.slice().sort((left, right) => {
       const leftAt = Number.isFinite(left.entry?.createdAt) ? left.entry.createdAt : 0;
@@ -2448,11 +2622,32 @@ export class ExtractionSpool {
     for (const item of sorted) {
       if (options.signal?.aborted) break;
       const entry = item.entry;
-      if (!this.isDeliveryEligible(entry, options)) {
+      const loopNow = fixedNow ?? this.now();
+      const expiresAt = this.effectiveExpiresAt(entry);
+      if (expiresAt === null || loopNow >= expiresAt) {
+        if (this.deadLetterExpiredInDelivery(entry, loopNow)) summary.deadLettered += 1;
+        summary.skipped += 1;
+        summary.results.push({ batchId: entry.batchId, outcome: 'expired', reason: 'expired' });
+        continue;
+      }
+      if (!this.isDeliveryEligible(entry, { ...options, now: loopNow })) {
         summary.skipped += 1;
         continue;
       }
-      const result = await this.deliverEntry(entry.batchId, { ...options, send, now });
+      const entryOptions = { ...options, send };
+      if (fixedNow !== null) entryOptions.now = fixedNow;
+      else delete entryOptions.now;
+      const result = await this.deliverEntryInternal(entry.batchId, entryOptions);
+      if (result.outcome === 'expired') {
+        if (result.deadLettered) summary.deadLettered += 1;
+        summary.skipped += 1;
+        summary.results.push({ batchId: entry.batchId, outcome: 'expired', reason: 'expired' });
+        continue;
+      }
+      if (result.outcome === 'missing') {
+        summary.skipped += 1;
+        continue;
+      }
       if (result.outcome === 'skipped') {
         summary.skipped += 1;
         summary.results.push({ batchId: entry.batchId, outcome: 'skipped', reason: result.reason });
@@ -2461,6 +2656,7 @@ export class ExtractionSpool {
       summary.attempted += 1;
       if (result.outcome === B1_DELIVERY_OUTCOMES.DELIVERED) summary.delivered += 1;
       else if (result.outcome === B1_DELIVERY_OUTCOMES.QUARANTINED) summary.quarantined += 1;
+      else if (result.outcome === 'dead_letter') summary.deadLettered += 1;
       else summary.deferred += 1;
       if (result.ok !== true) summary.errors += 1;
       summary.results.push({

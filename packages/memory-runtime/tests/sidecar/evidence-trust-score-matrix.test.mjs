@@ -1,5 +1,5 @@
 // PR-4 trustScore C01-C12 matrix: gate=false legacy preserved, gate=true
-// explicit floor suppressed for any non-empty provenanceOrigin, B1 stored
+// explicit floor suppressed for any non-empty provenanceOrigin, stored
 // trustScore projection without writeback, sort snapshot and suppressed count.
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -86,7 +86,7 @@ function legacyRecord({
   };
 }
 
-function b1Record({
+function evidenceRecordFixture({
   id, kind = 'preference', trustScore, trustPolicyVersion = true, evidenceStatus = 'verified',
   confirmation = 'explicit', origin, conflict = false, stale = false, marker, preferenceType = 'editor',
 }) {
@@ -154,7 +154,7 @@ function hasEffectiveKey(provenance) {
 }
 
 describe('PR-4 trustScore C01-C12 matrix', () => {
-  it('C01 gate=false legacy preference content.confidence=0.99 explicit keeps 0.99 and no B1 projection', async () => {
+  it('C01 gate=false legacy preference content.confidence=0.99 explicit keeps 0.99 and no evidence projection', async () => {
     const marker = 'c01marker';
     const record = legacyRecord({ id: 'C01', confirmation: 'explicit', contentConfidence: 0.99, marker });
     const { service } = await setup([record], { gate: false });
@@ -218,9 +218,9 @@ describe('PR-4 trustScore C01-C12 matrix', () => {
     expect(r7.suppressedDelta).toBe(0);
   });
 
-  it('C08 gate=true B1 stored 0.8800 conflict+stale returns effective 0.5300 only with includeHistory and never writes back', async () => {
+  it('C08 gate=true stored trustScore 0.8800 conflict+stale returns effective 0.5300 only with includeHistory and never writes back', async () => {
     const marker = 'c08marker';
-    const record = b1Record({
+    const record = evidenceRecordFixture({
       id: 'C08', trustScore: '0.8800', conflict: true, stale: true, marker,
     });
     const { service, fake } = await setup([record], { gate: true });
@@ -240,9 +240,9 @@ describe('PR-4 trustScore C01-C12 matrix', () => {
     expect(Object.prototype.hasOwnProperty.call(fake.records[0].provenance, 'effectiveTrustScore')).toBe(false);
   });
 
-  it('C09 gate=true B1 observation stored 0.4200 conflict projects effective 0.2700 without writeback', async () => {
+  it('C09 gate=true observation stored trustScore 0.4200 conflict projects effective 0.2700 without writeback', async () => {
     const marker = 'c09marker';
-    const record = b1Record({ id: 'C09', kind: 'observation', trustScore: '0.4200', conflict: true, marker });
+    const record = evidenceRecordFixture({ id: 'C09', kind: 'observation', trustScore: '0.4200', conflict: true, marker });
     const { service, fake } = await setup([record], { gate: true });
     const beforeRecord = JSON.stringify(record.provenance);
     const { fragment, suppressedDelta } = await recallOne({ service, id: 'C09', marker });
@@ -253,9 +253,9 @@ describe('PR-4 trustScore C01-C12 matrix', () => {
     expect(JSON.stringify(fake.records[0].provenance)).toBe(beforeRecord);
   });
 
-  it('C10 gate=true B1 legacy mapping remote explicit suppresses floor to 0.85 with effective 0.8500 and no trustScore key (+1)', async () => {
+  it('C10 gate=true legacy mapping remote explicit suppresses floor to 0.85 with effective 0.8500 and no trustScore key (+1)', async () => {
     const marker = 'c10marker';
-    const record = b1Record({
+    const record = evidenceRecordFixture({
       id: 'C10', trustScore: undefined, evidenceStatus: 'verified', confirmation: 'explicit', origin: 'remote', marker,
     });
     const { service } = await setup([record], { gate: true });

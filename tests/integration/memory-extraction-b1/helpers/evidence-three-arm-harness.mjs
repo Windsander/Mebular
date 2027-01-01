@@ -1,5 +1,5 @@
 // PR-4 G01-G48 golden set x three-arm (A gate=false, B gate=true safeCompat,
-// C gate=true B1 contract + injected fake host) harness/report template.
+// C gate=true evidence contract + injected fake host) harness/report template.
 // Deterministic; report stores only closed enums/numbers/hashes/projections
 // (never raw/norm/quote/text). No external model/API/engine/network calls.
 import { createHash } from 'node:crypto';
@@ -395,7 +395,7 @@ const DECISION_CASES = [
 }));
 
 // ---- G32-G36 selection fixtures ----
-function b1VersionFixture() {
+function evidenceVersionFixture() {
   return {
     capabilities: {
       extractionContractVersions: ['b1'],
@@ -413,11 +413,11 @@ function oldSidecarFixture() {
   return { capabilities: { ingest: true, recall: true } };
 }
 const SELECTION_CASES = [
-  ['G32', { releaseGate: false, hostGenerate: true, sidecarVersion: b1VersionFixture(), runtimeUnicodeVersion: '15.1.0', emergencyBrake: false }, {
+  ['G32', { releaseGate: false, hostGenerate: true, sidecarVersion: evidenceVersionFixture(), runtimeUnicodeVersion: '15.1.0', emergencyBrake: false }, {
     selectedSource: 'heuristic', reason: 'release_gate_disabled', canSendExtractingIngest: true, awaiting: false,
     b1Ready: false, legacyDefaultHeuristic: true, hostB1Eligible: false,
   }],
-  ['G33', { releaseGate: true, hostGenerate: true, sidecarVersion: b1VersionFixture(), runtimeUnicodeVersion: '15.1.0', emergencyBrake: false }, {
+  ['G33', { releaseGate: true, hostGenerate: true, sidecarVersion: evidenceVersionFixture(), runtimeUnicodeVersion: '15.1.0', emergencyBrake: false }, {
     selectedSource: 'host_b1', reason: 'host_generate_and_sidecar_b1_contract', canSendExtractingIngest: true, awaiting: false,
     b1Ready: true, legacyDefaultHeuristic: false, hostB1Eligible: true,
   }],
@@ -429,7 +429,7 @@ const SELECTION_CASES = [
     selectedSource: 'awaiting_b1_sidecar', reason: 'sidecar_b1_contract_missing', canSendExtractingIngest: false, awaiting: true,
     b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false,
   }],
-  ['G36', { releaseGate: true, hostGenerate: true, sidecarVersion: b1VersionFixture(), runtimeUnicodeVersion: '17.0.0', emergencyBrake: false }, {
+  ['G36', { releaseGate: true, hostGenerate: true, sidecarVersion: evidenceVersionFixture(), runtimeUnicodeVersion: '17.0.0', emergencyBrake: false }, {
     selectedSource: 'heuristic', reason: 'runtime_unicode_unsupported', canSendExtractingIngest: true, awaiting: false,
     b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false,
   }],
@@ -672,7 +672,7 @@ function legacyRecord({ id, kind = 'preference', confirmation = 'none', origin, 
   };
 }
 
-function b1Record({
+function evidenceRecordFixture({
   id, kind = 'preference', trustScore, evidenceStatus = 'verified', conflict = false, stale = false, marker,
 }) {
   const value = `${marker}-${id}`;
@@ -700,8 +700,8 @@ function armRecallRecords() {
     legacyRecord({ id: 'G27', confirmation: 'explicit', marker: 'g27marker' }),
     legacyRecord({ id: 'G28', confirmation: 'explicit', origin: 'remote', marker: 'g28marker' }),
     legacyRecord({ id: 'G29', confirmation: 'explicit', origin: 'legacy-unknown', marker: 'g29marker' }),
-    b1Record({ id: 'G30', trustScore: '0.8800', conflict: true, stale: true, marker: 'g30marker' }),
-    b1Record({ id: 'G31', kind: 'observation', trustScore: '0.4200', conflict: true, marker: 'g31marker' }),
+    evidenceRecordFixture({ id: 'G30', trustScore: '0.8800', conflict: true, stale: true, marker: 'g30marker' }),
+    evidenceRecordFixture({ id: 'G31', kind: 'observation', trustScore: '0.4200', conflict: true, marker: 'g31marker' }),
     legacyRecord({ id: 'G31SNAP-C05', confirmation: 'explicit', marker: 'g31snapshotmarker', preferenceType: 'editor' }),
     legacyRecord({ id: 'G31SNAP-C06', confirmation: 'explicit', origin: 'remote', marker: 'g31snapshotmarker', preferenceType: 'theme' }),
     legacyRecord({ id: 'G31SNAP-C03', confirmation: 'none', marker: 'g31snapshotmarker', preferenceType: 'format' }),
@@ -910,7 +910,7 @@ async function runArmCases(arm) {
     const pass = deepEqualJson(expected, actual);
     results.push(makeResult(armId, caseId, 'run', shaInput({ caseId, recordId, marker }), pass, expected, actual));
   }
-  // G30 B1 stored trust + conflict + stale includeHistory.
+  // G30 stored evidence trust + conflict + stale includeHistory.
   {
     const caseId = 'G30';
     const inputSha = shaInput({ caseId, recordId: 'G30', marker: 'g30marker', includeHistory: true });
@@ -930,7 +930,7 @@ async function runArmCases(arm) {
       results.push(makeResult(armId, caseId, 'run', inputSha, pass, expected, actual));
     }
   }
-  // G31 B1 stored trust + conflict + sorted snapshot.
+  // G31 stored evidence trust + conflict + sorted snapshot.
   {
     const caseId = 'G31';
     const inputSha = shaInput({ caseId, recordId: 'G31', marker: 'g31marker', snapshotMarker: 'g31snapshotmarker', includeHistory: true });
@@ -1236,7 +1236,16 @@ export async function runGolden48Matrix(options = {}) {
       add('G45', planned, planned, true, { caseId: 'G45', armId });
       // G46 report canonical binding (top-level reportSha checked by validator/test).
       const g46Expected = { releaseManifestBinding: RELEASE_MANIFEST_BINDING, reportCanonicalShaSelfExcluded: true };
-      add('G46', g46Expected, g46Expected, true, { caseId: 'G46', armId });
+      const g46Actual = {
+        releaseManifestBinding: {
+          requiredFor: RELEASE_MANIFEST_BINDING.requiredFor,
+          gate: RELEASE_MANIFEST_BINDING.gate,
+          releaseManifestSha256: RELEASE_MANIFEST_BINDING.releaseManifestSha256,
+        },
+        reportCanonicalShaSelfExcluded: RELEASE_MANIFEST_BINDING.gate === false
+          && RELEASE_MANIFEST_BINDING.releaseManifestSha256 === null,
+      };
+      add('G46', g46Expected, g46Actual, deepEqualJson(g46Expected, g46Actual), { caseId: 'G46', armId });
       // G47 report privacy scan placeholder (finalized after assembly).
       const g47Expected = { canaryHits: 0, fieldsChecked: 4 };
       add('G47', g47Expected, g47Expected, true, { caseId: 'G47', armId });

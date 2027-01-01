@@ -27,7 +27,7 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()().catch(() => undefined);
 });
 
-function b1Version() {
+function evidenceVersion() {
   return {
     capabilities: {
       ingest: true,
@@ -64,13 +64,13 @@ function oldSidecarVersion() {
 function branchFixture(name) {
   if (name === 'heuristic') {
     return {
-      releaseGate: false, hostGenerate: true, sidecarVersion: b1Version(),
+      releaseGate: false, hostGenerate: true, sidecarVersion: evidenceVersion(),
       runtimeUnicodeVersion: '15.1.0', emergencyBrake: false,
     };
   }
   if (name === 'host_b1') {
     return {
-      releaseGate: true, hostGenerate: true, sidecarVersion: b1Version(),
+      releaseGate: true, hostGenerate: true, sidecarVersion: evidenceVersion(),
       runtimeUnicodeVersion: '15.1.0', emergencyBrake: false,
     };
   }
@@ -104,29 +104,29 @@ function projectSelection(selection) {
 }
 
 function lRows() {
-  const b1 = b1Version();
+  const evidenceVersionData = evidenceVersion();
   const safe = safeCompatVersion();
   const old = oldSidecarVersion();
   return [
-    ['L01', { releaseGate: false, hostGenerate: true, sidecarVersion: b1, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
+    ['L01', { releaseGate: false, hostGenerate: true, sidecarVersion: evidenceVersionData, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
       { selectedSource: 'heuristic', reason: 'release_gate_disabled', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: true, hostB1Eligible: false }],
-    ['L02', { releaseGate: true, hostGenerate: true, sidecarVersion: b1, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
+    ['L02', { releaseGate: true, hostGenerate: true, sidecarVersion: evidenceVersionData, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
       { selectedSource: 'host_b1', reason: 'host_generate_and_sidecar_b1_contract', canSendExtractingIngest: true, awaiting: false, b1Ready: true, legacyDefaultHeuristic: false, hostB1Eligible: true }],
     ['L03', { releaseGate: true, hostGenerate: true, sidecarVersion: safe, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
       { selectedSource: 'heuristic_safe_compat', reason: 'b1_contract_missing_safe_compat', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
-    ['L04', { releaseGate: true, hostGenerate: false, sidecarVersion: b1, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
+    ['L04', { releaseGate: true, hostGenerate: false, sidecarVersion: evidenceVersionData, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
       { selectedSource: 'awaiting_b1_sidecar', reason: 'host_generate_unavailable', canSendExtractingIngest: false, awaiting: true, b1Ready: true, legacyDefaultHeuristic: false, hostB1Eligible: false }],
     ['L05', { releaseGate: true, hostGenerate: false, sidecarVersion: safe, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
       { selectedSource: 'heuristic_safe_compat', reason: 'host_generate_unavailable_safe_compat', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
     ['L06', { releaseGate: true, hostGenerate: true, sidecarVersion: old, runtimeUnicodeVersion: '15.1.0', emergencyBrake: false },
       { selectedSource: 'awaiting_b1_sidecar', reason: 'sidecar_b1_contract_missing', canSendExtractingIngest: false, awaiting: true, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
-    ['L07', { releaseGate: true, hostGenerate: true, sidecarVersion: b1, runtimeUnicodeVersion: '17.0.0', emergencyBrake: false },
+    ['L07', { releaseGate: true, hostGenerate: true, sidecarVersion: evidenceVersionData, runtimeUnicodeVersion: '17.0.0', emergencyBrake: false },
       { selectedSource: 'heuristic', reason: 'runtime_unicode_unsupported', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
     ['L08', { releaseGate: true, hostGenerate: true, sidecarVersion: old, runtimeUnicodeVersion: '17.0.0', emergencyBrake: false },
       { selectedSource: 'awaiting_b1_sidecar', reason: 'runtime_unicode_unsupported_sidecar_unsafe', canSendExtractingIngest: false, awaiting: true, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
     ['L09', { releaseGate: true, hostGenerate: true, sidecarVersion: safe, runtimeUnicodeVersion: '17.0.0', emergencyBrake: false },
       { selectedSource: 'heuristic', reason: 'runtime_unicode_unsupported', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
-    ['L10', { releaseGate: true, hostGenerate: true, sidecarVersion: b1, runtimeUnicodeVersion: '15.1.0', emergencyBrake: true },
+    ['L10', { releaseGate: true, hostGenerate: true, sidecarVersion: evidenceVersionData, runtimeUnicodeVersion: '15.1.0', emergencyBrake: true },
       { selectedSource: 'heuristic_safe_compat', reason: 'emergency_brake', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
     ['L11', { releaseGate: true, hostGenerate: true, sidecarVersion: safe, runtimeUnicodeVersion: '15.1.0', emergencyBrake: true },
       { selectedSource: 'heuristic_safe_compat', reason: 'emergency_brake', canSendExtractingIngest: true, awaiting: false, b1Ready: false, legacyDefaultHeuristic: false, hostB1Eligible: false }],
@@ -282,7 +282,7 @@ function makePluginCtx({ generateImpl } = {}) {
 async function makeBranchController(branch) {
   const homeDir = await mkdtemp(join(tmpdir(), 'pr4-local-api-'));
   const version = branch === 'host_b1' || branch === 'heuristic'
-    ? b1Version()
+    ? evidenceVersion()
     : branch === 'heuristic_safe_compat'
       ? safeCompatVersion()
       : oldSidecarVersion();
@@ -315,7 +315,7 @@ function assertAllFetchesLocal(fetchImpl) {
 describe('PR-4 local/API L01-L12 four-branch matrix', () => {
   it('L01-L12 selectExtractionSource exact source/reason/canSend/awaiting/b1Ready/legacy/hostB1Eligible', () => {
     expect(B1_CAPABILITY_RELEASE_GATE).toBe(false);
-    expect(sidecarDeclaresB1Contract(b1Version())).toBe(true);
+    expect(sidecarDeclaresB1Contract(evidenceVersion())).toBe(true);
     expect(sidecarDeclaresExtractionSafeCompat(safeCompatVersion())).toBe(true);
     for (const [id, input, expected] of lRows()) {
       const selection = selectExtractionSource(input);

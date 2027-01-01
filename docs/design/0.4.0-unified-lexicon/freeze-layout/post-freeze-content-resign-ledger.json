@@ -283,7 +283,7 @@
     },
     {
       "path": "packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs",
-      "sha256": "4953c744892ddf0011410f09828ba875c19503ba3eb8f84b163b274c23d29a62",
+      "sha256": "99206e3ddbd4214f8acdf82da6b1842a31ed241031dcc16f37cb53adb9518ab7",
       "slice": "PR-4",
       "sliceOrder": 5
     },
@@ -307,7 +307,7 @@
     },
     {
       "path": "tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs",
-      "sha256": "c0cd9f7f0f3e0f7a8618593e9e9a58e9d38510f2b79457ae69732b5f106fb93c",
+      "sha256": "93013869c8721f726287349e52f656e2769116b51ffaa48844f6297ca30735e4",
       "slice": "PR-4",
       "sliceOrder": 5
     },
@@ -373,7 +373,7 @@
     },
     {
       "path": "tests/opencode-plugin/evidence-local-api-matrix.test.mjs",
-      "sha256": "5ae7927379297f20486efaaa5cba6966c071c746b201ccdbb60ed01467166ff0",
+      "sha256": "c9d34eb1f419a77c2da4010bfc4c4b8be3d6738b62da920b98cf011959f1c005",
       "slice": "PR-4",
       "sliceOrder": 5
     }

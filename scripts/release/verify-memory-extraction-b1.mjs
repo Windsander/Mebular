@@ -192,7 +192,7 @@ const FROZEN_LAYOUT_MANIFEST_SELF_SHA256 = 'e706d39f418721490a0578cfc5e680627d43
 const FROZEN_LAYOUT_W2_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/w2-rev8-resign-inputs.json';
 const FROZEN_LAYOUT_W2_FILE_SHA256 = '8956f64be2a57b84d80a9eb8b347bedea25b01df534332e72902f9ab53adeaba';
 const FROZEN_LAYOUT_VERIFICATION_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json';
-const FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256 = '51d46e2102544325dff69811bf3c2768963b465650187e7adc72e8c94bd527ee';
+const FROZEN_LAYOUT_VERIFICATION_CONTENT_SHA256 = '4c08fa4a7a053481c76bb2bd355025f1b879ef0e2b4c68abdaed53dff51fbe33';
 const FROZEN_LAYOUT_CHECK_IDS = Object.freeze([
   'manifest-status-final-self-hash-and-contract-sha',
   'frozen-runtime-commit-tree-and-evidence-semantics',
@@ -405,7 +405,7 @@ function gitRefExists(ref) {
 }
 
 const POST_FREEZE_LEDGER_REL = 'docs/design/0.4.0-unified-lexicon/freeze-layout/post-freeze-content-resign-ledger.json';
-const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = '89a6a49fc396ed37f22c7ec61464fe3dacd43fe255436ae3830301119ca2f9f7';
+const POST_FREEZE_CONTENT_RESIGN_LEDGER_SHA256 = 'f6ae8894c98acd4b21a8188cf8d8b4c7f5f0c8b2cec64221d72df76e42fd9e07';
 const P0_OVERLAY_META_FILES = Object.freeze([
   "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-negative-cases.json",
   "docs/design/0.4.0-unified-lexicon/freeze-layout/freeze-layout-verification.json",
@@ -433,6 +433,7 @@ const scopeKindAllowedPaths = Object.freeze({
   ],
   "sidecar-ts": [
     "packages/memory-runtime/src/sidecar/capability-client.ts",
+    "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
     "packages/memory-runtime/src/sidecar/ingest.ts",
     "packages/memory-runtime/src/sidecar/outbox-replayer.ts",
     "packages/memory-runtime/src/sidecar/outbox/codec.ts",
@@ -441,6 +442,7 @@ const scopeKindAllowedPaths = Object.freeze({
     "packages/memory-runtime/src/sidecar/outbox/mutations.ts",
     "packages/memory-runtime/src/sidecar/outbox/replay.ts",
     "packages/memory-runtime/src/sidecar/outbox/types.ts",
+    "packages/memory-runtime/src/sidecar/recall.ts",
     "packages/memory-runtime/src/sidecar/runtime/startup.ts",
     "packages/memory-runtime/src/sidecar/server.ts",
     "packages/memory-runtime/src/sidecar/settlement.ts"
@@ -457,6 +459,7 @@ const scopeKindByPath = Object.freeze({
   "packages/memory-runtime/src/runtime/local-store.ts": "other-check11",
   "packages/memory-runtime/src/runtime/types.ts": "other-check11",
   "packages/memory-runtime/src/sidecar/capability-client.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/ingest.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/outbox-replayer.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/outbox/codec.ts": "sidecar-ts",
@@ -465,6 +468,7 @@ const scopeKindByPath = Object.freeze({
   "packages/memory-runtime/src/sidecar/outbox/mutations.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/outbox/replay.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/outbox/types.ts": "sidecar-ts",
+  "packages/memory-runtime/src/sidecar/recall.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/runtime/startup.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/server.ts": "sidecar-ts",
   "packages/memory-runtime/src/sidecar/settlement.ts": "sidecar-ts",
@@ -483,6 +487,7 @@ const baseSha256AtFrozenRuntimeByModifiedPath = Object.freeze({
   "packages/memory-runtime/src/runtime/local-store.ts": "70ca9ef3cb0790999680b25b5bc2ed34ae15b4014835af28780b4efbb5c406ef",
   "packages/memory-runtime/src/runtime/types.ts": "0b704888193022e44af13354b9397d3ad4040077e1fe5b76056500e75ef53329",
   "packages/memory-runtime/src/sidecar/capability-client.ts": "536524e2f659a577f7b778e5333cee9e7421fe7ef7aac857656e59c45293fa45",
+  "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts": "771f928141816576b5bae8902bf14a299f4fac705266ee863f6ef57a068f8332",
   "packages/memory-runtime/src/sidecar/ingest.ts": "a6a2c7a2efbd597501af98c181e314130cbec8e2526c75c22efd41cc9433e3cf",
   "packages/memory-runtime/src/sidecar/outbox-replayer.ts": "6a9960c8ea88ca80625a165ebd512f37aeba3e227c27ee7ac28b6da49cdfa3c8",
   "packages/memory-runtime/src/sidecar/outbox/codec.ts": "6d693934be90db378c0b496b3332b330f0b2263eea2ec73c893c2754b24cbd88",
@@ -491,6 +496,7 @@ const baseSha256AtFrozenRuntimeByModifiedPath = Object.freeze({
   "packages/memory-runtime/src/sidecar/outbox/mutations.ts": "1eb5e3c0f2f785c3251df89977fcfa8c3e05e01ceb59efd14fd8e08170c9915e",
   "packages/memory-runtime/src/sidecar/outbox/replay.ts": "79058eb49bcfea5a95f4a034cef40bfd112062d2bd2a5fc7d92b05ee980bce26",
   "packages/memory-runtime/src/sidecar/outbox/types.ts": "6ac087fe636a8429faa338ff6384559ef2f6b23d75e85944c33c96ec2d62a579",
+  "packages/memory-runtime/src/sidecar/recall.ts": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1",
   "packages/memory-runtime/src/sidecar/runtime/startup.ts": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e",
   "packages/memory-runtime/src/sidecar/server.ts": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62",
   "packages/memory-runtime/src/sidecar/settlement.ts": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2",
@@ -512,8 +518,13 @@ const addedNonTsAllowedPaths = Object.freeze([
   "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs",
   "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
   "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-segmenter-port.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs",
   "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs",
   "tests/deletion-conformance/deletion-origin-v2-vectors.json",
+  "tests/integration/memory-extraction-b1/evidence-golden-48.test.mjs",
+  "tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs",
   "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
   "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs",
   "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
@@ -523,7 +534,8 @@ const addedNonTsAllowedPaths = Object.freeze([
   "tests/mcp/capability-deletion-reliability.test.mjs",
   "tests/mcp/deletion-ledger-core.test.mjs",
   "tests/mcp/deletion-origin-v2-conformance.test.mjs",
-  "tests/opencode-plugin/b1-extraction-runtime.test.mjs"
+  "tests/opencode-plugin/b1-extraction-runtime.test.mjs",
+  "tests/opencode-plugin/evidence-local-api-matrix.test.mjs"
 ]);
 const addedSliceOrderByPath = Object.freeze({
   "packages/mcp/src/capability-ledgers.mjs": 2,
@@ -535,8 +547,13 @@ const addedSliceOrderByPath = Object.freeze({
   "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs": 1,
   "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs": 3,
   "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs": 3,
+  "packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs": 5,
+  "packages/memory-runtime/tests/sidecar/evidence-segmenter-port.test.mjs": 5,
+  "packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs": 5,
   "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs": 3,
   "tests/deletion-conformance/deletion-origin-v2-vectors.json": 1,
+  "tests/integration/memory-extraction-b1/evidence-golden-48.test.mjs": 5,
+  "tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs": 5,
   "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs": 3,
   "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs": 4,
   "tests/integration/w2-deletion/helpers/w2-cap-child.mjs": 3,
@@ -546,7 +563,8 @@ const addedSliceOrderByPath = Object.freeze({
   "tests/mcp/capability-deletion-reliability.test.mjs": 2,
   "tests/mcp/deletion-ledger-core.test.mjs": 1,
   "tests/mcp/deletion-origin-v2-conformance.test.mjs": 1,
-  "tests/opencode-plugin/b1-extraction-runtime.test.mjs": 4
+  "tests/opencode-plugin/b1-extraction-runtime.test.mjs": 4,
+  "tests/opencode-plugin/evidence-local-api-matrix.test.mjs": 5
 });
 const sliceAndOrderByLedgerPath = Object.freeze({
   "packages/mcp/src/capability-ledgers.mjs": {
@@ -593,6 +611,10 @@ const sliceAndOrderByLedgerPath = Object.freeze({
     "slice": "S2",
     "sliceOrder": 3
   },
+  "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts": {
+    "slice": "PR-4",
+    "sliceOrder": 5
+  },
   "packages/memory-runtime/src/sidecar/ingest.ts": {
     "slice": "S2",
     "sliceOrder": 3
@@ -624,6 +646,10 @@ const sliceAndOrderByLedgerPath = Object.freeze({
   "packages/memory-runtime/src/sidecar/outbox/types.ts": {
     "slice": "S0",
     "sliceOrder": 1
+  },
+  "packages/memory-runtime/src/sidecar/recall.ts": {
+    "slice": "PR-4",
+    "sliceOrder": 5
   },
   "packages/memory-runtime/src/sidecar/runtime/startup.ts": {
     "slice": "S2",
@@ -730,7 +756,18 @@ const sliceAndOrderByLedgerPath = Object.freeze({
     "sliceOrder": 4
   }
 });
-const PR4_TOUCHED_LEDGER_PATHS = Object.freeze([]);
+const PR4_TOUCHED_LEDGER_PATHS = Object.freeze([
+  "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+  "packages/memory-runtime/src/sidecar/recall.ts",
+  "packages/memory-runtime/src/sidecar/server.ts",
+  "packages/memory-runtime/src/sidecar/settlement.ts",
+  "packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-segmenter-port.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs",
+  "tests/integration/memory-extraction-b1/evidence-golden-48.test.mjs",
+  "tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs",
+  "tests/opencode-plugin/evidence-local-api-matrix.test.mjs"
+]);
 const POST_FREEZE_FORBIDDEN_10_PATHS = Object.freeze([
   "packages/memory-runtime/src/sidecar/atomic-json.ts",
   "packages/memory-runtime/src/sidecar/b1-release-gate.ts",
@@ -1242,6 +1279,9 @@ const W2_ADDITIONAL_AUTHORIZED_FILES = Object.freeze([
   "packages/memory-runtime/tests/sidecar/deletion-origin-v2.test.mjs",
   "packages/memory-runtime/tests/sidecar/deletion-outbox-ingest.test.mjs",
   "packages/memory-runtime/tests/sidecar/deletion-performance.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-segmenter-port.test.mjs",
+  "packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs",
   "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs",
   "packages/opencode-plugin/extraction-spool.js",
   "packages/opencode-plugin/index.js",
@@ -1251,6 +1291,8 @@ const W2_ADDITIONAL_AUTHORIZED_FILES = Object.freeze([
   "src/sync/apply.ts",
   "src/sync/syncmgr/SyncManager.ts",
   "tests/deletion-conformance/deletion-origin-v2-vectors.json",
+  "tests/integration/memory-extraction-b1/evidence-golden-48.test.mjs",
+  "tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs",
   "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
   "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs",
   "tests/integration/w2-deletion/helpers/w2-cap-child.mjs",
@@ -1260,7 +1302,8 @@ const W2_ADDITIONAL_AUTHORIZED_FILES = Object.freeze([
   "tests/mcp/capability-deletion-reliability.test.mjs",
   "tests/mcp/deletion-ledger-core.test.mjs",
   "tests/mcp/deletion-origin-v2-conformance.test.mjs",
-  "tests/opencode-plugin/b1-extraction-runtime.test.mjs"
+  "tests/opencode-plugin/b1-extraction-runtime.test.mjs",
+  "tests/opencode-plugin/evidence-local-api-matrix.test.mjs"
 ]);
 const W2_AUTHORIZED_SET = new Set([...W1_AUTHORIZED_FILES_17, ...W2_ADDITIONAL_AUTHORIZED_FILES]);
 const W2_BASE_NON_AUTHORIZED_TREE_SHA256 = 'b129452f57e720a073f20b0aa36fccf8c8e70e935a76ad43847e18aa70f7a9ae';
@@ -1280,8 +1323,8 @@ const W2_MATRIX_TEST_FILES = Object.freeze([
   "tests/integration/w2-deletion/b1-w2-three-process-e2e.test.mjs"
 ]);
 const W2_EXPECTED_MATRIX_COUNT = 13;
-const PR4_LEDGER_STAGE_ACTIVE = false;
-const FREEZE_LAYOUT_NEGATIVE_CASES_SCRIPT_SHA256 = 'ef9728ac6df1c2c4e2a3b0beff4b1b3e880ede611f0dbd0c5ace41107e789af6';
+const PR4_LEDGER_STAGE_ACTIVE = true;
+const FREEZE_LAYOUT_NEGATIVE_CASES_SCRIPT_SHA256 = '071fa8075b1fc065198fe012f5ef15f809a41ddf6fb8bbb9b5de53b6098ceffc';
 
 function pfThrow(message) { assert(false, message); }
 function pfIsPlainObject(value) {

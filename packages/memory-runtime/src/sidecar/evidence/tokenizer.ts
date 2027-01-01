@@ -119,3 +119,45 @@ export function scanEvidenceDelimiters(text: string): DelimiterScan {
 export function tokenizeEvidenceCapped(text: string): { tokens: Token[]; capped: boolean } {
   return E.tok.tokenizeEvidenceCapped(text);
 }
+
+// PR-4: replaceable narrow segmenter port (in-place; no new top-level const/import/literal)
+export type EvidenceCjkPrefixResolver = (text: string, index: number) => string | null;
+
+export interface EvidenceSegmenterPort {
+  tokenizeCapped(text: string): { tokens: Token[]; capped: boolean };
+  normalizeTokenNorm(raw: string): string;
+  isHanChar(ch: string): boolean;
+  consumeLatinAtom(text: string, start: number): number;
+  consumeSymbolCluster(text: string, start: number): number;
+  resolveCjkPrefix?: EvidenceCjkPrefixResolver;
+}
+
+export function createDefaultEvidenceSegmenter(): EvidenceSegmenterPort {
+  return {
+    tokenizeCapped(text: string) { return E.tok.tokenizeEvidenceCapped(text); },
+    normalizeTokenNorm(raw: string) { return E.tok.normalizeEvidenceTokenNorm(raw); },
+    isHanChar(ch: string) { return E.tok.isEvidenceHanChar(ch); },
+    consumeLatinAtom(text: string, start: number) { return E.tok.consumeEvidenceLatinAtom(text, start); },
+    consumeSymbolCluster(text: string, start: number) { return E.tok.consumeEvidenceSymbolCluster(text, start); },
+  };
+}
+
+export function createEvidenceSegmenterPort(
+  overrides: Partial<EvidenceSegmenterPort> = {},
+): EvidenceSegmenterPort {
+  return { ...createDefaultEvidenceSegmenter(), ...overrides };
+}
+
+export function tokenizeEvidenceWithPort(
+  text: string,
+  port: EvidenceSegmenterPort,
+): { tokens: Token[]; capped: boolean } {
+  return port.tokenizeCapped(text);
+}
+
+export function normalizeEvidenceTokenNormWithPort(
+  raw: string,
+  port: EvidenceSegmenterPort,
+): string {
+  return port.normalizeTokenNorm(raw);
+}

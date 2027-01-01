@@ -267,7 +267,7 @@
     },
     {
       "path": "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
-      "sha256": "365bdcff94cefd8e7fd7f410d924a1b6a921d662b2f5fcb9b1f8f1a1f07854b6",
+      "sha256": "a446a3e0d7cf1cf02a8a0c5c61d3c32658750599695e107ab399e715091807cb",
       "slice": "S2",
       "sliceOrder": 3
     },

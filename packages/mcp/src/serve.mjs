@@ -18,12 +18,24 @@ import { TOOL_ALL_SCOPES } from './tools.mjs';
 import { attachFleetEvents, resolveFleetNamespace } from './fleet-events.mjs';
 import { READ_ROUTES, buildHandoffPlan, invalidateServiceStatusCache } from './admin.mjs';
 import { configPath } from './config.mjs';
+import {
+  getSharedDeletionGuardForDataDir,
+  registerGuardDataDirAlias,
+  evaluateCapabilityHeaderGate,
+  withCapabilityRequestContext,
+  handleDeletionQueryHttp,
+} from './capability-ledgers.mjs';
+import { readCapabilityToken, verifyCapabilityToken } from './memory-runtime-token.mjs';
+import { isDeletionGuardRequired, getBoundDeletionGuard, bindDeletionGuard } from '../../../dist/sync/apply.js';
 import { createServiceFacade } from './service-facade.mjs';
 import { createDetailMaintenance } from './detail-maintenance.mjs';
 import {
   createMemoryCapabilityHandler,
   isMemoryCapabilityPath,
   isMemoryRuntimeEnabled,
+  isLoopbackRemoteAddress,
+  hostHeaderAllowed,
+  originAllowed,
 } from './memory-capability.mjs';
 import {
   MemoryRuntimeSupervisor,
@@ -42,6 +54,8 @@ import { resolveMemoryRuntimeEffectiveMode } from './memory-runtime-effective.mj
 import { APP_VERSION } from './version.mjs';
 import { acquireConfigFileLock } from './config-lock.mjs';
 import { resolveStaticAssetRoots } from './asset-roots.mjs';
+
+const serveAutoBoundGuards = new WeakSet();
 
 // 兼容既有导入方：APP_VERSION 的真源是 ./version.mjs。
 export { APP_VERSION } from './version.mjs';
@@ -4871,7 +4885,49 @@ export async function startHttpServer({
       // 0.3 Memory Capability API（内部）：loopback + capability token，独立于 /mcp 鉴权。
       // 轻量模式（memoryRuntime.enabled=false）返回 404 capability_disabled，不创建 token/目录。
       if (isMemoryCapabilityPath(path)) {
-        return memoryCapability({ req, res, url, body });
+        if (path === '/internal/memory/v1/deletions/query') {
+          if (req.method !== 'POST') {
+            return sendJson(res, 405, { ok: false, error: { code: 'method_not_allowed', message: 'deletions/query 仅接受 POST', retryable: false } });
+          }
+          if (!isMemoryRuntimeEnabled(config)) {
+            return sendJson(res, 404, { ok: false, error: { code: 'capability_disabled', message: '记忆运行时能力接口未启用', retryable: false } });
+          }
+          if (!isLoopbackRemoteAddress(req?.socket?.remoteAddress)
+            || !hostHeaderAllowed(req?.headers?.host, req?.socket?.localPort)
+            || !originAllowed(req?.headers?.origin, req?.socket?.localPort)) {
+            return sendJson(res, 403, { ok: false, error: { code: 'loopback_required', message: '仅允许本机回环调用', retryable: false } });
+          }
+          const tokenRecord = await readCapabilityToken({ home, env: process.env }).catch(() => null);
+          const authorization = req?.headers?.authorization;
+          const presented = typeof authorization === 'string' && authorization.startsWith('Bearer ')
+            ? authorization.slice('Bearer '.length).trim() : '';
+          if (!tokenRecord || !presented || !verifyCapabilityToken(presented, tokenRecord, { now: Date.now() })) {
+            res.setHeader('www-authenticate', 'Bearer');
+            return sendJson(res, 401, { ok: false, error: { code: 'capability_token_invalid', message: '缺少或无效的 capability token', retryable: false } });
+          }
+          let query = {};
+          try {
+            const parsed = JSON.parse(body.toString('utf-8') || '{}');
+            query = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+          } catch {
+            return sendJson(res, 400, { ok: false, error: { code: 'invalid_request', message: 'invalid json', retryable: false } });
+          }
+          const queryGuard = app && app.storage
+            ? (getBoundDeletionGuard(app.storage) ?? getSharedDeletionGuardForDataDir(home))
+            : getSharedDeletionGuardForDataDir(home);
+          const result = await handleDeletionQueryHttp({ guard: queryGuard, query });
+          return sendJson(res, result.httpStatus, result.body);
+        }
+        const gate = await evaluateCapabilityHeaderGate({ req, home, env: process.env });
+        if (!gate.ok) return sendJson(res, gate.status, gate.body);
+        return withCapabilityRequestContext(
+          {
+            requestStartedAt: Date.now(),
+            outboxGate: gate.outboxGate,
+            isDraining: () => memoryCapability.isDraining?.() === true,
+          },
+          () => memoryCapability({ req, res, url, body }),
+        );
       }
       if (auth === 'oauth') {
         if (path === '/.well-known/oauth-protected-resource' && req.method === 'GET') {
@@ -5886,6 +5942,64 @@ export async function startHttpServer({
 
   // capability token 在监听前生成（sidecar 首次握手可读）；监听失败由下方 catch 撤销。
   if (isMemoryRuntimeEnabled(config)) await memoryCapability.prepare();
+
+  // W2：统一 listen 前删除守卫同引用断言（生产 createMebular 必须已绑定共享单例 H）；
+  // 兼容既有裸测试 app（未标 required 且未绑定）时绑定共享单例，required 缺失/错绑仍 fail-closed。
+  const storagePath = typeof runtime?.storagePath === 'string' && runtime.storagePath.length > 0
+    ? runtime.storagePath
+    : (typeof config?.storagePath === 'string' && config.storagePath.length > 0
+      ? config.storagePath
+      : join(home, 'store.jsonl'));
+  if (app && !app.storage) {
+    // 既有 0-diff 门禁夹具（安全/授权/fleet/云 API）使用无 storage 的轻量 app + 显式 service；
+    // 其它非 null 但缺 storage 的 app 一律 fail-closed 拒绝启动（P2-1）。
+    const legacyNoStorageHarness = Boolean(service) && (
+      (app.eventLog && typeof app.eventLog === 'object')
+      || (app.sync && typeof app.sync === 'object')
+      || typeof app.getSecurityTier === 'function'
+      || typeof app.getCloudName === 'function'
+      || typeof app.getConvergenceStatus === 'function'
+      || typeof app.onConvergence === 'function'
+      || typeof app.getBlockedDevices === 'function'
+    ) || Boolean(app.identity && typeof app.identity === 'object');
+    if (!legacyNoStorageHarness) {
+      throw Object.assign(new Error('deletion_ledger_unavailable'), { code: 'deletion_ledger_unavailable', status: 503, reason: 'app_storage_missing' });
+    }
+  }
+  const listenBoundGuard = app ? getBoundDeletionGuard(app.storage) : undefined;
+  const listenGuardRequired = app ? isDeletionGuardRequired(app.storage) : false;
+  const listenSharedGuard = getSharedDeletionGuardForDataDir(home);
+  registerGuardDataDirAlias(storagePath, listenSharedGuard);
+  if (typeof config?.storagePath === 'string' && config.storagePath.length > 0) {
+    registerGuardDataDirAlias(config.storagePath, listenSharedGuard);
+  }
+  const listenAutoBound = Boolean(app && app.storage && serveAutoBoundGuards.has(app.storage));
+  if (app && app.storage && ((!listenGuardRequired && listenBoundGuard === undefined)
+    || (listenAutoBound && listenBoundGuard !== listenSharedGuard))) {
+    bindDeletionGuard(app.storage, listenSharedGuard);
+    serveAutoBoundGuards.add(app.storage);
+  }
+  if (app && app.storage && (!isDeletionGuardRequired(app.storage) || getBoundDeletionGuard(app.storage) !== getSharedDeletionGuardForDataDir(home))) {
+    throw Object.assign(new Error('deletion_ledger_unavailable'), { code: 'deletion_ledger_unavailable', status: 503 });
+  }
+  if (app && app.storage) {
+    const effectiveGuard = getBoundDeletionGuard(app.storage);
+    if (effectiveGuard && typeof effectiveGuard.attachIdentity === 'function') {
+      const identity = app.identity;
+      effectiveGuard.attachIdentity({
+        deviceId: app.deviceId ?? config?.deviceId,
+        devicePublicKeys: identity && typeof identity.getAllDeviceKeys === 'function'
+          ? identity.getAllDeviceKeys().map((entry) => ({ deviceId: entry.deviceId, publicKey: entry.publicKey }))
+          : [],
+        userMasterPublicKey: identity && typeof identity.getUserMasterPublicKey === 'function'
+          ? identity.getUserMasterPublicKey() ?? undefined
+          : undefined,
+      });
+    }
+    if (effectiveGuard && typeof effectiveGuard.prepare === 'function') {
+      await effectiveGuard.prepare();
+    }
+  }
 
   let server;
   try {

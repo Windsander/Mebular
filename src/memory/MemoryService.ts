@@ -4,7 +4,8 @@
 // 复用 MemoryStore（类型化写入 + 关键词/向量检索），不重复实现。
 
 import type { Mebular } from '../mebular.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { getBoundDeletionGuard, isDeletionGuardRequired } from '../sync/apply.js';
 import { ulid } from 'ulid';
 import type { StorageWriteCoordinator, WritePermit } from '../storage/WritePermit.js';
 import { DurableBatchError, type InternalEventSpec } from '../storage/StorageAdapter.js';
@@ -140,9 +141,40 @@ const LEGACY_FREEFORM_NOTE_RECORD = Symbol('mebularLegacyFreeformNoteRecord');
  */
 export type GraphFusionMode = 'off' | 'rrf' | 'post-fusion';
 
+export interface MemoryServiceDeletionGuard {
+  refreshIfFileChanged?: () => unknown;
+  evaluateDeletion?: (
+    rawOrigin: Record<string, unknown>,
+    guardCtx?: Record<string, unknown>,
+  ) => {
+    action?: string;
+    code?: string;
+    state?: string;
+    matchedClass?: string;
+    retryable?: boolean;
+    [key: string]: unknown;
+  };
+  evaluateForLocalWrite?: (origin: Record<string, unknown>) => {
+    action?: string;
+    code?: string;
+    state?: string;
+    matchedClass?: string;
+    retryable?: boolean;
+    [key: string]: unknown;
+  };
+  ensureAvailable?: () => unknown;
+  buildLocalDeletionTarget?: (node: Node, options?: Record<string, unknown>) => Record<string, unknown>;
+  beginLocalDeletionPlan?: (options?: Record<string, unknown>) => Record<string, unknown>;
+  commitLocalDeletionPlan?: (plan: Record<string, unknown>, options?: Record<string, unknown>) => unknown;
+  abortLocalDeletionPlan?: (plan: Record<string, unknown>, options?: Record<string, unknown>) => unknown;
+  [key: string]: unknown;
+}
+
 export interface MemoryServiceOptions {
   /** 用户实体名（preference/profile 的主体锚点，缺省 'user'） */
   userId?: string;
+  /** W2：可选写前删除守卫（失败零图写，类型化错误 fail-closed）。 */
+  deletionGuard?: MemoryServiceDeletionGuard;
   /** 向量索引（可插拔；缺省回落到门面 semantic 索引） */
   vectorIndex?: VectorIndex;
   /** 同步等待超时（ms，缺省 30s） */
@@ -739,6 +771,7 @@ export class MemoryService {
   private readonly syncTimeoutMs: number;
   private readonly graphFusion: GraphFusionMode;
   private readonly conflictProvider: ConflictProvider | null;
+  private readonly deletionGuard: MemoryServiceDeletionGuard | null;
 
   constructor(mebular: Mebular, options: MemoryServiceOptions = {}) {
     this.mebular = mebular;
@@ -753,6 +786,7 @@ export class MemoryService {
       ? options.graphFusion
       : 'post-fusion';
     this.conflictProvider = options.conflictProvider ?? null;
+    this.deletionGuard = options.deletionGuard ?? null;
 
     // 同步应用远端事件后索引可能落后：标记失效，下次向量查询增量回填（G2-R）
     try {
@@ -817,9 +851,285 @@ export class MemoryService {
 
   // ---------- 写入 ----------
 
+  private makeDeletionError(
+    code: string,
+    message: string,
+    options: { status?: number; retryable?: boolean; details?: Record<string, unknown> } = {},
+  ): MebularError {
+    const status = options.status ?? (code.startsWith('deletion_ledger_') ? 503 : 409);
+    const error = new MebularError(message, code);
+    Object.assign(error, {
+      status,
+      httpStatus: status,
+      retryable: options.retryable === true || status === 503,
+      details: {
+        ...(options.details ?? {}),
+        writesGraphAllowed: false,
+      },
+    });
+    return error;
+  }
+
+  private wrapDeletionGuardError(error: unknown): MebularError {
+    if (error instanceof MebularError) return error;
+    const record = isRecord(error) ? error : {};
+    const code = typeof record.code === 'string' ? record.code : 'deletion_ledger_unavailable';
+    const status = typeof record.status === 'number' ? record.status
+      : (typeof record.httpStatus === 'number' ? record.httpStatus : 503);
+    const details = isRecord(record.details) ? record.details : undefined;
+    const wrapped = this.makeDeletionError(code, typeof record.message === 'string' ? record.message : code, {
+      status,
+      retryable: record.retryable === true || status === 503,
+      ...(details ? { details } : {}),
+    });
+    return wrapped;
+  }
+
+  private resolveDeletionGuard(): { guard: MemoryServiceDeletionGuard | null; required: boolean } {
+    const bound = getBoundDeletionGuard(this.mebular.storage) as MemoryServiceDeletionGuard | undefined;
+    const guard = (this.deletionGuard as MemoryServiceDeletionGuard | null) ?? bound ?? null;
+    const required = isDeletionGuardRequired(this.mebular.storage);
+    if (required && !guard) {
+      throw this.makeDeletionError('deletion_ledger_unavailable', '删除账本不可用', { status: 503, retryable: true });
+    }
+    return { guard, required };
+  }
+
+  private collectGuardOriginFields(metaInput: unknown, namespace: string): Record<string, unknown> {
+    const meta = isRecord(metaInput) ? metaInput : {};
+    const prov = isRecord(meta.provenance) ? meta.provenance : {};
+    const internal = isRecord(meta.internalObject) ? meta.internalObject : {};
+    const idem = isRecord(meta.idempotency) ? meta.idempotency : {};
+    const batchIds: string[] = [];
+    const requestIds: string[] = [];
+    const sourceChunkIds: string[] = [];
+    const push = (out: string[], value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const entry of value) if (typeof entry === 'string' && entry.length > 0) out.push(entry);
+      } else if (typeof value === 'string' && value.length > 0) {
+        out.push(value);
+      }
+    };
+    const extraction = isRecord(prov.extraction) ? prov.extraction : {};
+    push(batchIds, extraction.batchId);
+    push(batchIds, prov.batchId);
+    push(batchIds, meta.batchId);
+    push(batchIds, idem.batchId);
+    push(requestIds, idem.requestId);
+    push(requestIds, meta.requestId);
+    push(requestIds, prov.requestId);
+    for (const container of [prov, meta]) {
+      push(sourceChunkIds, container.sourceChunkId);
+      push(sourceChunkIds, container.sourceChunkIds);
+      push(sourceChunkIds, container.stagingChunkId);
+      push(sourceChunkIds, container.stagingChunkIds);
+      for (const field of ['evidence', 'spans', 'evidenceRefs']) {
+        const list = container[field];
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) if (isRecord(entry)) push(sourceChunkIds, entry.sourceChunkId);
+      }
+      if (isRecord(container.detailRef)) push(sourceChunkIds, container.detailRef.sourceChunkId);
+    }
+    const uniq = (list: string[]): string[] => [...new Set(list)].sort();
+    const ci = typeof meta.clientItemId === 'string' && meta.clientItemId.length > 0
+      ? meta.clientItemId
+      : (typeof idem.clientItemId === 'string' && idem.clientItemId.length > 0 ? idem.clientItemId : undefined);
+    const threadId = typeof prov.threadId === 'string' && prov.threadId.length > 0
+      ? prov.threadId
+      : (typeof internal.threadId === 'string' && internal.threadId.length > 0 ? internal.threadId : undefined);
+    const provEvidence = Array.isArray(prov.evidence) ? prov.evidence : [];
+    const createdAtCandidates = [
+      typeof prov.at === 'number' && Number.isSafeInteger(prov.at) && prov.at >= 0 ? prov.at : undefined,
+      ...provEvidence.map((entry) => (isRecord(entry) && typeof entry.at === 'number' && Number.isSafeInteger(entry.at) && entry.at >= 0 ? entry.at : undefined)),
+    ].filter((value): value is number => value !== undefined);
+    const createdAt = createdAtCandidates.length > 0 ? Math.min(...createdAtCandidates) : undefined;
+    return {
+      domain: normalizeNamespace(namespace),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+      ...(ci !== undefined ? { clientItemId: ci } : {}),
+      ...(threadId !== undefined ? { threadId } : {}),
+      ...(batchIds.length > 0 ? { batchIds: uniq(batchIds) } : {}),
+      ...(requestIds.length > 0 ? { requestIds: uniq(requestIds) } : {}),
+      ...(sourceChunkIds.length > 0 ? { sourceChunkIds: uniq(sourceChunkIds).slice(0, 128) } : {}),
+      explicit: false,
+      ...(prov.evidenceVersion === 1 ? { b1: true } : {}),
+    };
+  }
+
+  private guardOriginForRecord(record: StructuredMemoryRecord): Record<string, unknown> {
+    return this.collectGuardOriginFields(record.metadata, record.namespace ?? 'default');
+  }
+
+  private guardOriginForNode(node: Node): Record<string, unknown> {
+    const nodeId = String((node as { id?: unknown }).id ?? '');
+    const detail = isDetailNode(node);
+    return {
+      ...this.collectGuardOriginFields(node.metadata, node.namespace ?? 'default'),
+      ...(detail ? { detailId: nodeId } : { recordId: nodeId }),
+      ...(detail ? { relatedRecordIds: detailRecordIds(node) } : {}),
+    };
+  }
+
+  private async assertDeletionGuard(origins: Array<Record<string, unknown>>): Promise<void> {
+    const { guard } = this.resolveDeletionGuard();
+    if (!guard || origins.length === 0) return;
+    if (typeof guard.refreshIfFileChanged === 'function') {
+      try { await guard.refreshIfFileChanged(); } catch (error) { throw this.wrapDeletionGuardError(error); }
+    }
+    for (const origin of origins) {
+      let decision: Record<string, unknown> | undefined;
+      try {
+        decision = typeof guard.evaluateForLocalWrite === 'function'
+          ? guard.evaluateForLocalWrite(origin)
+          : (typeof guard.evaluateDeletion === 'function' ? guard.evaluateDeletion(origin, {}) : undefined);
+      } catch (error) {
+        throw this.wrapDeletionGuardError(error);
+      }
+      if (!decision || typeof decision !== 'object') continue;
+      const unavailable = decision.action === 'unavailable' || decision.code === 'deletion_ledger_unavailable';
+      const blocked = decision.action === 'block' || decision.code === 'scope_guard_incomplete'
+        || decision.code === 'deleted_tombstone_prevents_resurrection';
+      if (!unavailable && !blocked) continue;
+      const code = unavailable ? 'deletion_ledger_unavailable'
+        : (typeof decision.code === 'string' ? decision.code : 'deleted_tombstone_prevents_resurrection');
+      const status = unavailable ? 503 : 409;
+      throw this.makeDeletionError(
+        code,
+        unavailable ? '删除账本不可用' : '目标已删除或 scope guard 不完整',
+        {
+          status,
+          retryable: unavailable,
+          details: {
+            ...(typeof decision.state === 'string' ? { state: decision.state } : {}),
+            ...(typeof decision.matchedClass === 'string' ? { matchedClass: decision.matchedClass } : {}),
+            ...(typeof decision.tombstoneId === 'string' ? { tombstoneId: decision.tombstoneId } : {}),
+            ...(typeof decision.operationId === 'string' ? { operationId: decision.operationId } : {}),
+          },
+        },
+      );
+    }
+  }
+
+  private async ensureDeletionLedgerReady(guard: MemoryServiceDeletionGuard | null): Promise<void> {
+    if (!guard) return;
+    try {
+      if (typeof guard.ensureAvailable === 'function') await guard.ensureAvailable();
+      else if (typeof guard.refreshIfFileChanged === 'function') await guard.refreshIfFileChanged();
+    } catch (error) {
+      throw this.wrapDeletionGuardError(error);
+    }
+  }
+
+  private buildDeletionTargetDescriptor(
+    guard: MemoryServiceDeletionGuard | null,
+    node: Node,
+    options: { operationId: string; reason: string; deletionEpoch: number; deleteRequestId?: string; targetType?: 'record' | 'detail' },
+  ): Record<string, unknown> | null {
+    if (!guard || typeof guard.buildLocalDeletionTarget !== 'function') return null;
+    try {
+      return guard.buildLocalDeletionTarget(node, options) as Record<string, unknown>;
+    } catch (error) {
+      throw this.wrapDeletionGuardError(error);
+    }
+  }
+
+  private beginDeletionPlan(
+    guard: MemoryServiceDeletionGuard | null,
+    descriptors: Array<Record<string, unknown> | null>,
+    options: {
+      parentOperationId: string;
+      requestedAt: number;
+      deletionEpoch: number;
+      reason: string;
+      deleteRequestId?: string;
+      actor?: Record<string, unknown>;
+    },
+  ): Record<string, unknown> | null {
+    if (!guard || typeof guard.beginLocalDeletionPlan !== 'function') return null;
+    const targets = descriptors.filter((entry): entry is Record<string, unknown> => entry !== null);
+    if (targets.length === 0) return null;
+    try {
+      return guard.beginLocalDeletionPlan({
+        parentOperationId: options.parentOperationId,
+        requestedAt: options.requestedAt,
+        deletionEpoch: options.deletionEpoch,
+        reason: options.reason,
+        ...(options.deleteRequestId !== undefined ? { deleteRequestId: options.deleteRequestId } : {}),
+        ...(options.actor !== undefined ? { actor: options.actor } : {}),
+        deviceId: this.mebular.deviceId,
+        targets,
+      }) as Record<string, unknown>;
+    } catch (error) {
+      throw this.wrapDeletionGuardError(error);
+    }
+  }
+
+  private commitDeletionPlan(
+    guard: MemoryServiceDeletionGuard | null,
+    plan: Record<string, unknown> | null,
+    deletedAt: number,
+    deletedBy: string,
+  ): void {
+    if (!guard || !plan || typeof guard.commitLocalDeletionPlan !== 'function') return;
+    try {
+      guard.commitLocalDeletionPlan(plan, { deletedAt, deletedBy });
+    } catch (error) {
+      const wrapped = this.wrapDeletionGuardError(error);
+      if (wrapped.code === 'deletion_ledger_committed_failed') throw wrapped;
+      throw this.makeDeletionError('deletion_ledger_committed_failed', '删除账本提交确认失败', {
+        status: 503,
+        retryable: true,
+      });
+    }
+  }
+
+  private abortDeletionPlan(
+    guard: MemoryServiceDeletionGuard | null,
+    plan: Record<string, unknown> | null,
+    reason: string,
+  ): void {
+    if (!guard || !plan || typeof guard.abortLocalDeletionPlan !== 'function') return;
+    try { guard.abortLocalDeletionPlan(plan, { reason }); } catch { /* leave pending for recovery */ }
+  }
+
+  private async confirmDeletionTargetsUntouched(targetIds: string[], deletedAtBefore: Map<string, number | undefined>): Promise<boolean> {
+    for (const id of targetIds) {
+      try {
+        const node = await this.mebular.graph.getNode(id);
+        const before = deletedAtBefore.get(id);
+        if (!node) continue;
+        if (before === undefined && node.deletedAt !== undefined) return false;
+        if (before !== undefined && node.deletedAt !== before) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** 组合根/服务代理获取显式写锁协调器（只读访问器；不绕过显式 WritePermit 契约）。 */
   getStorageCoordinator(): StorageWriteCoordinator {
     return this.mebular.storage.getCoordinator();
+  }
+
+  /**
+   * W2：共享域写锁入口。持有同一 coordinator permit 时与 capability 写/删共用同一临界区；
+   * 未持 permit 时按 coordinator 写锁进入，多域按规范化字典序加锁。
+   */
+  async runInDomainWriteLock<T>(
+    namespaces: string[],
+    fn: (permit?: WritePermit) => Promise<T>,
+    options?: { permit?: WritePermit },
+  ): Promise<T> {
+    const list = Array.isArray(namespaces) ? namespaces : [namespaces];
+    if (options?.permit) {
+      this.mebular.storage.getCoordinator().assertWriteLocked(options.permit);
+      return this.withWriteLocks(list, () => fn(options.permit));
+    }
+    return this.mebular.storage.getCoordinator().withWriteLock(
+      async (session) => this.withWriteLocks(list, () => fn(session.permit)),
+      { mode: 'default' },
+    );
   }
 
   /** 批量写入（MCP 层钳制 batch ≤ 100；公共工具的唯一写入入口） */
@@ -886,6 +1196,7 @@ export class MemoryService {
       }
       const namespaces = [...namespaceSet].sort();
       return this.withWriteLocks(namespaces, async () => {
+        await this.assertDeletionGuard(records.map((record) => this.guardOriginForRecord(record)));
         const now = Date.now();
         const author = this.mebular.deviceId;
         const eventLog = this.mebular.eventLog;
@@ -2649,14 +2960,14 @@ export class MemoryService {
       .map((node) => normalizeNamespace(node.namespace));
 
     const committed = await this.withWriteLocks(namespaces, async () => {
-      // 单逻辑写单 commit：记录删除 + 全部 linked detail 级联墓碑必须同一 commitDurableBatch。
-      // 超过 500 ops/1MiB 时整体 DURABLE_BATCH_TOO_LARGE (413) 零写；调用方需先分批删除详情，
-      // 再删除记录（每批独立幂等键），不得请求内静默分批。
-      const batch = this.mebular.graph.createMutationBatch();
+      const { guard } = this.resolveDeletionGuard();
+      await this.ensureDeletionLedgerReady(guard);
+      const T0 = Date.now();
+      const parentOperationId = `delop_${randomUUID()}`;
       const deleted: string[] = [];
       const notFound: string[] = [];
       const internal: string[] = [];
-      const newlyDeleted: string[] = [];
+      const recordTargets: Array<{ id: string; node: Node }> = [];
       const detailsDeleted: string[] = [];
       for (const id of uniqueIds) {
         const node = await this.mebular.graph.getNode(id);
@@ -2666,13 +2977,15 @@ export class MemoryService {
           deleted.push(id);
           continue;
         }
-        const ok = await batch.deleteNode(id);
-        if (!ok) { notFound.push(id); continue; }
+        recordTargets.push({ id, node });
         deleted.push(id);
-        newlyDeleted.push(id);
       }
-      if (newlyDeleted.length > 0) {
-        const newlyDeletedSet = new Set(newlyDeleted);
+      const newlyDeletedSet = new Set(recordTargets.map((entry) => entry.id));
+      const detailActions: Array<
+        | { kind: 'update'; detail: Node; content: Record<string, unknown>; metadata: Record<string, unknown> }
+        | { kind: 'delete'; detail: Node; metadata: Record<string, unknown> }
+      > = [];
+      if (newlyDeletedSet.size > 0) {
         for (const detail of await this.detailNodes()) {
           if (detail.deletedAt) continue;
           const refs = detailRecordIds(detail);
@@ -2693,34 +3006,109 @@ export class MemoryService {
             }
           }
           if (hasLiveOther) {
-            const currentDetail = (await batch.getNode(detail.id)) ?? detail;
             const removedIds = refs.filter((id) => newlyDeletedSet.has(id));
             if (removedIds.length > 0) {
-              let nextContent = isRecord(currentDetail.content) ? currentDetail.content : {};
-              let nextMetadata = isRecord(currentDetail.metadata) ? currentDetail.metadata : {};
+              let nextContent = isRecord(detail.content) ? detail.content : {};
+              let nextMetadata = isRecord(detail.metadata) ? detail.metadata : {};
               for (const removedId of removedIds) {
                 const updated = removeRecordRefsFromDetailMetadata(nextContent, nextMetadata, removedId);
                 nextContent = updated.content;
                 nextMetadata = updated.metadata;
               }
-              await batch.updateNode(detail.id, { content: nextContent, metadata: nextMetadata });
+              detailActions.push({ kind: 'update', detail, content: nextContent, metadata: nextMetadata });
             }
             continue;
           }
-          const currentDetail = (await batch.getNode(detail.id)) ?? detail;
           const metadata = {
-            ...(isRecord(currentDetail.metadata) ? currentDetail.metadata : {}),
+            ...(isRecord(detail.metadata) ? detail.metadata : {}),
             deletedReason: 'record_deleted',
           };
-          await batch.updateNode(detail.id, { metadata });
-          if (await batch.deleteNode(detail.id)) detailsDeleted.push(detail.id);
+          detailActions.push({ kind: 'delete', detail, metadata });
+          detailsDeleted.push(detail.id);
         }
+      }
+      const recordDescriptors: Array<Record<string, unknown> | null> = [];
+      for (let i = 0; i < recordTargets.length; i += 1) {
+        const entry = recordTargets[i]!;
+        recordDescriptors.push(this.buildDeletionTargetDescriptor(guard, entry.node, {
+          operationId: recordTargets.length === 1 ? parentOperationId : `${parentOperationId}:t${i}`,
+          reason: 'user_requested',
+          targetType: 'record',
+          deletionEpoch: T0,
+        }));
+      }
+      const detailDeleteDescriptors: Array<Record<string, unknown> | null> = [];
+      let detailDeleteIndex = 0;
+      for (const action of detailActions) {
+        if (action.kind !== 'delete') continue;
+        detailDeleteDescriptors.push(this.buildDeletionTargetDescriptor(guard, action.detail, {
+          operationId: `${parentOperationId}:d${detailDeleteIndex}`,
+          reason: 'record_deleted',
+          targetType: 'detail',
+          deletionEpoch: T0,
+        }));
+        detailDeleteIndex += 1;
+      }
+      let plan: Record<string, unknown> | null = null;
+      const beforeDeletedAt = new Map<string, number | undefined>();
+      for (const entry of recordTargets) beforeDeletedAt.set(entry.id, entry.node.deletedAt);
+      for (const action of detailActions) {
+        if (action.kind === 'delete') beforeDeletedAt.set(action.detail.id, action.detail.deletedAt);
+      }
+      const batch = this.mebular.graph.createMutationBatch();
+      let deleteDescriptorIndex = 0;
+      for (const entry of recordTargets) {
+        const descriptor = recordDescriptors[recordTargets.indexOf(entry)];
+        const originV1 = descriptor && isRecord(descriptor.deletionOriginV1) ? descriptor.deletionOriginV1 : undefined;
+        const ok = await batch.deleteNode(entry.id, descriptor && originV1
+          ? { deletedAt: T0, data: { deletionOriginV1: originV1 } }
+          : { deletedAt: T0 });
+        if (!ok) {
+          const idx = deleted.indexOf(entry.id);
+          if (idx >= 0) deleted.splice(idx, 1);
+          notFound.push(entry.id);
+        }
+      }
+      let detailDeletePlanIndex = 0;
+      for (const action of detailActions) {
+        if (action.kind === 'update') {
+          await batch.updateNode(action.detail.id, { content: action.content, metadata: action.metadata });
+          continue;
+        }
+        await batch.updateNode(action.detail.id, { metadata: action.metadata });
+        const descriptor = detailDeleteDescriptors[detailDeletePlanIndex] ?? null;
+        const originV1 = descriptor && isRecord(descriptor.deletionOriginV1) ? descriptor.deletionOriginV1 : undefined;
+        if (await batch.deleteNode(action.detail.id, originV1 ? { deletedAt: T0, data: { deletionOriginV1: originV1 } } : { deletedAt: T0 })) {
+          detailDeletePlanIndex += 1;
+        }
+        deleteDescriptorIndex += 1;
       }
       if (!batch.isEmpty) {
         batch.precheckLimits();
-        await batch.commit(permit, 'memory_delete_records');
+        plan = this.beginDeletionPlan(
+          guard,
+          [...recordDescriptors, ...detailDeleteDescriptors],
+          {
+            parentOperationId,
+            requestedAt: T0,
+            deletionEpoch: T0,
+            reason: 'user_requested',
+            actor: { type: 'system' },
+          },
+        );
+        try {
+          await batch.commit(permit, 'memory_delete_records');
+        } catch (error) {
+          const untouched = await this.confirmDeletionTargetsUntouched([...beforeDeletedAt.keys()], beforeDeletedAt);
+          if (untouched) this.abortDeletionPlan(guard, plan, 'graph_commit_failed');
+          throw error;
+        }
       }
-      return { deleted, notFound, internal, newlyDeleted, detailsDeleted };
+      if (plan) {
+        this.commitDeletionPlan(guard, plan, T0, this.mebular.deviceId);
+      }
+      void deleteDescriptorIndex;
+      return { deleted, notFound, internal, newlyDeleted: recordTargets.map((entry) => entry.id), detailsDeleted };
     });
 
     if (committed.newlyDeleted.length > 0) this.invalidateContentHashIndex(namespaces);
@@ -2840,6 +3228,24 @@ export class MemoryService {
     }
     const now = options.now ?? Date.now();
     const userId = options.userId ?? 'user';
+    await this.assertDeletionGuard(inputs.flatMap((input) => {
+      const raw = input as unknown as Record<string, unknown>;
+      const domain = normalizeNamespace(typeof raw.domain === 'string' ? raw.domain : 'default');
+      const prov = isRecord(raw.provenance) ? raw.provenance : {};
+      const meta = {
+        provenance: prov,
+        ...(typeof raw.clientItemId === 'string' ? { clientItemId: raw.clientItemId } : {}),
+        idempotency: {
+          ...(typeof raw.requestId === 'string' ? { requestId: raw.requestId } : {}),
+          ...(typeof raw.batchId === 'string' ? { batchId: raw.batchId } : {}),
+        },
+      };
+      const origin = this.collectGuardOriginFields(meta, domain);
+      const parents = (Array.isArray(raw.recordIds) ? raw.recordIds : [])
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .map((id) => ({ recordId: id, domain, explicit: false }));
+      return [origin, ...parents];
+    }));
     const limits: DetailQuotaLimits = {
       ...DEFAULT_DETAIL_QUOTA_LIMITS,
       ...(options.detailLimits ?? {}),
@@ -2852,6 +3258,10 @@ export class MemoryService {
     }
 
     const live = (await this.detailNodes()).filter((node) => !node.deletedAt);
+    const { guard: detailWriteGuard } = this.resolveDeletionGuard();
+    const T0 = now;
+    const quotaParentOperationId = `delop_${randomUUID()}`;
+    const evictionDescriptors: Array<Record<string, unknown> | null> = [];
     const dedupe = new Map<string, Node>();
     for (const node of live) {
       const content = isRecord(node.content) ? node.content : {};
@@ -3024,8 +3434,19 @@ export class MemoryService {
       // 超过 500 ops/1MiB 时由 precheckLimits/commit 整体 DURABLE_BATCH_TOO_LARGE (413) 零写，
       // 不得内部静默分批。客户端需拆成有界批次 + 独立幂等键提交。
       for (const evictedNode of evictedNodes) {
-        const ok = await this.tombstoneDetailInBatch(batch, evictedNode, 'quota_evicted');
+        const descriptor = this.buildDeletionTargetDescriptor(detailWriteGuard, evictedNode, {
+          operationId: `${quotaParentOperationId}:q${evictionDescriptors.length}`,
+          reason: 'quota_evicted',
+          targetType: 'detail',
+          deletionEpoch: T0,
+        });
+        const originV1 = descriptor && isRecord(descriptor.deletionOriginV1) ? descriptor.deletionOriginV1 : undefined;
+        const ok = await this.tombstoneDetailInBatch(batch, evictedNode, 'quota_evicted', undefined, {
+          deletedAt: T0,
+          ...(originV1 ? { deletionOriginV1: originV1 } : {}),
+        });
         if (ok) {
+          evictionDescriptors.push(descriptor);
           evicted.push(evictedNode.id);
           removeDedupeFor(evictedNode.id);
         }
@@ -3056,7 +3477,20 @@ export class MemoryService {
 
     if (!batch.isEmpty) {
       batch.precheckLimits();
-      await batch.commit(permit, 'memory_write_details');
+      const evictionPlan = this.beginDeletionPlan(detailWriteGuard, evictionDescriptors, {
+        parentOperationId: quotaParentOperationId,
+        requestedAt: T0,
+        deletionEpoch: T0,
+        reason: 'quota_evicted',
+        actor: { type: 'system' },
+      });
+      try {
+        await batch.commit(permit, 'memory_write_details');
+      } catch (error) {
+        this.abortDeletionPlan(detailWriteGuard, evictionPlan, 'graph_commit_failed');
+        throw error;
+      }
+      if (evictionPlan) this.commitDeletionPlan(detailWriteGuard, evictionPlan, T0, this.mebular.deviceId);
     }
     return {
       results,
@@ -3161,9 +3595,23 @@ export class MemoryService {
       forbiddenIds: forbidden,
       notFoundPresentIds: notFoundPresent,
     }), 'utf8').digest('hex');
+    const { guard } = this.resolveDeletionGuard();
+    if (candidates.length > 0) await this.ensureDeletionLedgerReady(guard);
+    const T0 = Date.now();
+    const parentOperationId = `delop_${randomUUID()}`;
+    const descriptors: Array<Record<string, unknown> | null> = candidates.map((node, index) => this.buildDeletionTargetDescriptor(guard, node, {
+      operationId: candidates.length === 1 ? parentOperationId : `${parentOperationId}:d${index}`,
+      reason,
+      targetType: 'detail',
+      deletionEpoch: T0,
+    }));
+    let plan: Record<string, unknown> | null = null;
+    const beforeDeletedAt = new Map<string, number | undefined>();
+    for (const node of candidates) beforeDeletedAt.set(node.id, node.deletedAt);
     let wroteSnapshot = false;
     let primarySnapshotId: string | null = null;
-    for (const node of candidates) {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const node = candidates[i]!;
       let marker: Record<string, unknown> | undefined;
       if (markerBase) {
         marker = wroteSnapshot
@@ -3183,7 +3631,9 @@ export class MemoryService {
             notFoundPresentIds: [...notFoundPresent],
           };
       }
-      const ok = await this.tombstoneDetailInBatch(batch, node, reason, marker);
+      const descriptor = descriptors[i];
+      const originV1 = descriptor && isRecord(descriptor.deletionOriginV1) ? descriptor.deletionOriginV1 : undefined;
+      const ok = await this.tombstoneDetailInBatch(batch, node, reason, marker, { deletedAt: T0, ...(originV1 ? { deletionOriginV1: originV1 } : {}) });
       if (ok) {
         if (!wroteSnapshot) primarySnapshotId = node.id;
         wroteSnapshot = true;
@@ -3192,8 +3642,22 @@ export class MemoryService {
     }
     if (!batch.isEmpty) {
       batch.precheckLimits();
-      await batch.commit(permit, 'memory_delete_details');
+      plan = this.beginDeletionPlan(guard, descriptors, {
+        parentOperationId,
+        requestedAt: T0,
+        deletionEpoch: T0,
+        reason,
+        actor: { type: actorType, ...(options.agentId !== undefined ? { agentId: options.agentId } : {}) },
+      });
+      try {
+        await batch.commit(permit, 'memory_delete_details');
+      } catch (error) {
+        const untouched = await this.confirmDeletionTargetsUntouched([...beforeDeletedAt.keys()], beforeDeletedAt);
+        if (untouched) this.abortDeletionPlan(guard, plan, 'graph_commit_failed');
+        throw error;
+      }
     }
+    if (plan) this.commitDeletionPlan(guard, plan, T0, this.mebular.deviceId);
     return {
       deleted,
       notFound,
@@ -3238,6 +3702,11 @@ export class MemoryService {
         if (aExp !== bExp) return aExp - bExp;
         return (a.createdAt ?? 0) - (b.createdAt ?? 0) || String(a.id).localeCompare(String(b.id));
       });
+    const { guard } = this.resolveDeletionGuard();
+    if (expired.length > 0) await this.ensureDeletionLedgerReady(guard);
+    const T0 = Date.now();
+    const parentOperationId = `delop_${randomUUID()}`;
+    const descriptors: Array<Record<string, unknown> | null> = [];
     const batch = this.mebular.graph.createMutationBatch();
     let batchCount = 0;
     let batchEstimate = 0;
@@ -3245,7 +3714,18 @@ export class MemoryService {
       if (batchCount >= pruneMaxItems) break;
       const estimate = Buffer.byteLength(JSON.stringify(node), 'utf8') * 3 + 1024;
       if (batchCount > 0 && batchEstimate + estimate > pruneMaxBytes) break;
-      if (await this.tombstoneDetailInBatch(batch, node, 'retention_expired')) {
+      const descriptor = this.buildDeletionTargetDescriptor(guard, node, {
+        operationId: `${parentOperationId}:d${descriptors.length}`,
+        reason: 'retention_expired',
+        targetType: 'detail',
+        deletionEpoch: T0,
+      });
+      const originV1 = descriptor && isRecord(descriptor.deletionOriginV1) ? descriptor.deletionOriginV1 : undefined;
+      if (await this.tombstoneDetailInBatch(batch, node, 'retention_expired', undefined, {
+        deletedAt: T0,
+        ...(originV1 ? { deletionOriginV1: originV1 } : {}),
+      })) {
+        descriptors.push(descriptor);
         pruned.push(node.id);
       }
       batchCount += 1;
@@ -3253,7 +3733,20 @@ export class MemoryService {
     }
     if (!batch.isEmpty) {
       batch.precheckLimits();
-      await batch.commit(permit, 'memory_prune_details');
+      const plan = this.beginDeletionPlan(guard, descriptors, {
+        parentOperationId,
+        requestedAt: T0,
+        deletionEpoch: T0,
+        reason: 'retention_expired',
+        actor: { type: 'system' },
+      });
+      try {
+        await batch.commit(permit, 'memory_prune_details');
+      } catch (error) {
+        this.abortDeletionPlan(guard, plan, 'graph_commit_failed');
+        throw error;
+      }
+      if (plan) this.commitDeletionPlan(guard, plan, T0, this.mebular.deviceId);
       options.onBatchCommitted?.();
     }
     return pruned;
@@ -3635,6 +4128,12 @@ export class MemoryService {
         .filter((node): node is Node => node !== null && node !== undefined)
         .map((node) => normalizeNamespace(node.namespace));
       return this.withWriteLocks(namespaces, async () => {
+        const guardNodes = await Promise.all(inputs.map((input) => this.mebular.graph.getNode(input.id)));
+        await this.assertDeletionGuard(
+          guardNodes
+            .filter((node): node is Node => node !== null && node !== undefined && !node.deletedAt)
+            .map((node) => this.guardOriginForNode(node)),
+        );
         const batch = this.mebular.graph.createMutationBatch();
         const outcomes: Array<UpdateMemoryRecordBatchItem> = new Array(inputs.length);
         const stagedIds: string[] = [];
@@ -3826,6 +4325,7 @@ export class MemoryService {
         if (isInternalNode(existing)) {
           throw new MebularError('内部对象必须通过内部对象接口更新', 'INTERNAL_OBJECT');
         }
+        await this.assertDeletionGuard([this.guardOriginForNode(existing)]);
         if (input.content !== undefined && isImmutableEpisodeContent(existing)) {
           // P1b-1：原始 episode/observation content 整体不可变（不只是正文文本）；
           // 修正必须写新 episode + supersede/retire。capability 422 与本入口一致。
@@ -4101,6 +4601,12 @@ export class MemoryService {
       .map((node) => normalizeNamespace(node.namespace));
 
     return this.withWriteLocks(namespaces, async () => {
+      const guardNodes = await Promise.all(uniqueIds.map((id) => this.mebular.graph.getNode(id)));
+      await this.assertDeletionGuard(
+        guardNodes
+          .filter((node): node is Node => node !== null && node !== undefined && !node.deletedAt && !isInternalNode(node))
+          .map((node) => this.guardOriginForNode(node)),
+      );
       // AB：多 id retire 合入同一 commitDurableBatch。
       const batch = this.mebular.graph.createMutationBatch();
       const retiredIds: string[] = [];
@@ -4587,6 +5093,7 @@ export class MemoryService {
     node: Node,
     reason: DetailDeleteReason,
     marker?: Record<string, unknown>,
+    deletionOpts?: { deletedAt?: number; deletionOriginV1?: Record<string, unknown> },
   ): Promise<boolean> {
     const current = (await batch.getNode(node.id)) ?? node;
     if (current.deletedAt) return false;
@@ -4596,6 +5103,12 @@ export class MemoryService {
       ...(marker ? { idempotency: marker } : {}),
     };
     await batch.updateNode(node.id, { metadata });
+    if (deletionOpts && (deletionOpts.deletedAt !== undefined || deletionOpts.deletionOriginV1)) {
+      return batch.deleteNode(node.id, {
+        ...(deletionOpts.deletedAt !== undefined ? { deletedAt: deletionOpts.deletedAt } : {}),
+        ...(deletionOpts.deletionOriginV1 ? { data: { deletionOriginV1: deletionOpts.deletionOriginV1 } } : {}),
+      });
+    }
     return batch.deleteNode(node.id);
   }
 

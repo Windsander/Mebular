@@ -82,7 +82,7 @@ import {
   stripAttestationTimeFieldsForIdempotency, validateAndFinalizeAttestedDetailProvenance,
   validateAttestedWriteProvenance,
 } from './provenance-authority.mjs';
-
+import { wrapExecuteWithDeletionGuard } from './capability-ledgers.mjs';
 export { domainOfNamespace };
 
 export const CAPABILITY_API_PREFIX = '/internal/memory/v1';
@@ -3705,7 +3705,7 @@ export function createMemoryCapabilityHandler({
       ensurePurgeListener();
       const appValue = app();
       const coordinator = appValue?.storage?.getCoordinator?.() ?? null;
-      ensureIndexListener(appValue);
+      ensureIndexListener(appValue); execute = wrapExecuteWithDeletionGuard(route, execute, { home, app: appValue, payload });
       if (!graphOnlyMode() && idempotencyInternalMode() !== 'l1-only') {
         await ensureIdempotencyStore();
       }

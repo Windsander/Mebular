@@ -1895,6 +1895,10 @@ export function createController(dependencies = {}) {
   });
   const extractionSpool = new ExtractionSpool({ home: config.home, now });
   const b1PendingChunks = new Map();
+  const spoolDeliveryState = {
+    lastRunAt: null,
+    lastSummary: null,
+  };
 
   function refreshExtractionSelection() {
     const sidecarVersion = runtimeState.versionData
@@ -1914,22 +1918,195 @@ export function createController(dependencies = {}) {
   }
 
   function spoolStatusSnapshot() {
-    if (!releaseGateEnabled()) {
-      return {
-        entries: 0,
-        totalBytes: 0,
-        dataEntries: 0,
-        dataBytes: 0,
-        metadataEntries: 0,
-        metadataBytes: 0,
-        corrupt: 0,
-        deadLetterCount: 0,
-        stats: { ...extractionSpool.stats },
-      };
-    }
     const snapshot = extractionSpool.snapshot();
     const { dir: _dir, ...safe } = snapshot;
-    return safe;
+    return {
+      ...safe,
+      deliveryState: {
+        lastRunAt: spoolDeliveryState.lastRunAt,
+        lastSummary: spoolDeliveryState.lastSummary ? { ...spoolDeliveryState.lastSummary, results: [] } : null,
+      },
+    };
+  }
+
+  function normalizeSidecarSpoolResponse(result) {
+    if (!isObject(result)) {
+      return { status: 0, body: { status: 'unavailable', error: { code: 'transport_error' } } };
+    }
+    const status = Number.isInteger(result.status) ? result.status : null;
+    const document = isObject(result.document) ? result.document : null;
+    const data = isObject(result.data)
+      ? result.data
+      : (isObject(document?.data) ? document.data : {});
+    const warnings = Array.isArray(result.warnings)
+      ? result.warnings
+      : (Array.isArray(document?.warnings) ? document.warnings : []);
+    const warningCodes = warnings.filter((warning) => typeof warning === 'string');
+    const hasWarning = (needle) => warningCodes.includes(needle);
+    if (result.ok !== true || document?.ok === false) {
+      const code = asText(result.code)
+        || asText(document?.error?.code)
+        || asText(document?.code)
+        || 'runtime_error';
+      if (status === 409) return { status: 409, body: { error: { code } } };
+      if (status === 403) return { status: 403, body: { error: { code } } };
+      if (status === 503) {
+        return { status: 503, body: { status: 'unavailable', error: { code } } };
+      }
+      if (status === 202) return { status: 202, body: { status: 'pending' } };
+      if (status === null || status === 0) {
+        return { status: 0, body: { status: 'unavailable', error: { code } } };
+      }
+      return { status, body: { status: 'unavailable', error: { code } } };
+    }
+    if (status === 200) {
+      if (hasWarning('scope_guard_incomplete')) {
+        return { status: 409, body: { error: { code: 'scope_guard_incomplete' } } };
+      }
+      if (hasWarning('deleted_target_skipped') || hasWarning('deleted_tombstone_prevents_resurrection')) {
+        return { status: 409, body: { error: { code: 'deleted_tombstone_prevents_resurrection' } } };
+      }
+      const extraction = isObject(data.extraction) ? data.extraction : {};
+      const extractionStatus = asText(extraction.status);
+      const queued = data.queued === true;
+      if (queued || extractionStatus === 'pending' || extractionStatus === 'queued') {
+        return { status: 200, body: { status: 'pending' } };
+      }
+      if (extractionStatus === 'completed') {
+        return { status: 200, body: { status: 'ok', data } };
+      }
+      return { status: 200, body: { status: 'unavailable', data } };
+    }
+    if (status === 409) {
+      const code = asText(result.code)
+        || asText(document?.error?.code)
+        || asText(document?.code)
+        || 'conflict';
+      return { status: 409, body: { error: { code } } };
+    }
+    if (status === 202) return { status: 202, body: { status: 'pending' } };
+    if (status === 503) return { status: 503, body: document ?? { status: 'unavailable', retryable: true } };
+    if (status === null) {
+      return {
+        status: 0,
+        body: {
+          status: 'unavailable',
+          error: { code: asText(result.code) || 'transport_error' },
+        },
+      };
+    }
+    return {
+      status,
+      body: document ?? {
+        status: 'unavailable',
+        error: { code: asText(result.code) || 'runtime_error' },
+      },
+    };
+  }
+
+  function spoolDeliveryPolicyBlock() {
+    if (closed) return 'closed';
+    if (!enabled) return disabledReason || 'runtime_unavailable';
+    if (!ingestAllowed) return 'ingest_disabled';
+    if (writesDisabled || writesPolicyBlocked) {
+      return writesPolicyBlocked ? 'runtime_forbidden' : 'writes_disabled';
+    }
+    return null;
+  }
+
+  async function deliverSpoolEntryToSidecar(entry) {
+    if (!isObject(entry)) {
+      return { status: 0, body: { status: 'unavailable', error: { code: 'entry_invalid' } } };
+    }
+    const policyBlock = spoolDeliveryPolicyBlock();
+    if (policyBlock) {
+      return { status: 0, body: { status: 'unavailable', error: { code: policyBlock } } };
+    }
+    if (!config.runtimeUrl && !refreshDiscovery(false)) {
+      return { status: 0, body: { status: 'unavailable', error: { code: 'runtime_url_missing' } } };
+    }
+    const chunks = Array.isArray(entry.chunks) ? entry.chunks : [];
+    let candidates = null;
+    let hasStoredCandidates = false;
+    if (typeof entry.candidatesEncoding === 'string' && entry.candidatesEncoding.length > 0 && entry.candidatesHash) {
+      const decoded = extractionSpool.verifyStoredCandidates(entry);
+      if (!decoded?.ok || !Array.isArray(decoded.candidates)) {
+        return {
+          status: 0,
+          body: { status: 'unavailable', error: { code: 'candidates_invalid' } },
+        };
+      }
+      candidates = decoded.candidates;
+      hasStoredCandidates = true;
+    }
+    const extractor = hasStoredCandidates ? 'host' : 'heuristic';
+    const agentId = asText(entry.agentId) || config.agentId;
+    const threadId = asText(entry.threadId) || asText(entry.sessionKey);
+    const requestId = asText(entry.requestIdH) || asText(entry.requestIdFb) || asText(entry.batchId);
+    const body = {
+      requestId,
+      actor: { type: 'agent', agentId },
+      agentId,
+      ...(threadId ? { threadId } : {}),
+      source: 'host',
+      allowRemote: false,
+      extractor,
+      chunks: wireChunks(chunks),
+      ...(hasStoredCandidates ? { candidates } : {}),
+      ...(isObject(entry) && entry.batchId ? {
+        extraction: {
+          batchId: entry.batchId,
+          promptVersion: entry.promptVersion ?? 'b1-prompt-v1',
+          schemaVersion: entry.schemaVersion ?? 'b1',
+          extractor,
+          degraded: false,
+          fallbackReason: null,
+        },
+      } : {}),
+      ...(Number.isFinite(entry.originCreatedAt) ? { originCreatedAt: entry.originCreatedAt } : {}),
+    };
+    const result = await requestJson('/ingest', body, {
+      timeoutMs: config.ingestTimeoutMs,
+      idempotencyKey: requestId,
+      isolatedPolicy: true,
+    });
+    return normalizeSidecarSpoolResponse(result);
+  }
+
+  async function deliverSpool(options = {}) {
+    const policyBlock = spoolDeliveryPolicyBlock();
+    if (policyBlock) {
+      return {
+        ok: false,
+        code: policyBlock,
+        attempted: 0,
+        delivered: 0,
+        quarantined: 0,
+        deferred: 0,
+        deadLettered: 0,
+        skipped: 0,
+        errors: 0,
+        results: [],
+      };
+    }
+    const send = typeof options.send === 'function' ? options.send : deliverSpoolEntryToSidecar;
+    const summary = await extractionSpool.deliverPending({
+      ...options,
+      send,
+      ...(Number.isFinite(options.now) ? { now: options.now } : {}),
+    });
+    spoolDeliveryState.lastRunAt = Number.isFinite(options.now) ? options.now : now();
+    spoolDeliveryState.lastSummary = {
+      ok: summary.ok,
+      attempted: summary.attempted,
+      delivered: summary.delivered,
+      quarantined: summary.quarantined,
+      deferred: summary.deferred,
+      deadLettered: summary.deadLettered ?? 0,
+      skipped: summary.skipped,
+      errors: summary.errors,
+    };
+    return summary;
   }
 
   function releaseGateEnabled() {
@@ -2239,18 +2416,20 @@ export function createController(dependencies = {}) {
       refreshToken(true);
       result = await attempt();
     }
-    if (!result.ok && result.status === 401) {
-      markWritesDisabled('runtime_unauthorized');
-    } else if (!result.ok && result.status === 403) {
-      if (requestIsWrite(path, method)) {
-        markWritesPolicyBlocked('runtime_forbidden');
-      } else {
-        stats.writes.readForbidden += 1;
-        noteFailure('runtime_forbidden_read');
+    if (options.isolatedPolicy !== true) {
+      if (!result.ok && result.status === 401) {
+        markWritesDisabled('runtime_unauthorized');
+      } else if (!result.ok && result.status === 403) {
+        if (requestIsWrite(path, method)) {
+          markWritesPolicyBlocked('runtime_forbidden');
+        } else {
+          stats.writes.readForbidden += 1;
+          noteFailure('runtime_forbidden_read');
+        }
+      } else if (result.ok && useAuth && writesDisabled) {
+        // A rotated host token recovered on retry; resume ingest/checkpoint.
+        clearWritesDisabled('request_succeeded');
       }
-    } else if (result.ok && useAuth && writesDisabled) {
-      // A rotated host token recovered on retry; resume ingest/checkpoint.
-      clearWritesDisabled('request_succeeded');
     }
     return result;
   }
@@ -5292,6 +5471,22 @@ export function createController(dependencies = {}) {
     if (active) {
       await ensureContextHook();
       if ((ingestAllowed || checkpointAllowed) && capabilities.events) startEventLoop();
+      if (releaseGateEnabled()
+        && enabled
+        && ingestAllowed
+        && !writesDisabled
+        && !writesPolicyBlocked) {
+        const hasStoredCandidates = extractionSpool.listEntries().some((entry) => (
+          Boolean(entry?.candidatesEncoding && entry?.candidatesHash)
+          || entry?.state === 'candidates_stored'
+        ));
+        if (hasStoredCandidates) {
+          void track(deliverSpool({
+            entryFilter: (entry) => Boolean(entry?.candidatesEncoding && entry?.candidatesHash)
+              || entry?.state === 'candidates_stored',
+          }));
+        }
+      }
     }
     if (!config.runtimeUrlExplicit) scheduleDiscoveryPoll();
   }
@@ -5557,6 +5752,8 @@ export function createController(dependencies = {}) {
     finalizeSession,
     flush: whenIdle,
     whenIdle,
+    deliverSpool,
+    flushSpool: deliverSpool,
     dispose,
     getStatus,
   };

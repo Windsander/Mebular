@@ -392,6 +392,7 @@ export async function startSidecarProcess(options: StartSidecarOptions = {}): Pr
       lifecycle,
       diagnostics,
       autoStartReplayer: false,
+      deletionDataDir: paths.dataDir,
       ...(options.restartReason ? { restartReason: options.restartReason } : {}),
       ...(effectiveDependencies ? { dependencies: effectiveDependencies } : {}),
       now,

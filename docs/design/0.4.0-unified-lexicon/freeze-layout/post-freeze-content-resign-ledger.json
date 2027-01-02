@@ -3,7 +3,7 @@
   "frozenRuntimeCommitSha": "74d09bc7917e5aa86a1c01aae56782c8f65e1791",
   "frozenRuntimeTreeSha": "16406bed283286c311e04d8c60c6ba330c39af3a",
   "frozenModuleManifestFileSha256": "6202ce98142825f8866fc8c8283d2bad274fa0abe55d5ff3a447f1114da5720d",
-  "highestApprovedSliceOrder": 4,
+  "highestApprovedSliceOrder": 5,
   "modifiedFiles": [
     {
       "path": "packages/mcp/src/config.mjs",
@@ -51,6 +51,14 @@
       "approvedSha256": "c52db62244ebf77728dadf3fec59d819ee6ee71d41b9451847f0429536e05be9",
       "slice": "S2",
       "sliceOrder": 3,
+      "scopeKind": "sidecar-ts"
+    },
+    {
+      "path": "packages/memory-runtime/src/sidecar/evidence/tokenizer.ts",
+      "baseSha256AtFrozenRuntime": "771f928141816576b5bae8902bf14a299f4fac705266ee863f6ef57a068f8332",
+      "approvedSha256": "91dcbbd2eb68816b5ef5593fee27031561f64f9d2b834ef465d39d19245da59c",
+      "slice": "PR-4",
+      "sliceOrder": 5,
       "scopeKind": "sidecar-ts"
     },
     {
@@ -118,6 +126,14 @@
       "scopeKind": "sidecar-ts"
     },
     {
+      "path": "packages/memory-runtime/src/sidecar/recall.ts",
+      "baseSha256AtFrozenRuntime": "9c1b6519d0f110843471a9908c9cfd0df2c9082c5ad14ca8d2e97e7e3e6d8ad1",
+      "approvedSha256": "260f9066dba60333ca3003b907cc4f256f8d377eb6121209ffcae7e1404e4ab8",
+      "slice": "PR-4",
+      "sliceOrder": 5,
+      "scopeKind": "sidecar-ts"
+    },
+    {
       "path": "packages/memory-runtime/src/sidecar/runtime/startup.ts",
       "baseSha256AtFrozenRuntime": "f5d2d627a04f790dddc0a11bda3ed75cb3fe1b3d4d9e50fc84719e53b1d5627e",
       "approvedSha256": "23c9ddd89a8b7d4cbe77978ff5c2704a281d4fa02141428947d8f0ce644cbb5e",
@@ -128,17 +144,17 @@
     {
       "path": "packages/memory-runtime/src/sidecar/server.ts",
       "baseSha256AtFrozenRuntime": "87409c5fb625d82c39f7bdf3b6981d138de73384b882cc5ce6c67b7e07e2ca62",
-      "approvedSha256": "4e7629b43d91b27ef7468e9cc2062ae6b44ff7ea9e716b9de8d065458b6b9318",
-      "slice": "S2",
-      "sliceOrder": 3,
+      "approvedSha256": "705220115371b473a67796ee394d95e2a80d0b0ed349d7f0334b24cae13178fe",
+      "slice": "PR-4",
+      "sliceOrder": 5,
       "scopeKind": "sidecar-ts"
     },
     {
       "path": "packages/memory-runtime/src/sidecar/settlement.ts",
       "baseSha256AtFrozenRuntime": "7cff2dd9e397542f9dd533174d5425fba58bd81d4e87ff21fa25bb39cbef3bd2",
-      "approvedSha256": "1b76e10c77f1643b35e66f1d5b66a65ba76ba571cc31b48f7629e83cb0f434ef",
-      "slice": "S2",
-      "sliceOrder": 3,
+      "approvedSha256": "73e26ebcb3a9915386e680cd84676919350fd196951bd5cf37b5872aa100d7b1",
+      "slice": "PR-4",
+      "sliceOrder": 5,
       "scopeKind": "sidecar-ts"
     },
     {
@@ -254,6 +270,24 @@
       "sliceOrder": 3
     },
     {
+      "path": "packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs",
+      "sha256": "f577490a81c845a5b1a7cf7fa3d795347d871e5f6cdb206ecfcd9b7767edd26a",
+      "slice": "PR-4",
+      "sliceOrder": 5
+    },
+    {
+      "path": "packages/memory-runtime/tests/sidecar/evidence-segmenter-port.test.mjs",
+      "sha256": "cd647c19db2c23e418ebf503697f369a7f3a36bebd22bfc1c71e6c233152b3ba",
+      "slice": "PR-4",
+      "sliceOrder": 5
+    },
+    {
+      "path": "packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs",
+      "sha256": "99206e3ddbd4214f8acdf82da6b1842a31ed241031dcc16f37cb53adb9518ab7",
+      "slice": "PR-4",
+      "sliceOrder": 5
+    },
+    {
       "path": "packages/memory-runtime/tests/sidecar/extraction-batch-ledger.test.mjs",
       "sha256": "1028b243453a093b10ebecf96f3e596f5b1e44a5eaca3b79db74b6f6820bebab",
       "slice": "S2",
@@ -264,6 +298,18 @@
       "sha256": "f1845d400cef2f9f858d3e2080dbecc016a35c02aa4a2e9b0fa51eb496940cb9",
       "slice": "S0",
       "sliceOrder": 1
+    },
+    {
+      "path": "tests/integration/memory-extraction-b1/evidence-golden-48.test.mjs",
+      "sha256": "45c9d1fa362851a2126240cbe55350114c0cc7fcd6b7670a1e76332b20696b68",
+      "slice": "PR-4",
+      "sliceOrder": 5
+    },
+    {
+      "path": "tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs",
+      "sha256": "93013869c8721f726287349e52f656e2769116b51ffaa48844f6297ca30735e4",
+      "slice": "PR-4",
+      "sliceOrder": 5
     },
     {
       "path": "tests/integration/w2-deletion/b1-w2-sidecar-e2e.test.mjs",
@@ -324,6 +370,12 @@
       "sha256": "66cec56382faad688254a1d0f761e574da5552770d6afff89e32526636029a04",
       "slice": "S3",
       "sliceOrder": 4
+    },
+    {
+      "path": "tests/opencode-plugin/evidence-local-api-matrix.test.mjs",
+      "sha256": "c9d34eb1f419a77c2da4010bfc4c4b8be3d6738b62da920b98cf011959f1c005",
+      "slice": "PR-4",
+      "sliceOrder": 5
     }
   ]
 }

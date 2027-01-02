@@ -297,11 +297,23 @@ try {
     });
   }
 
-  // ---- S0 P0 overlay ledger / clean-archive negative cases (N01..N20; total cases must stay 35) ----
+  // ---- S0 P0 overlay ledger / clean-archive negative cases + PR-4 cases (N01..N30; total cases must stay 45) ----
   const newCaseBase = path.join(tempRoot, 'new-ledger-cases');
   fs.mkdirSync(newCaseBase, { recursive: true });
   let newCaseCloneSeq = 0;
   const LEDGER_REL = `${FREEZE_DIR}/post-freeze-content-resign-ledger.json`;
+  const PR4_TOUCHED_BASE = [
+    'packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+    'packages/memory-runtime/src/sidecar/recall.ts',
+    'packages/memory-runtime/src/sidecar/server.ts',
+    'packages/memory-runtime/src/sidecar/settlement.ts',
+    'packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs',
+    'packages/memory-runtime/tests/sidecar/evidence-segmenter-port.test.mjs',
+    'packages/memory-runtime/tests/sidecar/evidence-trust-score-matrix.test.mjs',
+    'tests/integration/memory-extraction-b1/evidence-golden-48.test.mjs',
+    'tests/integration/memory-extraction-b1/helpers/evidence-three-arm-harness.mjs',
+    'tests/opencode-plugin/evidence-local-api-matrix.test.mjs',
+  ];
   const makeCaseClone = (label) => {
     newCaseCloneSeq += 1;
     const sub = path.join(newCaseBase, `${String(newCaseCloneSeq).padStart(2, '0')}-${label}`);
@@ -326,12 +338,16 @@ try {
     ledger.modifiedFiles.sort(cmp);
     ledger.addedNonTsFiles.sort(cmp);
   };
-  const setRunnerMatrixCount = (repoDir, count) => {
-    const abs = path.join(repoDir, 'scripts/release/verify-memory-extraction-b1.mjs');
-    const original = fs.readFileSync(abs, 'utf8');
-    const patched = original.replace(/const W2_EXPECTED_MATRIX_COUNT = \d+;/, `const W2_EXPECTED_MATRIX_COUNT = ${count};`);
-    if (patched === original) throw new Error('W2_EXPECTED_MATRIX_COUNT constant not found');
-    fs.writeFileSync(abs, patched, 'utf8');
+  const patchTouchedPaths = (repoDir, paths) => {
+    const sorted = [...new Set(paths)].sort(utf8Compare);
+    const block = `const PR4_TOUCHED_LEDGER_PATHS = Object.freeze([\n${sorted.map((p) => `  "${p}",`).join('\n')}\n]);`;
+    for (const rel of ['scripts/release/verify-memory-extraction-b1.mjs', 'scripts/evidence/freeze-layout-verify.mjs']) {
+      const abs = path.join(repoDir, rel);
+      const original = fs.readFileSync(abs, 'utf8');
+      const patched = original.replace(/const PR4_TOUCHED_LEDGER_PATHS = Object\.freeze\(\[[\s\S]*?\]\);/, block);
+      if (patched === original) throw new Error(`PR4_TOUCHED_LEDGER_PATHS constant not found in ${rel}`);
+      fs.writeFileSync(abs, patched, 'utf8');
+    }
   };
   const setLedgerPinConstants = (repoDir, ledgerSha, opts = {}) => {
     const files = [];
@@ -396,14 +412,14 @@ try {
     git(cwd, ['add', '-A']);
     git(cwd, ['-c', 'user.name=Freeze Negative', '-c', 'user.email=freeze-neg@example.invalid', 'commit', '-q', '-m', message]);
   };
-  const assertProbeBothFail = (label, cwd, expectedCode, opts = {}) => {
+  const assertProbeBothFail = (label, cwd, expectedRunner, expectedVerifier = expectedRunner, opts = {}) => {
     const run = runBothAt(cwd, opts);
     const ok = run.verifier.exitCode !== 0 && run.verifier.verificationFileUnchanged === true
-      && run.verifier.stderrHead.includes(expectedCode)
+      && run.verifier.stderrHead.includes(expectedVerifier)
       && run.runner.exitCode !== 0 && run.runner.manifestWritten === false
-      && run.runner.stderrHead.includes(expectedCode);
+      && run.runner.stderrHead.includes(expectedRunner);
     if (!ok) {
-      throw new Error(`N14/N15 internal probe failed (${label}): expected ${expectedCode}; verifier=${run.verifier.exitCode}/${run.verifier.stderrHead.slice(0, 300)}; runner=${run.runner.exitCode}/${run.runner.stderrHead.slice(0, 300)}`);
+      throw new Error(`N14/N15 internal probe failed (${label}): expected runner=${expectedRunner} verifier=${expectedVerifier}; verifier=${run.verifier.exitCode}/${run.verifier.stderrHead.slice(0, 300)}; runner=${run.runner.exitCode}/${run.runner.stderrHead.slice(0, 300)}`);
     }
   };
   const ledgerCase = (id, label, mutate, expect) => {
@@ -506,22 +522,32 @@ try {
     { verifierStderrIncludes: 'POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH', runnerStderrIncludes: 'POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH' },
   );
 
-  // N07 ledger-scopekind-mismatch-for-path
+  // N07 ledger-scopekind-mismatch-for-path (PR-4: recall.ts entry)
   ledgerCase(
     'ledger-scopekind-mismatch-for-path', 'scopekind-mismatch',
     (ledger) => {
-      ledger.modifiedFiles[0].scopeKind = 'mcp-js';
+      const entry = ledger.modifiedFiles.find((e) => e.path === 'packages/memory-runtime/src/sidecar/recall.ts');
+      if (!entry) throw new Error('N07 recall.ts ledger entry not found');
+      entry.scopeKind = 'mcp-js';
     },
-    { verifierStderrIncludes: 'POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH', runnerStderrIncludes: 'POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH' },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH:packages/memory-runtime/src/sidecar/recall.ts',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_SCOPE_KIND_MISMATCH:packages/memory-runtime/src/sidecar/recall.ts',
+    },
   );
 
-  // N08 ledger-sliceorder-mismatch-or-out-of-range
+  // N08 ledger-sliceorder-mismatch-or-out-of-range (PR-4: tokenizer.ts sliceOrder=4)
   ledgerCase(
     'ledger-sliceorder-mismatch-or-out-of-range', 'sliceorder-mismatch',
     (ledger) => {
-      ledger.modifiedFiles[0].sliceOrder = 2;
+      const entry = ledger.modifiedFiles.find((e) => e.path === 'packages/memory-runtime/src/sidecar/evidence/tokenizer.ts');
+      if (!entry) throw new Error('N08 tokenizer.ts ledger entry not found');
+      entry.sliceOrder = 4;
     },
-    { verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH', runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH' },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+    },
   );
 
   // N09 ledger-duplicate-path-entry
@@ -576,109 +602,99 @@ try {
     { verifierStderrIncludes: 'POST_FREEZE_LEDGER_ADDED_SUFFIX_INVALID', runnerStderrIncludes: 'POST_FREEZE_LEDGER_ADDED_SUFFIX_INVALID' },
   );
 
-  // N14 ledger-added-entry-path-nonexistent-on-disk (+ v3 dueAdded three-way sub-probes a/b/c)
+  // N14 ledger-added-entry-path-nonexistent-on-disk (+ PR-4 dueAdded sub-probes a/b/c)
   {
-    const s1Added = [
-      'packages/mcp/src/capability-ledgers.mjs',
-      'tests/mcp/b1-sync-deletion-guard.test.mjs',
-      'tests/mcp/capability-deletion-reliability.test.mjs',
-    ];
-    // (a) highest=2, early S0 NEW file deleted from disk and ledger → dueAdded three-way identity fails
+    // (a) retained added deleted from disk and ledger → dueAdded required-added-missing
     {
       const clone = makeCaseClone('n14a');
-      for (const rel of s1Added) {
-        const abs = path.join(clone, rel);
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, `// n14a probe ${rel}\n`, 'utf8');
-      }
+      const rel = 'packages/mcp/src/capability-ledgers.mjs';
+      fs.rmSync(path.join(clone, rel), { force: true });
       const ledger = readLedgerAt(clone);
-      ledger.highestApprovedSliceOrder = 2;
-      for (const rel of s1Added) {
-        ledger.addedNonTsFiles.push({ path: rel, sha256: sha256File(path.join(clone, rel)), slice: 'S1', sliceOrder: 2 });
-      }
-      const removedS0 = 'tests/mcp/deletion-ledger-core.test.mjs';
-      fs.rmSync(path.join(clone, removedS0), { force: true });
-      ledger.addedNonTsFiles = ledger.addedNonTsFiles.filter((e) => e.path !== removedS0);
+      ledger.addedNonTsFiles = ledger.addedNonTsFiles.filter((e) => e.path !== rel);
       sortLedgerEntries(ledger);
       const sha = writeLedgerAt(clone, ledger);
       setLedgerPinConstants(clone, sha);
-      setRunnerMatrixCount(clone, 6);
-      assertProbeBothFail('N14a-dueAdded-early-add-then-delete', clone, 'POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH');
+      assertProbeBothFail(
+        'N14a-dueAdded-early-add-then-delete', clone,
+        `POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing:${rel}`,
+      );
     }
-    // (b) highest=1, future sliceOrder=2 allowed path added to ledger (even if disk exists) → sliceOrder>highest / dueAdded
+    // (b) retained added entry wrong slice/table (S3/4 vs S1/2), L_sha synced
     {
       const clone = makeCaseClone('n14b');
       const rel = 'packages/mcp/src/capability-ledgers.mjs';
-      const abs = path.join(clone, rel);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, '// n14b future\n', 'utf8');
       const ledger = readLedgerAt(clone);
-      ledger.addedNonTsFiles.push({ path: rel, sha256: sha256File(abs), slice: 'S1', sliceOrder: 2 });
+      const entry = ledger.addedNonTsFiles.find((e) => e.path === rel);
+      if (!entry) throw new Error('N14b capability-ledgers entry not found');
+      entry.slice = 'S3';
+      entry.sliceOrder = 4;
       sortLedgerEntries(ledger);
       const sha = writeLedgerAt(clone, ledger);
       setLedgerPinConstants(clone, sha);
-      assertProbeBothFail('N14b-future-slice-entry', clone, 'POST_FREEZE_LEDGER_SLICE_MISMATCH');
+      assertProbeBothFail(
+        'N14b-future-slice-entry', clone,
+        `POST_FREEZE_LEDGER_SLICE_MISMATCH:table:${rel}`,
+      );
     }
-    // (c) highest=1, future slice file only on disk (not in ledger) → disk exists set != dueAdded
+    // (c) retained added ledger entry removed while disk keeps file → required-added-missing
     {
       const clone = makeCaseClone('n14c');
-      const rel = 'packages/mcp/src/capability-ledgers.mjs';
-      const abs = path.join(clone, rel);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, '// n14c future disk only\n', 'utf8');
-      assertProbeBothFail('N14c-future-file-disk-only', clone, 'POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH');
+      const rel = 'packages/mcp/src/ledger-jsonl.mjs';
+      const ledger = readLedgerAt(clone);
+      ledger.addedNonTsFiles = ledger.addedNonTsFiles.filter((e) => e.path !== rel);
+      sortLedgerEntries(ledger);
+      const sha = writeLedgerAt(clone, ledger);
+      setLedgerPinConstants(clone, sha);
+      assertProbeBothFail(
+        'N14c-future-file-disk-only', clone,
+        `POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing:${rel}`,
+      );
     }
-    // Main record: future sliceOrder entry in ledger (representative, both ends fail)
+    // Main record: retained added deleted from disk while ledger keeps entry
     ledgerCase(
-      'ledger-added-entry-path-nonexistent-on-disk', 'added-future',
-      (ledger) => {
-        ledger.addedNonTsFiles.push({
-          path: 'packages/mcp/src/capability-ledgers.mjs', sha256: 'b'.repeat(64), slice: 'S1', sliceOrder: 2,
-        });
+      'ledger-added-entry-path-nonexistent-on-disk', 'added-missing-on-disk',
+      (ledger, clone) => {
+        fs.rmSync(path.join(clone, 'packages/mcp/src/deletion-origin-v2.mjs'), { force: true });
       },
-      { verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH', runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH' },
+      {
+        verifierStderrIncludes: 'POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing-on-disk:packages/mcp/src/deletion-origin-v2.mjs',
+        runnerStderrIncludes: 'POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing-on-disk:packages/mcp/src/deletion-origin-v2.mjs',
+      },
     );
   }
 
-  // N15 ledger-stale-unmodified-modified-entry-preauth (+ v3 runner highest-order binding sub-probe)
+  // N15 ledger-stale-unmodified-modified-entry-preauth (+ PR-4 highest-order/stale sub-probes)
   {
-    // Runner-specific probe: highestApprovedSliceOrder=2 mismatches S0 W2_EXPECTED_MATRIX_COUNT=3 → expected=1
+    // PR-4 highest-order subprobe: highest=4 → runner expected=5 actual=4; verifier order-exceeds-highest prefix
     {
       const clone = makeCaseClone('n15-highest');
       const ledger = readLedgerAt(clone);
-      ledger.highestApprovedSliceOrder = 2;
-      const sha = writeLedgerAt(clone, ledger);
-      setLedgerPinConstants(clone, sha, { verifier: false });
-      const manifestOut = path.join(tempRoot, 'n15-highest-runner-manifest.json');
-      const runner = runRunnerAt(clone, manifestOut);
-      try { fs.rmSync(manifestOut, { force: true }); } catch { /* ignore */ }
-      const ok = runner.status !== 0 && runner.manifestWritten === false
-        && String(runner.stderr || '').includes('POST_FREEZE_LEDGER_HIGHEST_ORDER_MISMATCH');
-      if (!ok) throw new Error(`N15 highest-order subprobe failed: status=${runner.status} written=${runner.manifestWritten} stderr=${String(runner.stderr).slice(0, 400)}`);
-    }
-    // Pre-probe: stale unmodified modified entry pre-auth under highest=2 hits modified exact-set identity on both ends
-    {
-      const clone = makeCaseClone('n15-stale');
-      const ledger = readLedgerAt(clone);
-      ledger.highestApprovedSliceOrder = 2;
-      ledger.modifiedFiles.push({
-        path: 'src/mebular.ts',
-        baseSha256AtFrozenRuntime: '0872a2efae844c743a712f9cc2595d5e340008c4c363de3bf3b29ca9f3708422',
-        approvedSha256: 'f'.repeat(64), slice: 'S1', sliceOrder: 2, scopeKind: 'core-ts',
-      });
-      sortLedgerEntries(ledger);
+      ledger.highestApprovedSliceOrder = 4;
       const sha = writeLedgerAt(clone, ledger);
       setLedgerPinConstants(clone, sha);
-      setRunnerMatrixCount(clone, 6);
-      assertProbeBothFail('N15-stale-unmodified-modified-entry', clone, 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH');
+      assertProbeBothFail(
+        'N15-highest-order-binding', clone,
+        'POST_FREEZE_LEDGER_HIGHEST_ORDER_MISMATCH: expected=5 actual=4',
+        'POST_FREEZE_LEDGER_SLICE_MISMATCH:order-exceeds-highest',
+      );
     }
-    // Main record: entry.sliceOrder>highest (representative, both ends fail)
+    // Stale unmodified modified entry preauth: restore disk config.mjs to frozen base bytes
+    {
+      const clone = makeCaseClone('n15-stale');
+      const baseBytes = git(clone, ['show', '74d09bc7917e5aa86a1c01aae56782c8f65e1791:packages/mcp/src/config.mjs']);
+      fs.writeFileSync(path.join(clone, 'packages/mcp/src/config.mjs'), baseBytes, 'utf8');
+      assertProbeBothFail(
+        'N15-stale-unmodified-modified-entry', clone,
+        'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH',
+      );
+    }
+    // Main record: remove config.mjs modified entry while disk still deviates
     ledgerCase(
       'ledger-stale-unmodified-modified-entry-preauth', 'stale-modified',
       (ledger) => {
-        ledger.modifiedFiles[0].sliceOrder = 2;
+        ledger.modifiedFiles = ledger.modifiedFiles.filter((e) => e.path !== 'packages/mcp/src/config.mjs');
       },
-      { verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH', runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH' },
+      { verifierStderrIncludes: 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH', runnerStderrIncludes: 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH' },
     );
   }
 
@@ -694,8 +710,8 @@ try {
       'history-modification-of-ledger-pinned-mcp-file-no-ledger-update: modify ledger-pinned mcp file without updating ledger',
       run,
       {
-        verifierStderrIncludes: 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH',
-        runnerStderrIncludes: 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH',
+        verifierStderrIncludes: 'POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:packages/mcp/src/config.mjs',
+        runnerStderrIncludes: 'POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:packages/mcp/src/config.mjs',
       },
     );
   }
@@ -716,8 +732,8 @@ try {
       'clean-archive-committed-modification-of-sync-or-other-check11-file: committed modification of sync file in clean archive (no ledger update)',
       run,
       {
-        verifierStderrIncludes: 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH',
-        runnerStderrIncludes: 'POST_FREEZE_LEDGER_MOD_IDENTITY_MISMATCH',
+        verifierStderrIncludes: 'POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:src/sync/apply.ts',
+        runnerStderrIncludes: 'POST_FREEZE_LEDGER_APPROVED_SHA_MISMATCH:src/sync/apply.ts',
       },
     );
   }
@@ -828,6 +844,169 @@ try {
     });
   }
 
+  // ---- PR-4 N21..N30 (frozen IDs; dual-end unique expectations) ----
+  // N21 pr4-flag-highest-order-mismatch: highest=2
+  ledgerCase(
+    'pr4-flag-highest-order-mismatch', 'n21-highest',
+    (ledger) => {
+      ledger.highestApprovedSliceOrder = 2;
+    },
+    {
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_HIGHEST_ORDER_MISMATCH: expected=5 actual=2',
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:order-exceeds-highest',
+    },
+  );
+
+  // N22 pr4-touched-missing-entry: add non-ledger main.ts to both touched lists
+  {
+    const clone = makeCaseClone('n22');
+    patchTouchedPaths(clone, [...PR4_TOUCHED_BASE, 'packages/memory-runtime/src/sidecar/main.ts']);
+    const run = runBothAt(clone);
+    recordTamperCase(
+      'pr4-touched-missing-entry', 'pr4-touched',
+      'pr4-touched-missing-entry: add packages/memory-runtime/src/sidecar/main.ts to dual PR4_TOUCHED_LEDGER_PATHS (sorted)',
+      run,
+      {
+        verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-missing-entry:packages/memory-runtime/src/sidecar/main.ts',
+        runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-missing-entry:packages/memory-runtime/src/sidecar/main.ts',
+      },
+    );
+  }
+
+  // N23 pr4-touched-wrong-label-settlement: settlement.ts slice S1/2 (still touched)
+  ledgerCase(
+    'pr4-touched-wrong-label-settlement', 'n23-settlement-label',
+    (ledger) => {
+      const entry = ledger.modifiedFiles.find((e) => e.path === 'packages/memory-runtime/src/sidecar/settlement.ts');
+      if (!entry) throw new Error('N23 settlement.ts ledger entry not found');
+      entry.slice = 'S1';
+      entry.sliceOrder = 2;
+    },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/src/sidecar/settlement.ts',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/src/sidecar/settlement.ts',
+    },
+  );
+
+  // N24 pr4-new-host-base-sha-mismatch: tokenizer.ts base sha 0*64
+  ledgerCase(
+    'pr4-new-host-base-sha-mismatch', 'n24-base-sha',
+    (ledger) => {
+      const entry = ledger.modifiedFiles.find((e) => e.path === 'packages/memory-runtime/src/sidecar/evidence/tokenizer.ts');
+      if (!entry) throw new Error('N24 tokenizer.ts ledger entry not found');
+      entry.baseSha256AtFrozenRuntime = '0'.repeat(64);
+    },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_BASE_SHA_MISMATCH:packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_BASE_SHA_MISMATCH:packages/memory-runtime/src/sidecar/evidence/tokenizer.ts',
+    },
+  );
+
+  // N25 pr4-new-test-added-missing-scheme-a: remove added entry + remove path from dual touched list
+  {
+    const clone = makeCaseClone('n25');
+    const rel = 'packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs';
+    const ledger = readLedgerAt(clone);
+    ledger.addedNonTsFiles = ledger.addedNonTsFiles.filter((e) => e.path !== rel);
+    sortLedgerEntries(ledger);
+    const sha = writeLedgerAt(clone, ledger);
+    patchTouchedPaths(clone, PR4_TOUCHED_BASE.filter((p) => p !== rel));
+    setLedgerPinConstants(clone, sha);
+    const run = runBothAt(clone);
+    recordTamperCase(
+      'pr4-new-test-added-missing-scheme-a', 'pr4-added-identity',
+      'pr4-new-test-added-missing-scheme-a: remove new test added entry + remove from dual PR4_TOUCHED (scheme a)',
+      run,
+      {
+        verifierStderrIncludes: `POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing:${rel}`,
+        runnerStderrIncludes: `POST_FREEZE_LEDGER_ADDED_IDENTITY_MISMATCH:required-added-missing:${rel}`,
+      },
+    );
+  }
+
+  // N26 pr4-new-test-wrong-slice: new test entry S3/4 (still touched)
+  ledgerCase(
+    'pr4-new-test-wrong-slice', 'n26-test-slice',
+    (ledger) => {
+      const entry = ledger.addedNonTsFiles.find((e) => e.path === 'packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs');
+      if (!entry) throw new Error('N26 new test ledger entry not found');
+      entry.slice = 'S3';
+      entry.sliceOrder = 4;
+    },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/tests/sidecar/evidence-observability-metrics.test.mjs',
+    },
+  );
+
+  // N27 pr4-w2-touched-wrong-slice: server.ts S2/3 (still touched)
+  ledgerCase(
+    'pr4-w2-touched-wrong-slice', 'n27-server-slice',
+    (ledger) => {
+      const entry = ledger.modifiedFiles.find((e) => e.path === 'packages/memory-runtime/src/sidecar/server.ts');
+      if (!entry) throw new Error('N27 server.ts ledger entry not found');
+      entry.slice = 'S2';
+      entry.sliceOrder = 3;
+    },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/src/sidecar/server.ts',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_SLICE_MISMATCH:pr4-touched-label:packages/memory-runtime/src/sidecar/server.ts',
+    },
+  );
+
+  // N28 pr4-untracked-new-non-ts-file
+  {
+    const clone = makeCaseClone('n28');
+    const rel = 'packages/mcp/src/evil-pr4-extra.mjs';
+    fs.writeFileSync(path.join(clone, rel), '// n28 untracked extra\n', 'utf8');
+    const run = runBothAt(clone);
+    recordTamperCase(
+      'pr4-untracked-new-non-ts-file', 'pr4-untracked',
+      'pr4-untracked-new-non-ts-file: add untracked unauthorized packages/mcp/src/evil-pr4-extra.mjs',
+      run,
+      {
+        verifierStderrIncludes: `POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:${rel}`,
+        runnerStderrIncludes: 'W1 diff scope violates 17-file whitelist / W2_BASE_NON_AUTHORIZED_TREE_SHA256_MISMATCH',
+      },
+    );
+  }
+
+  // N29 pr4-new-runtime-ts-file
+  {
+    const clone = makeCaseClone('n29');
+    const rel = 'packages/memory-runtime/src/sidecar/evil-pr4-unlisted.ts';
+    fs.writeFileSync(path.join(clone, rel), 'export const evil = 1;\n', 'utf8');
+    const run = runBothAt(clone);
+    recordTamperCase(
+      'pr4-new-runtime-ts-file', 'pr4-unlisted-ts',
+      'pr4-new-runtime-ts-file: add untracked unauthorized packages/memory-runtime/src/sidecar/evil-pr4-unlisted.ts',
+      run,
+      {
+        verifierStderrIncludes: `POST_FREEZE_UNLEDGERED_OR_DELETED_DIFF_PATH:${rel}`,
+        runnerStderrIncludes: 'W1 diff scope violates 17-file whitelist / W2_BASE_NON_AUTHORIZED_TREE_SHA256_MISMATCH',
+      },
+    );
+  }
+
+  // N30 pr4-forbidden-path-in-ledger: append trust-score.ts then UTF-8 sort before L_sha sync
+  ledgerCase(
+    'pr4-forbidden-path-in-ledger', 'n30-forbidden',
+    (ledger) => {
+      ledger.modifiedFiles.push({
+        path: 'packages/memory-runtime/src/sidecar/trust-score.ts',
+        baseSha256AtFrozenRuntime: '0'.repeat(64),
+        approvedSha256: '1'.repeat(64),
+        slice: 'S2',
+        sliceOrder: 3,
+        scopeKind: 'sidecar-ts',
+      });
+    },
+    {
+      verifierStderrIncludes: 'POST_FREEZE_LEDGER_FORBIDDEN_PATH:packages/memory-runtime/src/sidecar/trust-score.ts',
+      runnerStderrIncludes: 'POST_FREEZE_LEDGER_FORBIDDEN_PATH:packages/memory-runtime/src/sidecar/trust-score.ts',
+    },
+  );
+
   const passedCases = cases.filter((c) => c.pass).length;
   const report = {
     schemaVersion: 'freeze-layout-negative-cases-v1',
@@ -839,7 +1018,7 @@ try {
     runnerScript: 'scripts/release/verify-memory-extraction-b1.mjs',
     verifierScript: 'scripts/evidence/freeze-layout-verify.mjs',
     verifierMode: 'default-read-only-fail-closed (no --write; committed verification file must stay byte-unchanged under tamper)',
-    note: 'Reproducible G1 negative-case evidence run in temporary shared clone; original tree is untouched except writing this evidence JSON. Covers P1-1 external w2 item2/3/5/6/8 + top-level tamper, P1-2 committed verification JSON pass/checks/K/manifest-sha/check-pass tamper (runner + default verifier fail-closed, no overwrite), P2-2 missing git history and sidecarRootTsFiles duplicate path with recomputed self hash; S0 adds 20 P0 overlay ledger and clean-archive negative cases (N01-N20).',
+    note: 'Reproducible G1 negative-case evidence run in temporary shared clone; original tree is untouched except writing this evidence JSON. Covers P1-1 external w2 item2/3/5/6/8 + top-level tamper, P1-2 committed verification JSON pass/checks/K/manifest-sha/check-pass tamper (runner + default verifier fail-closed, no overwrite), P2-2 missing git history and sidecarRootTsFiles duplicate path with recomputed self hash; S0 adds 20 P0 overlay ledger and clean-archive negative cases (N01-N20); PR-4 adapts the P_PR4 baseline and adds N21-N30 (total 45 cases).',
     cases,
   };
   fs.mkdirSync(path.join(ROOT, FREEZE_DIR), { recursive: true });

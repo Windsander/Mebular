@@ -43,7 +43,17 @@ import {
   type RecallHttpResult,
   type RecallResponse,
 } from './recall.js';
-import type { SidecarStatusDetails, SidecarStatusSnapshot } from './server.js';
+import type {
+  EvidenceObjectErrorCode,
+  EvidenceObjectKindOp,
+  EvidenceObjectStatusBucket,
+  EvidenceObjectWriteFailureDisposition,
+  EvidenceObjectWriteFailureEntry,
+  EvidenceObjectWriteFailureStage,
+  EvidenceObservabilityMetrics,
+  SidecarStatusDetails,
+  SidecarStatusSnapshot,
+} from './server.js';
 
 export interface SettlementIdentity {
   cloudId: string | null;
@@ -181,6 +191,244 @@ export function outboxOperationOf(item: OutboxItem): OutboxOperationName {
     if (bodyKind === 'self_record') return 'self';
   }
   return 'other';
+}
+
+interface EvidenceObservabilityMetricsInput {
+  ingest: {
+    ingested: number;
+    settled: number;
+    failed: number;
+    queued: number;
+    finalizePending: number;
+    finalizeExhausted: number;
+    degraded: boolean;
+  };
+  recall: {
+    recalls: number;
+    contexts: number;
+    feedback: number;
+    silent: number;
+    traceWrites: number;
+    provenanceExplicitFloorSuppressed: number;
+    degraded: boolean;
+  };
+  objects: {
+    compacts: number;
+    checkpoints: number;
+    selfRecords: number;
+    queued: number;
+    failed: number;
+    degraded: boolean;
+  };
+  outbox: {
+    activeItems: readonly OutboxItem[];
+    deadItems: readonly OutboxItem[];
+  };
+}
+
+const EVIDENCE_OBJECT_KIND_OP_KEYS: readonly EvidenceObjectKindOp[] = Object.freeze([
+  'record', 'detail', 'compact', 'checkpoint', 'self', 'other',
+]);
+const EVIDENCE_OBJECT_ERROR_CODE_KEYS: readonly EvidenceObjectErrorCode[] = Object.freeze([
+  'validation_failed', 'invalid_request', 'provenance_authority_required',
+  'provenance_formula_mismatch', 'domain_mismatch', 'revision_mismatch',
+  'checkpoint_lease_held', 'quota_evicted', 'mode_mismatch',
+  'capability_unavailable', 'timeout', 'network_error',
+  'payload_too_large', 'internal', 'other',
+]);
+const EVIDENCE_OBJECT_STATUS_BUCKET_KEYS: readonly EvidenceObjectStatusBucket[] = Object.freeze([
+  '0', '400', '401', '403', '404', '409', '413', '422', '429', '5xx', 'other',
+]);
+const EVIDENCE_OBJECT_KNOWN_ERROR_CODES = new Set<string>([
+  'validation_failed', 'invalid_request', 'provenance_authority_required',
+  'provenance_formula_mismatch', 'domain_mismatch', 'revision_mismatch',
+  'checkpoint_lease_held', 'quota_evicted', 'mode_mismatch',
+  'capability_unavailable', 'timeout', 'network_error',
+  'payload_too_large', 'internal',
+]);
+
+function isMetricsPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function throwInvalidMetricsInput(): never {
+  throw new TypeError('evidence-observability-metrics-input-invalid');
+}
+
+function emptyEvidenceCounts<K extends string>(keys: readonly K[]): Record<K, number> {
+  const out = {} as Record<K, number>;
+  for (const key of keys) out[key] = 0;
+  return out;
+}
+
+function mapEvidenceObjectErrorCode(code: unknown): EvidenceObjectErrorCode {
+  if (typeof code === 'string' && EVIDENCE_OBJECT_KNOWN_ERROR_CODES.has(code)) {
+    return code as EvidenceObjectErrorCode;
+  }
+  return 'other';
+}
+
+function mapEvidenceObjectStatusBucket(status: unknown): EvidenceObjectStatusBucket {
+  if (typeof status !== 'number' || !Number.isSafeInteger(status)) return 'other';
+  if (status === 0) return '0';
+  if (status === 400 || status === 401 || status === 403 || status === 404
+    || status === 409 || status === 413 || status === 422 || status === 429) {
+    return String(status) as EvidenceObjectStatusBucket;
+  }
+  if (status >= 500 && status <= 599) return '5xx';
+  return 'other';
+}
+
+function mapEvidenceObjectFailureStage(stage: unknown): EvidenceObjectWriteFailureStage {
+  if (stage === 'enqueue' || stage === 'replay' || stage === 'settle'
+    || stage === 'finalize' || stage === 'readback') {
+    return stage;
+  }
+  return 'other';
+}
+
+function mapEvidenceObjectFailureDisposition(disposition: unknown): EvidenceObjectWriteFailureDisposition {
+  if (disposition === 'conflict' || disposition === 'retryable'
+    || disposition === 'permanent' || disposition === 'ambiguous') {
+    return disposition;
+  }
+  return 'other';
+}
+
+function evidenceFailureEntryForDeadItem(item: OutboxItem): EvidenceObjectWriteFailureEntry {
+  const failure = item.lastFailure;
+  const kindOp: EvidenceObjectKindOp = outboxOperationOf(item);
+  const errorCode = mapEvidenceObjectErrorCode(
+    failure?.code ?? item.error ?? item.lastError ?? 'unknown',
+  );
+  const status = mapEvidenceObjectStatusBucket(failure?.status);
+  const rawAt = failure?.at ?? item.deadAt ?? item.lastAttemptAt ?? item.createdAt;
+  const at = typeof rawAt === 'number' && Number.isSafeInteger(rawAt) && rawAt >= 0 ? rawAt : 0;
+  const entry: EvidenceObjectWriteFailureEntry = { at, kindOp, errorCode, status };
+  if (failure?.stage !== undefined && failure?.stage !== null) {
+    entry.stage = mapEvidenceObjectFailureStage(failure.stage);
+  }
+  if (failure?.disposition !== undefined && failure?.disposition !== null) {
+    entry.disposition = mapEvidenceObjectFailureDisposition(failure.disposition);
+  }
+  return entry;
+}
+
+function evidenceMetricsSlotBudget(metrics: EvidenceObservabilityMetrics): number {
+  return 4
+    + Object.keys(metrics.eventCounters).length
+    + Object.keys(metrics.objectWriteFailures).length
+    + Object.keys(metrics.objectWriteFailures.byKindOp).length
+    + Object.keys(metrics.objectWriteFailures.byErrorCode).length
+    + Object.keys(metrics.objectWriteFailures.byStatus).length
+    + metrics.objectWriteFailures.last.length;
+}
+
+function requireMetricsCount(group: Record<string, unknown>, field: string): number {
+  const value = group[field];
+  if (!isNonNegativeSafeInt(value)) throwInvalidMetricsInput();
+  return value;
+}
+
+export function aggregateEvidenceObservabilityMetrics(
+  input: EvidenceObservabilityMetricsInput,
+): EvidenceObservabilityMetrics {
+  if (!isMetricsPlainObject(input as unknown)) throwInvalidMetricsInput();
+  const raw = input as unknown as Record<string, unknown>;
+  const rawIngest = raw.ingest;
+  const rawRecall = raw.recall;
+  const rawObjects = raw.objects;
+  const rawOutbox = raw.outbox;
+  if (!isMetricsPlainObject(rawIngest) || !isMetricsPlainObject(rawRecall)
+    || !isMetricsPlainObject(rawObjects) || !isMetricsPlainObject(rawOutbox)) {
+    throwInvalidMetricsInput();
+  }
+  if (typeof rawIngest.degraded !== 'boolean'
+    || typeof rawRecall.degraded !== 'boolean'
+    || typeof rawObjects.degraded !== 'boolean') {
+    throwInvalidMetricsInput();
+  }
+  const ingest = {
+    ingested: requireMetricsCount(rawIngest, 'ingested'),
+    settled: requireMetricsCount(rawIngest, 'settled'),
+    failed: requireMetricsCount(rawIngest, 'failed'),
+    queued: requireMetricsCount(rawIngest, 'queued'),
+    finalizePending: requireMetricsCount(rawIngest, 'finalizePending'),
+    finalizeExhausted: requireMetricsCount(rawIngest, 'finalizeExhausted'),
+  };
+  const recall = {
+    recalls: requireMetricsCount(rawRecall, 'recalls'),
+    contexts: requireMetricsCount(rawRecall, 'contexts'),
+    feedback: requireMetricsCount(rawRecall, 'feedback'),
+    silent: requireMetricsCount(rawRecall, 'silent'),
+    traceWrites: requireMetricsCount(rawRecall, 'traceWrites'),
+    provenanceExplicitFloorSuppressed: requireMetricsCount(rawRecall, 'provenanceExplicitFloorSuppressed'),
+  };
+  const objects = {
+    compacts: requireMetricsCount(rawObjects, 'compacts'),
+    checkpoints: requireMetricsCount(rawObjects, 'checkpoints'),
+    selfRecords: requireMetricsCount(rawObjects, 'selfRecords'),
+    queued: requireMetricsCount(rawObjects, 'queued'),
+    failed: requireMetricsCount(rawObjects, 'failed'),
+  };
+  const activeItems = rawOutbox.activeItems;
+  const deadItems = rawOutbox.deadItems;
+  if (!Array.isArray(activeItems) || !Array.isArray(deadItems)) throwInvalidMetricsInput();
+  if (!activeItems.every((item) => isMetricsPlainObject(item))) throwInvalidMetricsInput();
+  if (!deadItems.every((item) => isMetricsPlainObject(item))) throwInvalidMetricsInput();
+  const dead = deadItems as unknown as readonly OutboxItem[];
+  const entries = dead.map((item, index) => ({
+    entry: evidenceFailureEntryForDeadItem(item),
+    index,
+  }));
+  const byKindOp = emptyEvidenceCounts(EVIDENCE_OBJECT_KIND_OP_KEYS);
+  const byErrorCode = emptyEvidenceCounts(EVIDENCE_OBJECT_ERROR_CODE_KEYS);
+  const byStatus = emptyEvidenceCounts(EVIDENCE_OBJECT_STATUS_BUCKET_KEYS);
+  for (const { entry } of entries) {
+    byKindOp[entry.kindOp] += 1;
+    byErrorCode[entry.errorCode] += 1;
+    byStatus[entry.status] += 1;
+  }
+  const sortedEntries = [...entries].sort((left, right) => (
+    (right.entry.at - left.entry.at) || (left.index - right.index)
+  ));
+  const last = sortedEntries.slice(0, 8).map(({ entry }) => entry);
+  const metrics: EvidenceObservabilityMetrics = {
+    schemaVersion: 1,
+    metricsVersion: 'evidence-observability-v1',
+    eventCounters: {
+      'ingest.accepted': ingest.ingested,
+      'ingest.settled': ingest.settled,
+      'ingest.failed': ingest.failed,
+      'ingest.queued': ingest.queued,
+      'recall.recalls': recall.recalls,
+      'recall.contexts': recall.contexts,
+      'recall.feedback': recall.feedback,
+      'recall.silent': recall.silent,
+      'outbox.active': activeItems.length,
+      'outbox.dead': deadItems.length,
+      'object.compacts': objects.compacts,
+      'object.checkpoints': objects.checkpoints,
+      'object.self_records': objects.selfRecords,
+      'trust.remote_explicit_floor_suppressed': recall.provenanceExplicitFloorSuppressed,
+      other: 0,
+    },
+    objectWriteFailures: {
+      total: deadItems.length,
+      byKindOp,
+      byErrorCode,
+      byStatus,
+      last,
+    },
+  };
+  if (evidenceMetricsSlotBudget(metrics) > 64 || metrics.objectWriteFailures.last.length > 8) {
+    throw new Error('evidence-observability-metrics-slot-budget-exceeded');
+  }
+  return metrics;
 }
 
 function itemFailure(item: OutboxItem): {
@@ -1034,6 +1282,36 @@ export class SettlementRuntime {
       ambiguous: outboxDiagnostics.ambiguous,
       ...base.outbox,
     };
+    const metricsInput: EvidenceObservabilityMetricsInput = {
+      ingest: {
+        ingested: ingest.ingested,
+        settled: ingest.settled,
+        failed: ingest.failed,
+        queued: ingest.queued,
+        finalizePending: ingest.finalizePending,
+        finalizeExhausted: ingest.finalizeExhausted,
+        degraded: ingest.degraded,
+      },
+      recall: {
+        recalls: recall.recalls,
+        contexts: recall.contexts,
+        feedback: recall.feedback,
+        silent: recall.silent,
+        traceWrites: recall.traceWrites,
+        provenanceExplicitFloorSuppressed: recall.provenanceExplicitFloorSuppressed,
+        degraded: recall.degraded,
+      },
+      objects: {
+        compacts: objects.compacts,
+        checkpoints: objects.checkpoints,
+        selfRecords: objects.selfRecords,
+        queued: objects.queued,
+        failed: objects.failed,
+        degraded: objects.degraded,
+      },
+      outbox: { activeItems, deadItems },
+    };
+    const metrics = aggregateEvidenceObservabilityMetrics(metricsInput);
     return {
       ...base,
       counts: {
@@ -1067,6 +1345,7 @@ export class SettlementRuntime {
         lastError: this.policyStore?.lastError ?? null,
         planner: { last: recall.lastPlanner, queue: recall.plannerQueue },
       },
+      metrics,
     };
   }
 }

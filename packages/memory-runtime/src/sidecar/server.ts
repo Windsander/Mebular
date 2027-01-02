@@ -232,6 +232,47 @@ export interface SidecarOutboxAmbiguousView {
   };
 }
 
+export type EvidenceObservabilityEvent =
+  | 'ingest.accepted' | 'ingest.settled' | 'ingest.failed' | 'ingest.queued'
+  | 'recall.recalls' | 'recall.contexts' | 'recall.feedback' | 'recall.silent'
+  | 'outbox.active' | 'outbox.dead'
+  | 'object.compacts' | 'object.checkpoints' | 'object.self_records'
+  | 'trust.remote_explicit_floor_suppressed' | 'other';
+
+export type EvidenceObjectKindOp = 'record' | 'detail' | 'compact' | 'checkpoint' | 'self' | 'other';
+export type EvidenceObjectErrorCode =
+  | 'validation_failed' | 'invalid_request' | 'provenance_authority_required'
+  | 'provenance_formula_mismatch' | 'domain_mismatch' | 'revision_mismatch'
+  | 'checkpoint_lease_held' | 'quota_evicted' | 'mode_mismatch'
+  | 'capability_unavailable' | 'timeout' | 'network_error'
+  | 'payload_too_large' | 'internal' | 'other';
+export type EvidenceObjectStatusBucket =
+  | '0' | '400' | '401' | '403' | '404' | '409' | '413' | '422' | '429' | '5xx' | 'other';
+export type EvidenceObjectWriteFailureStage = 'enqueue' | 'replay' | 'settle' | 'finalize' | 'readback' | 'other';
+export type EvidenceObjectWriteFailureDisposition = 'conflict' | 'retryable' | 'permanent' | 'ambiguous' | 'other';
+
+export interface EvidenceObjectWriteFailureEntry {
+  at: number;
+  kindOp: EvidenceObjectKindOp;
+  errorCode: EvidenceObjectErrorCode;
+  status: EvidenceObjectStatusBucket;
+  stage?: EvidenceObjectWriteFailureStage;
+  disposition?: EvidenceObjectWriteFailureDisposition;
+}
+
+export interface EvidenceObservabilityMetrics {
+  schemaVersion: 1;
+  metricsVersion: 'evidence-observability-v1';
+  eventCounters: Record<EvidenceObservabilityEvent, number>;
+  objectWriteFailures: {
+    total: number;
+    byKindOp: Record<EvidenceObjectKindOp, number>;
+    byErrorCode: Record<EvidenceObjectErrorCode, number>;
+    byStatus: Record<EvidenceObjectStatusBucket, number>;
+    last: EvidenceObjectWriteFailureEntry[];
+  };
+}
+
 export interface SidecarStatusLimits {
   maxChunkBytes: number;
   maxContextTokens: number;
@@ -347,6 +388,8 @@ export interface SidecarStatusSnapshot {
   };
   /** 模型安装/引擎/推荐状态；不包含 token/path。 */
   inference?: InferenceStatusView;
+  /** PR-4 B1b additive 可观测指标；闭枚举计数，不含自由文本。 */
+  metrics?: EvidenceObservabilityMetrics;
 }
 
 export interface SidecarStatus extends SidecarStatusSnapshot {

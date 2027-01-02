@@ -592,6 +592,7 @@ export interface RecallStatsSnapshot {
   feedback: number;
   silent: number;
   traceWrites: number;
+  provenanceExplicitFloorSuppressed: number;
   degraded: boolean;
   lastError: { code: string; message: string; at: number } | null;
   /** 0.4.0 最近一次介入 planner 诊断；只含枚举/计时/model id。 */
@@ -1227,16 +1228,23 @@ function normalizeContentHash(value: unknown): string | null {
   return text.startsWith('sha256:') ? text.slice('sha256:'.length) : text;
 }
 
+function provenanceConfirmationForLegacyTrust(raw: Record<string, unknown>): string | null {
+  if (typeof raw.provenanceOrigin === 'string' && raw.provenanceOrigin.length > 0) return null;
+  return asString(raw.confirmation);
+}
+
+function hasStoredTrustScore(raw: Record<string, unknown>): boolean {
+  return typeof raw.trustScore === 'string' && Number.isFinite(Number(raw.trustScore));
+}
+
 function recordBaseScoreForB1(record: Record<string, unknown>, kind: string): number {
   const raw = isObject(record.provenance) ? record.provenance : {};
   const stored = typeof raw.trustScore === 'string' ? Number(raw.trustScore) : NaN;
   if (Number.isFinite(stored)) return stored;
   const legacy = computeLegacyTrustScore({
     kind,
-    // Remote metadata never grants a local explicit floor.
-    confirmation: raw.provenanceOrigin === 'remote'
-      ? null
-      : (typeof raw.confirmation === 'string' ? raw.confirmation : null),
+    // Any non-empty legacy provenance origin never grants a local explicit floor.
+    confirmation: provenanceConfirmationForLegacyTrust(raw),
     legacy: record.legacy === true,
   });
   return Number(legacy);
@@ -1279,7 +1287,7 @@ function confidenceOf(
   // explicit floor applies only to trusted legacy provenance confirmation,
   // never to stripped imports.
   const rawProvenance = isObject(record.provenance) ? record.provenance : {};
-  const confirmation = asString(rawProvenance.confirmation);
+  const confirmation = provenanceConfirmationForLegacyTrust(rawProvenance);
   const frozen = Number(computeLegacyTrustScore({
     kind,
     confirmation,
@@ -1814,6 +1822,7 @@ export class RecallService {
   private feedback = 0;
   private silent = 0;
   private traceWrites = 0;
+  private provenanceExplicitFloorSuppressed = 0;
   private degraded = false;
   private lastError: RecallStatsSnapshot['lastError'] = null;
 
@@ -1866,11 +1875,22 @@ export class RecallService {
       feedback: this.feedback,
       silent: this.silent,
       traceWrites: this.traceWrites,
+      provenanceExplicitFloorSuppressed: this.provenanceExplicitFloorSuppressed,
       degraded: this.degraded,
       lastError: this.lastError ? { ...this.lastError } : null,
       lastPlanner: this.lastPlanner ? { ...this.lastPlanner } : null,
       plannerQueue: this.plannerQueue.metrics(),
     };
+  }
+
+  private noteProvenanceExplicitFloorSuppressed(record: Record<string, unknown>): void {
+    const raw = isObject(record.provenance) ? record.provenance : {};
+    if (hasStoredTrustScore(raw)) return;
+    const confirmation = asString(raw.confirmation);
+    const origin = raw.provenanceOrigin;
+    if (confirmation === 'explicit' && typeof origin === 'string' && origin.length > 0) {
+      this.provenanceExplicitFloorSuppressed += 1;
+    }
   }
 
   setPolicy(policy: SidecarPolicy | null): void {
@@ -4353,6 +4373,7 @@ export class RecallService {
       let detailIds: string[];
       let b1Projection: Awaited<ReturnType<RecallService['projectB1Record']>> | null = null;
       if (b1Record) {
+        this.noteProvenanceExplicitFloorSuppressed(record);
         b1Projection = await this.projectB1Record(record, domain, cue, stale, kind, warnings);
         confidence = Math.min(0.99, Math.max(0.05, Number(b1Projection.effectiveTrustScore)));
         if (!Number.isFinite(confidence)) confidence = 0.5;
@@ -4368,6 +4389,7 @@ export class RecallService {
         detailIds = b1Projection.detailIds;
       } else if (b1UnicodeBlocked) {
         // Runtime Unicode gate mismatch/unverifiable: fail closed, never mark verified.
+        this.noteProvenanceExplicitFloorSuppressed(record);
         const staticScore = recordBaseScoreForB1(record, kind);
         const effective = computeB1EffectiveTrustScore(staticScore, {
           conflictUnresolvedNow: conflictUnresolvedOf(record),
@@ -4398,6 +4420,7 @@ export class RecallService {
         if (isObject(rawProv.extraction)) provenance.extraction = rawProv.extraction;
         detailIds = [];
       } else {
+        if (b1GateActive) this.noteProvenanceExplicitFloorSuppressed(record);
         confidence = confidenceOf(record, kind, stale, b1GateActive);
         detailIds = await this.resolveDetailIds(record, domain, provenance, cue);
       }
